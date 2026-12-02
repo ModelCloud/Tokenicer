@@ -32,6 +32,14 @@ def _configure_hf_cache():
 _configure_hf_cache()
 
 from .equivalence import register_transformers_equivalent  # noqa: E402 - after HF cache setup
+from .engines import Encoding, SentencePieceBackend, SentencePieceProcessor, load_tiktoken_bpe  # noqa: E402
 from .tokenicer import Tokenicer  # noqa: E402 - after HF cache setup
 
-__all__ = ["Tokenicer", "register_transformers_equivalent"]
+__all__ = [
+    "Encoding",
+    "SentencePieceBackend",
+    "SentencePieceProcessor",
+    "Tokenicer",
+    "load_tiktoken_bpe",
+    "register_transformers_equivalent",
+]

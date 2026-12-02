@@ -64,7 +64,7 @@ def normalize_sentencepiece(
 
     if not historical_conversion or vocab_file is None or not os.path.isfile(vocab_file):
         return
-    from sentencepiece import sentencepiece_model_pb2
+    from .engines import sentencepiece_model_pb2
 
     proto = sentencepiece_model_pb2.ModelProto()
     proto.ParseFromString(Path(vocab_file).read_bytes())
