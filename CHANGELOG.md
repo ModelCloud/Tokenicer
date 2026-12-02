@@ -6,6 +6,7 @@ Changes since the last published release, 0.0.21.
 
 - Model integrations can read SentencePiece BPE and unigram models and tiktoken BPE rank files using Tokenicer’s own engines. These engines work without installing the native `sentencepiece` and `tiktoken` packages. [Engine usage](docs/tokenizer-engines.md) · [PR #69](https://github.com/ModelCloud/Tokenicer/pull/69)
 - CPU acceleration is enabled by default. Applications can select Python execution per engine with `EngineConfig(jit=False)`. [PR #70](https://github.com/ModelCloud/Tokenicer/pull/70)
+- Compiled SentencePiece encoding uses compact numeric buffers for unigram scoring and short BPE merges, improving single-thread throughput on the T5 and Llama corpus benchmarks.
 - Large SentencePiece encode batches and tiktoken decode batches automatically use multiple cores on free-threaded CPython. Shared SentencePiece processors support concurrent calls and model reloads. [Batch usage and benchmarks](benchmarks/corpus/README.md)
 - Accuracy checks compare both Python and compiled engines with native token IDs and decoded text on 12,306 multilingual inputs using T5, Llama, and Qwen vocabularies. [Corpus and reproduction instructions](benchmarks/corpus/README.md)
 

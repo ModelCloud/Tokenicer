@@ -137,3 +137,17 @@ def test_bpe_keeps_valid_merges_at_metaspace_boundaries(jit, crosses_boundary):
         proto.pieces.add(piece=piece, score=score, type=pb.NORMAL)
     processor = SentencePieceProcessor(model_proto=proto.SerializeToString(), engine_config=EngineConfig(jit=jit))
     assert processor.encode("a▁▁a", str) == (["a▁", "▁", "a"] if crosses_boundary else ["a", "▁▁", "a"])
+
+
+def test_compiled_bpe_short_merges_match_heap_at_length_boundary():
+    proto = pb.ModelProto.FromString(_identity_unigram_model())
+    proto.trainer_spec.model_type = pb.TrainerSpec.BPE
+    # Equal-score overlapping pairs must select the leftmost merge.
+    for piece in ("a", "b", "ab", "ba", "aba", "bab", "🙂", "🙂a"):
+        proto.pieces.add(piece=piece, score=1, type=pb.NORMAL)
+    raw = proto.SerializeToString()
+    py = SentencePieceProcessor(model_proto=raw, engine_config=EngineConfig(jit=False))
+    jit = SentencePieceProcessor(model_proto=raw, engine_config=EngineConfig(jit=True))
+    for size in (1, 2, 12, 127, 128, 129):
+        for text in (("ab" * size)[:size], "🙂" + ("ab" * size)[:max(0, size - 4)]):
+            assert jit.encode(text) == py.encode(text)
