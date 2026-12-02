@@ -8,6 +8,7 @@ import heapq
 import struct
 from array import array
 from functools import lru_cache
+from math import isfinite
 
 import cython
 
@@ -352,6 +353,9 @@ class _BPEEncoder:
             for piece in vocab.pieces if piece.type in (NORMAL, USER_DEFINED)
         )
         self._has_unused = UNUSED in vocab.types
+        self._short_merge = not self.user_defined and not self._has_unused and all(
+            isfinite(score) for score in self.merge_priorities.values()
+        )
         if not crosses_space and not self._has_unused:
             self._segment_chunk = lru_cache(maxsize=8192)(self._segment)
 
@@ -400,9 +404,53 @@ class _BPEEncoder:
             output.extend(cached(chunk) if len(chunk) <= 128 else self._segment(chunk))
         return output
 
+    @cython.locals(data=bytes, offsets=cython.int[129], priority=cython.double[128],
+                   i=cython.int, pos=cython.int, count=cython.int, best=cython.int,
+                   neighbor=cython.int, size=cython.int, lowest=cython.double,
+                   missing=cython.double, priorities=dict)
+    def _segment_short(self, data):
+        # The caller bounds the byte length. Store scalar boundaries on the
+        # stack and update only the two priorities adjacent to a merge.
+        if not cython.compiled or len(data) > 128:
+            return self._segment(data)
+        size = len(data)
+        pos = count = 0
+        while pos < size:
+            offsets[count] = pos
+            pos += _utf8_width(data, pos, size) or 1
+            count += 1
+        offsets[count] = size
+        priorities = self.merge_priorities
+        missing = float("inf")
+        for i in range(count - 1):
+            priority[i] = priorities.get(data[offsets[i]:offsets[i + 2]], missing)
+        while count > 1:
+            lowest = missing
+            best = -1
+            for i in range(count - 1):
+                if priority[i] < lowest:
+                    best = i
+                    lowest = priority[i]
+            if best < 0:
+                break
+            for i in range(best + 1, count):
+                offsets[i] = offsets[i + 1]
+            for i in range(best + 1, count - 2):
+                priority[i] = priority[i + 1]
+            count -= 1
+            for neighbor in range(max(0, best - 1), min(count - 1, best + 1)):
+                priority[neighbor] = priorities.get(data[offsets[neighbor]:offsets[neighbor + 2]], missing)
+        output = []
+        for i in range(count):
+            piece = data[offsets[i]:offsets[i + 1]]
+            output.append((piece, self.piece_to_id.get(piece, self.unk_id)))
+        return output
+
     def _segment(self, data: bytes) -> list[tuple[bytes, int]]:
         if not data:
             return []
+        if cython.compiled and len(data) <= 128 and self._short_merge:
+            return self._segment_short(data)
         symbols, frozen = self._split(data)
         count = len(symbols)
         prev = list(range(-1, count - 1))
@@ -506,11 +554,13 @@ class _UnigramEncoder:
             terminals = array("i")
             for node in nodes:
                 first.append(len(nodes))
-                terminals.append(node.get(None, -1))
+                piece_id = node.get(None, -1)
+                terminals.append(piece_id if piece_id >= 0 and self.types[piece_id] != UNUSED else -1)
                 for label in sorted(key for key in node if key is not None):
                     labels.append(label)
                     nodes.append(node[label])
             first.append(len(nodes))
+            self._scores = array("f", self.scores)
             self._first = first
             self._labels = bytes(labels)
             self._terminals = terminals
@@ -524,22 +574,29 @@ class _UnigramEncoder:
                    first=cython.int[:], terminals=cython.int[:], roots=cython.int[:],
                    labels=bytes, target=cython.uchar, lo=cython.int, hi=cython.int,
                    middle=cython.int, stop=cython.int, node_id=cython.int, piece_id=cython.int,
-                   scores=list, types=list, best_start=list, best_id=list, best_score=list,
+                   scores=cython.float[:], best_start=cython.longlong[:], best_id=cython.int[:],
+                   best_score=cython.float[:], pos=cython.Py_ssize_t, length=cython.Py_ssize_t,
+                   end=cython.Py_ssize_t, start=cython.Py_ssize_t, ends_at=cython.Py_ssize_t,
                    has_single_node=cython.bint)
     def encode(self, data: bytes) -> list[tuple[bytes, int]]:
         if not data:
             return []
         size = len(data)
-        best_score = [0.0] * (size + 1)
-        best_start = [-1] * (size + 1)
-        best_id = [-1] * (size + 1)
         if cython.compiled:
+            best_score = array("f", [0]) * (size + 1)
+            best_start = array("q", [-1]) * (size + 1)
+            best_id = array("i", [-1]) * (size + 1)
+            scores = self._scores
             first = self._first
             labels = self._labels
             terminals = self._terminals
             roots = self._root_table
+        else:
+            best_score = [0.0] * (size + 1)
+            best_start = [-1] * (size + 1)
+            best_id = [-1] * (size + 1)
+            scores = self.scores
         trie = self.trie
-        scores = self.scores
         types = self.types
         starts_at = 0
         frontier = 0
@@ -585,7 +642,7 @@ class _UnigramEncoder:
                     piece_id = node.get(None, -1)
                 key_pos += 1
                 if piece_id >= 0:
-                    if types[piece_id] == UNUSED:
+                    if not cython.compiled and types[piece_id] == UNUSED:
                         continue
                     length = key_pos - starts_at
                     frontier = max(frontier, key_pos)
