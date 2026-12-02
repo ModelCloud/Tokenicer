@@ -16,7 +16,7 @@ Accuracy compares token IDs and decoded reference IDs against each native implem
 
 ## Sources and regeneration
 
-The 12,292 course excerpts are from *Comprehensive Rust*, by Google and the Comprehensive Rust contributors and translators. We selected and serialized English messages and translations from the course's gettext catalogs. Course text is licensed under CC BY 4.0 and embedded code examples under Apache 2.0. The original licenses accompany this fixture. [Pinned source](https://github.com/google/comprehensive-rust/tree/101e49d8fae9f4b829c3a9eb96a4129e9c306cab) · [CC BY 4.0](LICENSE-CC-BY) · [Apache 2.0](LICENSE-Apache)
+The 12,292 course excerpts are from *Comprehensive Rust*, by Google and the Comprehensive Rust contributors and translators. We selected and serialized English messages and translations from the course's gettext catalogs. Course text is licensed under CC BY 4.0 and embedded code examples under Apache 2.0. [Pinned source](https://github.com/google/comprehensive-rust/tree/101e49d8fae9f4b829c3a9eb96a4129e9c306cab) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [Apache 2.0](../../LICENSE)
 
 The generator selects up to 768 distinct texts per locale in SHA-256 order, then appends 14 Tokenicer cases for whitespace, normalization, bidirectional text, emoji sequences, NUL, special tokens, repeated pieces and long lines. To regenerate, clone the source repository with the pinned commit available and run:
 
