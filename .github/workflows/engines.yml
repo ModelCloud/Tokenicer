@@ -21,3 +21,13 @@ jobs:
         run: |
           python -I -c "from importlib.util import find_spec; assert all(find_spec(p) is None for p in ('sentencepiece', 'tiktoken'))"
           python -Im pytest -q tests/test_engines.py tests/test_engine_threads.py
+
+  corpus-accuracy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install . sentencepiece==0.2.3 tiktoken==0.14.0
+      - run: python benchmarks/engine_corpus.py accuracy

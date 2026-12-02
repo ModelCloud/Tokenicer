@@ -145,3 +145,5 @@ tokenizer = Tokenicer.load('deepseek-ai/DeepSeek-R1-Distill-Llama-8B', prefer_se
     howpublished = {\url{https://github.com/modelcloud/tokenicer}},
     note = {Contact: qubitium@modelcloud.ai}
 }
+
+The [engine corpus and benchmark](benchmarks/corpus/README.md) compare Python and JIT tokenization against native SentencePiece and tiktoken on multilingual inputs.
