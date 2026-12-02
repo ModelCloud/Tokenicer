@@ -7,14 +7,18 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        transformers: ['transformers==5.3.0', 'transformers']
+        include:
+          - {python: '3.13', transformers: 'transformers==5.3.0'}
+          - {python: '3.13', transformers: 'transformers'}
+          - {python: '3.14t', transformers: 'transformers'}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.python }}
       - run: python -m pip install . pytest "${{ matrix.transformers }}"
       - name: Exercise the installed package without native tokenizer wheels
         run: |
           python -I -c "from importlib.util import find_spec; assert all(find_spec(p) is None for p in ('sentencepiece', 'tiktoken'))"
-          python -Im pytest -q tests/test_engines.py
+          TOKENICER_JIT=1 python -Im pytest -q tests/test_engines.py tests/test_engine_threads.py
+          TOKENICER_JIT=0 python -Im pytest -q tests/test_engines.py tests/test_engine_threads.py

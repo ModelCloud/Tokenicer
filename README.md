@@ -14,6 +14,27 @@
     <a href="https://huggingface.co/modelcloud/"><img src="https://img.shields.io/badge/🤗%20Hugging%20Face-ModelCloud-%23ff8811.svg"></a>
 </p>
 
+## CPU tokenizer kernels
+
+Tokenicer 0.0.23 compiles its SentencePiece normalization, BPE and unigram loops
+and its tiktoken byte-pair merge to a C extension on first engine construction.
+The build uses Cython, setuptools, a host C compiler and Python development
+headers. Subsequent processes reuse the compiled module. The default mode
+logs a build failure once per process and uses the Python implementation.
+
+Set `TOKENICER_JIT=1` to require the native extension, or `TOKENICER_JIT=0`
+to use Python immediately. Configure these before the first engine is used.
+`TOKENICER_JIT_CACHE` overrides the per-user cache under
+`$XDG_CACHE_HOME/tokenicer/jit` (default `~/.cache/tokenicer/jit`). Use a
+directory writable only by trusted users because it contains executable code.
+
+On free-threaded CPython the extension supports concurrent calls on a shared
+engine with the GIL disabled. Each SentencePiece encode or decode, including
+a batch, uses one model snapshot even when another thread reloads the processor.
+Calls through wrappers sharing a Transformers tokenizer are serialized because
+the provider changes padding and truncation settings during encoding. Accessing
+the raw provider via `.tokenizer` bypasses that coordination.
+
 ## News
 * 0.0.20 candidate (unreleased): [Prepare legacy Metaspace JSON before construction](docs/legacy-metaspace.md), preserving source bytes and caller options through an immutable derived cache. Direct tokenizer retries/serialized rebuilds no longer retain Auto-only model configs that break JSON saving.
 * 0.0.18: Respect supplied text `config`/`model_config` when defaulting the Mistral regex repair; preserve original MiniCPM token IDs when old checkpoint JSON omits `model_type`. Explicit `fix_mistral_regex` overrides and affected Mistral-family defaults are unchanged. See [config-selected regex correction](docs/config-selected-mistral-regex.md).
