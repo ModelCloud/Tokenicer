@@ -4,12 +4,10 @@ import argparse
 import gzip
 import hashlib
 import json
+from functools import partial
 from pathlib import Path
 from statistics import median
 from time import perf_counter
-
-import sentencepiece
-import tiktoken
 
 from tokenicer import engines
 from tokenicer.engines._jit import kernels
@@ -52,7 +50,7 @@ def model_path(name, directory):
     return str(path)
 
 
-def codec(name, path, mode):
+def codec(name, path, mode, *, batch=False):
     native = mode == "reference"
     options = (
         {} if native else {"engine_config": engines.EngineConfig(jit=mode == "jit")}
@@ -62,10 +60,13 @@ def codec(name, path, mode):
     ):
         raise RuntimeError("JIT fell back to Python")
     if name == "qwen":
-        from tiktoken.load import load_tiktoken_bpe
-
-        ranks = (load_tiktoken_bpe if native else engines.load_tiktoken_bpe)(path)
-        module = tiktoken if native else engines
+        if native:
+            import tiktoken as module
+            from tiktoken.load import load_tiktoken_bpe
+        else:
+            module = engines
+            load_tiktoken_bpe = engines.load_tiktoken_bpe
+        ranks = load_tiktoken_bpe(path)
         enc = module.Encoding(
             "qwen",
             pat_str=QWEN_PATTERN,
@@ -73,8 +74,13 @@ def codec(name, path, mode):
             special_tokens={"<|endoftext|>": 151643},
             **options,
         )
-        return lambda text: enc.encode(text, allowed_special="all"), enc.decode
-    module = sentencepiece if native else engines
+        if batch:
+            return partial(enc.encode_batch, allowed_special="all"), enc.decode_batch
+        return partial(enc.encode, allowed_special="all"), enc.decode
+    if native:
+        import sentencepiece as module
+    else:
+        module = engines
     sp = module.SentencePieceProcessor(model_file=path, **options)
     return sp.encode, sp.decode
 
@@ -89,9 +95,31 @@ def timed(fn, inputs, repeats):
     return median(times)
 
 
+def bench_threads(model, path, texts, repeats):
+    encode, decode = codec(model, path, "jit", batch=True)
+    ids = encode(texts, num_threads=1)
+    decoded = decode(ids, num_threads=1)
+    for label, fn, inputs, expected in (
+        ("encode", encode, texts, ids),
+        ("decode", decode, ids, decoded),
+    ):
+        for workers in (1, 2, 4, 8, -1):
+            run = partial(fn, num_threads=workers)
+            if run(inputs) != expected:
+                raise AssertionError(
+                    f"{model} {label} with {workers} workers differed from serial"
+                )
+            seconds = timed(run, [inputs], repeats)
+            setting = "auto" if workers == -1 else str(workers)
+            print(
+                f"{model} {label} workers={setting}: {seconds * 1000:.2f} ms/batch",
+                flush=True,
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["accuracy", "bench"])
+    parser.add_argument("action", choices=["accuracy", "bench", "threads"])
     parser.add_argument("--model", choices=MODELS, action="append")
     parser.add_argument(
         "--model-dir",
@@ -110,6 +138,9 @@ def main():
     size = sum(len(text.encode()) for text in texts)
     for model in args.model or MODELS:
         path = model_path(model, args.model_dir)
+        if args.action == "threads":
+            bench_threads(model, path, texts, args.repeats)
+            continue
         reference = codec(model, path, "reference")
         ids = [reference[0](text) for text in texts]
         decoded = [reference[1](tokens) for tokens in ids]

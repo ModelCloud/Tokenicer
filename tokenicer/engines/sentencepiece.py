@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import _kernels
+from ._batch import map_batch
 from ._jit import kernels
 from .config import EngineConfig
 from .sentencepiece_model_pb2 import (
@@ -185,38 +186,46 @@ class SentencePieceProcessor:
             return [normalize(item).decode("utf-8", "replace") for item in text]
         return normalize(text).decode("utf-8", "replace")
 
-    def _encode_result(self, model, text: str) -> tuple[list[str], list[int]]:
+    def _encode_result(self, model, text: str, as_pieces: bool, emit_unk: bool) -> list:
         normalized = model.normalizer.normalize(text)
         result = model.encoder.encode(normalized)
         byte_fallback = model.proto.trainer_spec.byte_fallback
-        pieces: list[str] = []
-        ids: list[int] = []
-        if not byte_fallback:
-            merged: list[tuple[bytes, int]] = []
-            unknown = bytearray()
+        output = []
+        unk_id = model.vocab.unk_id
+        if not as_pieces:
+            previous_unknown = False
             for piece, piece_id in result:
-                if piece_id == model.vocab.unk_id:
-                    unknown.extend(piece)
-                    continue
-                if unknown:
-                    merged.append((bytes(unknown), model.vocab.unk_id))
-                    unknown.clear()
-                merged.append((piece, piece_id))
-            if unknown:
-                merged.append((bytes(unknown), model.vocab.unk_id))
-            result = merged
+                if piece_id != unk_id:
+                    output.append(piece_id)
+                elif byte_fallback:
+                    output.extend(model.vocab.byte_ids[byte] for byte in piece)
+                elif not previous_unknown:
+                    output.append(unk_id)
+                previous_unknown = piece_id == unk_id
+            return output
+
+        unknown = bytearray()
         for piece, piece_id in result:
-            if byte_fallback and piece_id == model.vocab.unk_id:
-                for byte in piece:
-                    pieces.append(model.vocab.byte_pieces[byte])
-                    ids.append(model.vocab.byte_ids[byte])
-            else:
-                pieces.append(piece.decode("utf-8", "replace"))
-                ids.append(piece_id)
-        return pieces, ids
+            if piece_id == unk_id:
+                if byte_fallback:
+                    output.extend(model.vocab.byte_pieces[byte] for byte in piece)
+                else:
+                    unknown.extend(piece)
+                continue
+            if unknown:
+                output.append(model.vocab.pieces[unk_id].piece if emit_unk else unknown.decode("utf-8", "replace"))
+                unknown.clear()
+            output.append(piece.decode("utf-8", "replace"))
+        if unknown:
+            output.append(model.vocab.pieces[unk_id].piece if emit_unk else unknown.decode("utf-8", "replace"))
+        return output
 
     def encode(self, text: str, out_type=None, **kwargs) -> list:
-        return self._encode(self._model, text, out_type, kwargs)
+        model = self._model
+        if isinstance(text, list):
+            return map_batch(lambda item: self._encode(model, item, out_type, kwargs), text,
+                             kwargs.get("num_threads", self._num_threads), auto_parallel=True)
+        return self._encode(model, text, out_type, kwargs)
 
     def _encode(self, model, text, out_type, kwargs):
         out_type = self._return_type if out_type is None else out_type
@@ -224,14 +233,11 @@ class SentencePieceProcessor:
             raise NotImplementedError("SentencePiece sampling is not implemented")
         if isinstance(text, list):
             return [self._encode(model, item, out_type, kwargs) for item in text]
-        pieces, ids = self._encode_result(model, text)
         add_bos = kwargs.get("add_bos", self._add_bos)
         add_eos = kwargs.get("add_eos", self._add_eos)
         reverse = kwargs.get("reverse", self._reverse)
         as_pieces = out_type in (str, bytes)
-        if as_pieces and kwargs.get("emit_unk_piece", self._emit_unk_piece):
-            pieces = [model.vocab.pieces[i].piece if i == model.vocab.unk_id else piece for piece, i in zip(pieces, ids)]
-        result = pieces if as_pieces else ids
+        result = self._encode_result(model, text, as_pieces, kwargs.get("emit_unk_piece", self._emit_unk_piece))
         if reverse:
             result.reverse()
         if add_bos:
@@ -265,7 +271,11 @@ class SentencePieceProcessor:
         return self._decode_ids(self._model, list(ids))
 
     def decode(self, tokens, **kwargs) -> str:
-        return self._decode(self._model, tokens)
+        model = self._model
+        if isinstance(tokens, list) and tokens and isinstance(tokens[0], list):
+            return map_batch(lambda item: self._decode(model, item), tokens,
+                             kwargs.get("num_threads", self._num_threads), auto_parallel=False)
+        return self._decode(model, tokens)
 
     def _decode(self, model, tokens):
         if isinstance(tokens, int):
@@ -279,62 +289,7 @@ class SentencePieceProcessor:
         return self._decode_ids(model, list(tokens))
 
     def _decode_ids(self, model, ids: list[int], surfaces: list[str] | None = None) -> str:
-        out: list[str] = []
-        index = 0
-        size = len(ids)
-        spec = model.proto.normalizer_spec
-        is_bos_ws = True
-        while index < size:
-            piece_id = ids[index]
-            if piece_id < 0 or piece_id >= len(model.vocab.pieces):
-                raise RuntimeError(f"Invalid id: {piece_id}")
-            piece_type = model.vocab.types[piece_id]
-            if piece_type == BYTE:
-                end = index
-                byte_buffer = bytearray()
-                while end < size and 0 <= ids[end] < len(model.vocab.pieces) and model.vocab.types[ids[end]] == BYTE:
-                    byte_piece = model.vocab.pieces[ids[end]].piece
-                    byte_buffer.append(int(byte_piece[3:5], 16))
-                    end += 1
-                out.append(_kernels._utf8_decode_replace(bytes(byte_buffer)))
-                is_bos_ws = False
-                index = end
-                continue
-            piece = model.vocab.pieces[piece_id].piece
-            if piece_type == CONTROL:
-                index += 1
-                continue
-            if piece_type == UNKNOWN:
-                if surfaces is not None and surfaces[index] != piece:
-                    out.append(surfaces[index])
-                elif piece_id == model.vocab.unk_id:
-                    out.append(model.proto.trainer_spec.unk_surface)
-                else:
-                    out.append(piece)
-                is_bos_ws = False
-                index += 1
-                continue
-            has_bos_ws = False
-            if is_bos_ws and (spec.add_dummy_prefix or spec.remove_extra_whitespaces):
-                if piece.startswith(_kernels._SPACE_STR):
-                    piece = piece[len(_kernels._SPACE_STR):]
-                    has_bos_ws = True
-                if spec.remove_extra_whitespaces:
-                    has_bos_ws = False
-            if piece.startswith(_kernels._SPACE_STR):
-                out.append(" ")
-                piece = piece[len(_kernels._SPACE_STR):]
-            if not model.vocab.has_internal_space:
-                out.append(piece)
-            else:
-                out.append(piece.replace(_kernels._SPACE_STR, " "))
-            if has_bos_ws or out:
-                is_bos_ws = False
-            index += 1
-        text = "".join(out)
-        if model.denormalizer is not None:
-            text = model.denormalizer.normalize(text).decode("utf-8", "replace")
-        return text
+        return model.vocab.decode_ids(ids, surfaces, model.denormalizer)
 
     def __len__(self) -> int:
         return self.GetPieceSize()

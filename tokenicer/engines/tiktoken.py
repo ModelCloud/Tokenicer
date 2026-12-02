@@ -22,6 +22,7 @@ from urllib.request import urlopen
 import pcre
 
 
+from ._batch import map_batch
 from ._jit import kernels
 from .config import EngineConfig
 
@@ -160,8 +161,9 @@ class Encoding:
             raise ValueError(
                 "Encoder and decoder must be of equal length; duplicate token indices in encoder?"
             )
-        self._special_decoder = {value: key.encode() for key, value in special_tokens.items()}
-        self._bpe_cache: dict[bytes, tuple[int, ...]] = {}
+        for key, value in reversed(special_tokens.items()):
+            self._decoder.setdefault(value, key.encode())
+        self._bpe_cache: dict[str, tuple[int, ...]] = {}
 
     def __repr__(self) -> str:
         return f"<Encoding {self.name!r}>"
@@ -178,20 +180,20 @@ class Encoding:
     def eot_token(self) -> int:
         return self._special_tokens["<|endoftext|>"]
 
-    def _encode_piece(self, piece: bytes) -> tuple[int, ...]:
-        cached = self._bpe_cache.get(piece)
-        if cached is None:
-            cached = tuple(self._merge(piece, self._mergeable_ranks))
-            with self._cache_lock:
-                if len(self._bpe_cache) >= _CACHE_LIMIT:
-                    self._bpe_cache.clear()
-                self._bpe_cache[piece] = cached
-        return cached
+    def _encode_match(self, match: str) -> tuple[int, ...]:
+        piece = match.encode("utf-8")
+        token = self._mergeable_ranks.get(piece)
+        ids = (token,) if token is not None else tuple(self._merge(piece, self._mergeable_ranks))
+        with self._cache_lock:
+            if len(self._bpe_cache) >= _CACHE_LIMIT:
+                self._bpe_cache.clear()
+            self._bpe_cache[match] = ids
+        return ids
 
     def _encode_ordinary_range(self, text: str, start: int, end: int, output: list[int]) -> None:
         if start >= end:
             return
-        ranks = self._mergeable_ranks
+        lookup = self._bpe_cache.get
         if self._findall_full_matches:
             matches = self._pat.findall(text[start:end])
         else:
@@ -199,12 +201,8 @@ class Encoding:
         for match in matches:
             if not match:
                 continue
-            piece = match.encode("utf-8")
-            token = ranks.get(piece)
-            if token is not None:
-                output.append(token)
-            else:
-                output.extend(self._encode_piece(piece))
+            ids = lookup(match)
+            output.extend(ids if ids is not None else self._encode_match(match))
 
     def encode_ordinary(self, text: str) -> list[int]:
         try:
@@ -216,6 +214,20 @@ class Encoding:
             output = []
             self._encode_ordinary_range(text, 0, len(text), output)
             return output
+
+    def encode_ordinary_batch(self, text: list[str], *, num_threads: int = -1) -> list[list[int]]:
+        return map_batch(self.encode_ordinary, text, num_threads, auto_parallel=False)
+
+    def encode_batch(self, text: list[str], *, num_threads: int = -1,
+                     allowed_special=frozenset(), disallowed_special="all") -> list[list[int]]:
+        def encode_one(item):
+            return self.encode(item, allowed_special=allowed_special, disallowed_special=disallowed_special)
+
+        return map_batch(encode_one, text, num_threads, auto_parallel=False)
+
+    def decode_batch(self, batch: Sequence[Sequence[int]], *, errors: str = "replace",
+                     num_threads: int = -1) -> list[str]:
+        return map_batch(lambda ids: self.decode(ids, errors), batch, num_threads, auto_parallel=True)
 
     def _raise_disallowed(self, token: str):
         raise ValueError(
@@ -303,26 +315,13 @@ class Encoding:
         return self._merge(text_or_bytes, self._mergeable_ranks)
 
     def decode_bytes(self, tokens: Sequence[int]) -> bytes:
-        output = bytearray()
-        for token in tokens:
-            data = self._decoder.get(token)
-            if data is None:
-                data = self._special_decoder.get(token)
-            if data is None:
-                raise KeyError(token)
-            output += data
-        return bytes(output)
+        return b"".join(map(self._decoder.__getitem__, tokens))
 
     def decode(self, tokens: Sequence[int], errors: str = "replace") -> str:
         return self.decode_bytes(tokens).decode("utf-8", errors=errors)
 
     def decode_single_token_bytes(self, token: int) -> bytes:
-        data = self._decoder.get(token)
-        if data is None:
-            data = self._special_decoder.get(token)
-        if data is None:
-            raise KeyError(token)
-        return data
+        return self._decoder[token]
 
     def decode_tokens_bytes(self, tokens: Sequence[int]) -> list[bytes]:
         return [self.decode_single_token_bytes(token) for token in tokens]

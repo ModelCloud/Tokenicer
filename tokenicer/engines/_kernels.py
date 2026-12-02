@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import heapq
 import struct
+from array import array
+from functools import lru_cache
 
 import cython
 
@@ -28,34 +30,47 @@ def _float32(value):
     return struct.unpack("=f", struct.pack("=f", value))[0]
 
 
-def _utf8_len(byte: int) -> int | None:
-    if byte < 0x80:
+@cython.cfunc
+@cython.inline
+@cython.returns(cython.int)
+@cython.locals(data=bytes, pos=cython.Py_ssize_t, end=cython.Py_ssize_t,
+               first=cython.uchar, second=cython.uchar)
+def _utf8_width(data, pos, end):
+    """Width of a scalar, or zero for malformed or truncated UTF-8."""
+    first = data[pos]
+    if first < 0x80:
         return 1
-    if 0xC2 <= byte <= 0xDF:
+    if first < 0xC2 or first > 0xF4 or end - pos < 2:
+        return 0
+    second = data[pos + 1]
+    if not 0x80 <= second <= 0xBF:
+        return 0
+    if first < 0xE0:
         return 2
-    if 0xE0 <= byte <= 0xEF:
+    if end - pos < 3 or not 0x80 <= data[pos + 2] <= 0xBF:
+        return 0
+    if first < 0xF0:
+        if (first == 0xE0 and second < 0xA0) or (first == 0xED and second >= 0xA0):
+            return 0
         return 3
-    if 0xF0 <= byte <= 0xF4:
-        return 4
-    return None
-
-
-def _valid_utf8(data: bytes, start: int, end: int) -> bool:
-    try:
-        data[start:end].decode("utf-8")
-        return True
-    except UnicodeDecodeError:
-        return False
+    if end - pos < 4 or not 0x80 <= data[pos + 3] <= 0xBF:
+        return 0
+    if (first == 0xF0 and second < 0x90) or (first == 0xF4 and second >= 0x90):
+        return 0
+    return 4
 
 
 def _utf8_decode_replace(data: bytes) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
     out = []
     index = 0
     size = len(data)
     while index < size:
-        byte = data[index]
-        length = _utf8_len(byte)
-        if length is not None and index + length <= size and _valid_utf8(data, index, index + length):
+        length = _utf8_width(data, index, size)
+        if length:
             out.append(data[index:index + length].decode("utf-8"))
             index += length
         else:
@@ -135,14 +150,17 @@ class _Normalizer:
                     best_length = length
                     best_value = value
         if best_length == 0 or best_length > end - pos or best_value >= len(self.normalized):
-            byte = data[pos]
-            length = _utf8_len(byte)
-            if length is None or pos + length > end or not _valid_utf8(data, pos, pos + length):
+            length = _utf8_width(data, pos, end)
+            if not length:
                 return b"\xef\xbf\xbd", 1
             return data[pos:pos + length], length
         nul = self.normalized.find(b"\x00", best_value)
         return self.normalized[best_value:nul], best_length
 
+    @cython.locals(data=bytes, units=tuple, root=cython.uint, node=cython.uint,
+                   unit=cython.uint, byte=cython.uchar, pos=cython.Py_ssize_t,
+                   run=cython.Py_ssize_t, end=cython.Py_ssize_t, probe=cython.Py_ssize_t,
+                   may_replace=cython.bint, has_symbols=cython.bint)
     def normalize(self, text: str) -> bytes:
         data = text.encode("utf-8")
         if not data:
@@ -163,7 +181,43 @@ class _Normalizer:
         if not self.treat_whitespace_as_suffix and spec.add_dummy_prefix:
             out += space
         is_prev_space = spec.remove_extra_whitespaces
+        # Copy unchanged UTF-8 spans together. A trie path alone does not
+        # require normalization: only a leaf matching this input does.
+        units = self.trie.units if self.trie is not None else ()
+        root = _unit_offset(units[0]) if units else 0
+        symbols = self.user_defined_by_first
+        has_symbols = bool(symbols)
+        run = pos
         while pos < end:
+            byte = data[pos]
+            may_replace = has_symbols and byte in symbols
+            if units and not may_replace:
+                node = root
+                probe = pos
+                while probe < end:
+                    node ^= data[probe]
+                    unit = units[node]
+                    if (unit & 0x800000ff) != data[probe]:
+                        break
+                    if unit & 0x100:
+                        may_replace = True
+                        break
+                    node ^= (unit >> 10) << ((unit & 0x200) >> 6)
+                    probe += 1
+            if not may_replace and byte != 0x20:
+                # data comes from str.encode(), so this is a complete scalar.
+                pos += 1 if byte < 0x80 else (2 if byte < 0xe0 else (3 if byte < 0xf0 else 4))
+                continue
+            if pos > run:
+                out += data[run:pos]
+                is_prev_space = False
+            if not may_replace:
+                if not is_prev_space:
+                    out += space
+                is_prev_space = spec.remove_extra_whitespaces
+                pos += 1
+                run = pos
+                continue
             replacement, consumed = self._prefix(data, pos)
             if is_prev_space:
                 while replacement.startswith(b" "):
@@ -176,8 +230,11 @@ class _Normalizer:
             if replacement:
                 is_prev_space = replacement.endswith(b" ")
             pos += consumed
+            run = pos
             if not spec.remove_extra_whitespaces:
                 is_prev_space = False
+        if run < end:
+            out += data[run:end]
         if spec.remove_extra_whitespaces:
             while out.endswith(space):
                 del out[-len(space):]
@@ -213,18 +270,60 @@ class _Vocab:
         if byte_fallback and any(i < 0 or self.types[i] != BYTE for i in self.byte_ids):
             raise RuntimeError("incomplete SentencePiece byte fallback vocabulary")
         self.min_score = min((piece.score for piece in self.pieces if piece.type == NORMAL), default=0.0)
-        self.has_internal_space = self._detect_internal_space()
+        self.decoded = [piece.piece.replace(_SPACE_STR, " ") for piece in self.pieces]
 
-    def _detect_internal_space(self) -> bool:
-        for piece in self.pieces:
-            if piece.type in (CONTROL, UNKNOWN, BYTE):
+    @cython.locals(index=cython.Py_ssize_t, end=cython.Py_ssize_t, size=cython.Py_ssize_t,
+                   ids=list, types=list, decoded=list, is_bos_ws=cython.bint)
+    def decode_ids(self, ids, surfaces, denormalizer):
+        out: list[str] = []
+        index = 0
+        size = len(ids)
+        spec = self.proto.normalizer_spec
+        is_bos_ws = True
+        types = self.types
+        decoded = self.decoded
+        pieces = self.pieces
+        strip_bos = spec.add_dummy_prefix or spec.remove_extra_whitespaces
+        while index < size:
+            piece_id = ids[index]
+            if piece_id < 0 or piece_id >= len(types):
+                raise RuntimeError(f"Invalid id: {piece_id}")
+            piece_type = types[piece_id]
+            if piece_type == BYTE:
+                end = index
+                byte_buffer = bytearray()
+                while end < size and 0 <= ids[end] < len(types) and types[ids[end]] == BYTE:
+                    byte_piece = pieces[ids[end]].piece
+                    byte_buffer.append(int(byte_piece[3:5], 16))
+                    end += 1
+                out.append(_utf8_decode_replace(bytes(byte_buffer)))
+                is_bos_ws = False
+                index = end
                 continue
-            remainder = piece.piece
-            if remainder.startswith(_SPACE_STR):
-                remainder = remainder[1:]
-            if _SPACE_STR in remainder:
-                return True
-        return False
+            if piece_type == CONTROL:
+                index += 1
+                continue
+            if piece_type == UNKNOWN:
+                piece = pieces[piece_id].piece
+                if surfaces is not None and surfaces[index] != piece:
+                    out.append(surfaces[index])
+                elif piece_id == self.unk_id:
+                    out.append(self.proto.trainer_spec.unk_surface)
+                else:
+                    out.append(piece)
+                is_bos_ws = False
+                index += 1
+                continue
+            surface = decoded[piece_id]
+            if is_bos_ws and strip_bos and pieces[piece_id].piece.startswith(_SPACE_STR):
+                surface = surface[1:]
+            out.append(surface)
+            is_bos_ws = False
+            index += 1
+        text = "".join(out)
+        if denormalizer is not None:
+            text = denormalizer.normalize(text).decode("utf-8", "replace")
+        return text
 
 
 class _BPEEncoder:
@@ -232,7 +331,10 @@ class _BPEEncoder:
         self.vocab = vocab
         self.piece_to_id = vocab.piece_bytes_to_id
         self.unk_id = vocab.unk_id
-        self.scores = vocab.scores
+        self.merge_priorities = {
+            piece: -vocab.scores[i] for piece, i in self.piece_to_id.items()
+            if i != vocab.unk_id and vocab.types[i] in (NORMAL, USER_DEFINED, UNUSED)
+        }
         self.types = vocab.types
         self.user_defined = sorted(
             (piece.piece.encode() for piece in vocab.pieces if piece.type == USER_DEFINED),
@@ -242,7 +344,19 @@ class _BPEEncoder:
         self._user_defined_by_first: dict[int, list[bytes]] = {}
         for piece in self.user_defined:
             self._user_defined_by_first.setdefault(piece[0], []).append(piece)
+        # A merge cannot cross a metaspace when no vocabulary entry spans
+        # that boundary. UNUSED resegmentation can depend on merge history.
+        self._segment_chunk = None
+        crosses_space = any(
+            _SPACE_STR in piece.piece.lstrip(_SPACE_STR)
+            for piece in vocab.pieces if piece.type in (NORMAL, USER_DEFINED)
+        )
+        self._has_unused = UNUSED in vocab.types
+        if not crosses_space and not self._has_unused:
+            self._segment_chunk = lru_cache(maxsize=8192)(self._segment)
 
+    @cython.locals(data=bytes, pos=cython.Py_ssize_t, end=cython.Py_ssize_t,
+                   length=cython.Py_ssize_t, symbols=list, frozen=list)
     def _split(self, data: bytes) -> tuple[list[bytes], list[bool]]:
         symbols = []
         frozen = []
@@ -257,10 +371,7 @@ class _BPEEncoder:
                     is_frozen = True
                     break
             if match is None:
-                byte = data[pos]
-                length = _utf8_len(byte)
-                if length is None or pos + length > end or not _valid_utf8(data, pos, pos + length):
-                    length = 1
+                length = _utf8_width(data, pos, end) or 1
                 match = data[pos:pos + length]
             symbols.append(match)
             frozen.append(is_frozen)
@@ -268,6 +379,28 @@ class _BPEEncoder:
         return symbols, frozen
 
     def encode(self, data: bytes) -> list[tuple[bytes, int]]:
+        cached = self._segment_chunk
+        if cached is None:
+            return self._segment(data)
+        output = []
+        start = 0
+        pos = data.find(_SPACE)
+        while pos >= 0:
+            if pos > start:
+                chunk = data[start:pos]
+                output.extend(cached(chunk) if len(chunk) <= 128 else self._segment(chunk))
+            start = pos
+            # Llama can merge consecutive metaspace characters into one piece.
+            pos += len(_SPACE)
+            while data.startswith(_SPACE, pos):
+                pos += len(_SPACE)
+            pos = data.find(_SPACE, pos)
+        chunk = data[start:]
+        if chunk:
+            output.extend(cached(chunk) if len(chunk) <= 128 else self._segment(chunk))
+        return output
+
+    def _segment(self, data: bytes) -> list[tuple[bytes, int]]:
         if not data:
             return []
         symbols, frozen = self._split(data)
@@ -276,9 +409,8 @@ class _BPEEncoder:
         nxt = list(range(1, count + 1))
         nxt[-1] = -1
         alive = [True] * count
-        frozen = list(frozen)
         piece_to_id = self.piece_to_id
-        scores = self.scores
+        priorities = self.merge_priorities
         types = self.types
         unk_id = self.unk_id
         heap: list[tuple[float, int, int, int]] = []
@@ -288,10 +420,9 @@ class _BPEEncoder:
             if left < 0 or right < 0 or not alive[left] or not alive[right] or frozen[left] or frozen[right]:
                 return
             merged = symbols[left] + symbols[right]
-            piece_id = piece_to_id.get(merged)
-            if piece_id is None or piece_id == unk_id or types[piece_id] not in (NORMAL, USER_DEFINED, UNUSED):
-                return
-            heapq.heappush(heap, (-scores[piece_id], left, right, len(merged)))
+            priority = priorities.get(merged)
+            if priority is not None:
+                heapq.heappush(heap, (priority, left, right, len(merged)))
 
         for index in range(count - 1):
             add(index, index + 1)
@@ -303,10 +434,7 @@ class _BPEEncoder:
             if len(symbols[left]) + len(symbols[right]) != size or nxt[left] != right:
                 continue
             merged = symbols[left] + symbols[right]
-            piece_id = piece_to_id.get(merged)
-            if piece_id is None or piece_id == unk_id or types[piece_id] not in (NORMAL, USER_DEFINED, UNUSED):
-                continue
-            if types[piece_id] == UNUSED:
+            if self._has_unused and types[piece_to_id[merged]] == UNUSED:
                 rev_merge[merged] = (symbols[left], symbols[right])
             symbols[left] = merged
             alive[right] = False
@@ -317,6 +445,15 @@ class _BPEEncoder:
             add(left, nxt[left])
 
         output: list[tuple[bytes, int]] = []
+
+        if not rev_merge:
+            index = 0
+            while index >= 0:
+                piece = symbols[index]
+                piece_id = piece_to_id.get(piece, unk_id)
+                output.append((piece, unk_id if self._has_unused and types[piece_id] == UNUSED else piece_id))
+                index = nxt[index]
+            return output
 
         def resegment(piece: bytes, depth: int = 0) -> None:
             piece_id = piece_to_id.get(piece)
@@ -360,9 +497,35 @@ class _UnigramEncoder:
         ]
         self.types = vocab.types
 
+        if cython.compiled:
+            # Breadth-first layout makes every node's children contiguous.
+            # Viterbi can then traverse integer arrays without Python dicts.
+            nodes = [self.trie]
+            labels = bytearray([0])
+            first = array("i")
+            terminals = array("i")
+            for node in nodes:
+                first.append(len(nodes))
+                terminals.append(node.get(None, -1))
+                for label in sorted(key for key in node if key is not None):
+                    labels.append(label)
+                    nodes.append(node[label])
+            first.append(len(nodes))
+            self._first = first
+            self._labels = bytes(labels)
+            self._terminals = terminals
+            root_ids = {label: index for index, label in enumerate(labels[1:first[1]], 1)}
+            self._root_table = array("i", (root_ids.get(k, -1) for k in range(256)))
+            self.trie = None
+
     @cython.locals(data=bytes, starts_at=cython.Py_ssize_t, key_pos=cython.Py_ssize_t,
                    char_length=cython.Py_ssize_t, size=cython.Py_ssize_t, candidate=cython.float,
-                   score_here=cython.float, frontier=cython.Py_ssize_t)
+                   score_here=cython.float, frontier=cython.Py_ssize_t,
+                   first=cython.int[:], terminals=cython.int[:], roots=cython.int[:],
+                   labels=bytes, target=cython.uchar, lo=cython.int, hi=cython.int,
+                   middle=cython.int, stop=cython.int, node_id=cython.int, piece_id=cython.int,
+                   scores=list, types=list, best_start=list, best_id=list, best_score=list,
+                   has_single_node=cython.bint)
     def encode(self, data: bytes) -> list[tuple[bytes, int]]:
         if not data:
             return []
@@ -370,6 +533,11 @@ class _UnigramEncoder:
         best_score = [0.0] * (size + 1)
         best_start = [-1] * (size + 1)
         best_id = [-1] * (size + 1)
+        if cython.compiled:
+            first = self._first
+            labels = self._labels
+            terminals = self._terminals
+            roots = self._root_table
         trie = self.trie
         scores = self.scores
         types = self.types
@@ -382,20 +550,41 @@ class _UnigramEncoder:
                     if best_start[pos] >= 0:
                         best_score[pos] = _float32(best_score[pos] - score_here)
                 score_here = 0.0
-            byte = data[starts_at]
-            char_length = _utf8_len(byte) or 1
-            if char_length > 1 and (starts_at + char_length > size or not _valid_utf8(data, starts_at, starts_at + char_length)):
-                char_length = 1
+            char_length = _utf8_width(data, starts_at, size) or 1
             node = trie
             key_pos = starts_at
             has_single_node = False
             while key_pos < size:
-                node = node.get(data[key_pos])
-                if node is None:
-                    break
+                if cython.compiled:
+                    target = data[key_pos]
+                    if key_pos == starts_at:
+                        node_id = roots[target]
+                        if node_id < 0:
+                            break
+                    else:
+                        lo = first[node_id]
+                        hi = first[node_id + 1]
+                        # Linear scan short branches, binary search wide ones.
+                        stop = hi
+                        while hi - lo > 6:
+                            middle = lo + (hi - lo) // 2
+                            if labels[middle] < target:
+                                lo = middle + 1
+                            else:
+                                hi = middle
+                        while lo < stop and labels[lo] < target:
+                            lo += 1
+                        if lo == stop or labels[lo] != target:
+                            break
+                        node_id = lo
+                    piece_id = terminals[node_id]
+                else:
+                    node = node.get(data[key_pos])
+                    if node is None:
+                        break
+                    piece_id = node.get(None, -1)
                 key_pos += 1
-                piece_id = node.get(None)
-                if piece_id is not None and piece_id < len(scores):
+                if piece_id >= 0:
                     if types[piece_id] == UNUSED:
                         continue
                     length = key_pos - starts_at
@@ -426,38 +615,50 @@ class _UnigramEncoder:
         return output
 
 
+@cython.locals(piece=bytes, ranks=dict, size=cython.int, count=cython.int,
+               offsets=cython.int[101], priorities=cython.longlong[101],
+               i=cython.int, best=cython.int, neighbor=cython.int,
+               priority=cython.longlong, lowest=cython.longlong, missing=cython.longlong)
 def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
-    """tiktoken's O(n^2) merge for the short pieces that dominate real text."""
-
+    """Merge pieces shorter than 100 bytes using compact boundary and rank arrays."""
+    if not piece:
+        return []
+    if len(piece) >= 100:
+        return _byte_pair_merge_large(piece, ranks)
     size = len(piece)
-    if size == 1:
-        return [ranks[piece]]
-    parts = []
-    min_rank = (_MAX_RANK, _MAX_RANK)
-    for index in range(size - 1):
-        rank = ranks.get(piece[index:index + 2], _MAX_RANK)
-        if rank < min_rank[0]:
-            min_rank = (rank, index)
-        parts.append((index, rank))
-    parts.append((size - 1, _MAX_RANK))
-    parts.append((size, _MAX_RANK))
+    missing = _MAX_RANK
+    if not cython.compiled:
+        offsets = [0] * (size + 1)
+        priorities = [missing] * size
+    for i in range(size + 1):
+        offsets[i] = i
+    for i in range(size - 1):
+        priorities[i] = ranks.get(piece[i:i + 2], missing)
+    priorities[size - 1] = missing
 
-    def get_rank(parts, index):
-        if index + 3 < len(parts):
-            return ranks.get(piece[parts[index][0]:parts[index + 3][0]], _MAX_RANK)
-        return _MAX_RANK
-
-    while min_rank[0] != _MAX_RANK:
-        index = min_rank[1]
-        if index > 0:
-            parts[index - 1] = (parts[index - 1][0], get_rank(parts, index - 1))
-        parts[index] = (parts[index][0], get_rank(parts, index))
-        del parts[index + 1]
-        min_rank = (_MAX_RANK, _MAX_RANK)
-        for candidate, (_, rank) in enumerate(parts[:-1]):
-            if rank < min_rank[0]:
-                min_rank = (rank, candidate)
-    return [ranks[piece[parts[index][0]:parts[index + 1][0]]] for index in range(len(parts) - 1)]
+    count = size
+    while count > 1:
+        lowest = missing
+        best = -1
+        for i in range(count - 1):
+            priority = priorities[i]
+            if priority < lowest:
+                lowest = priority
+                best = i
+        if best < 0:
+            break
+        # Only the pairs immediately beside the removed boundary change.
+        for neighbor in range(max(0, best - 1), best + 1):
+            if neighbor + 3 <= count:
+                priorities[neighbor] = ranks.get(piece[offsets[neighbor]:offsets[neighbor + 3]], missing)
+            else:
+                priorities[neighbor] = missing
+        for i in range(best + 1, count - 1):
+            priorities[i] = priorities[i + 1]
+        for i in range(best + 1, count):
+            offsets[i] = offsets[i + 1]
+        count -= 1
+    return [ranks[piece[offsets[i]:offsets[i + 1]]] for i in range(count)]
 
 
 def _byte_pair_merge_large(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
@@ -514,5 +715,10 @@ def byte_pair_encode(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
     if piece in ranks:
         return [ranks[piece]]
     if len(piece) < 100:
-        return _byte_pair_merge_small(piece, ranks)
+        try:
+            return _byte_pair_merge_small(piece, ranks)
+        except OverflowError:
+            # Python callers can supply ranks wider than native tiktoken's u32.
+            from . import _kernels
+            return _kernels._byte_pair_merge_small(piece, ranks)
     return _byte_pair_merge_large(piece, ranks)

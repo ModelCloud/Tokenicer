@@ -26,3 +26,9 @@ python benchmarks/corpus/generate.py /path/to/comprehensive-rust
 ```
 
 The runner checks SHA-256 of the uncompressed JSONL before every run.
+
+## Multicore batches
+
+Run `python benchmarks/engine_corpus.py threads` to compare 1, 2, 4, and 8 workers with automatic selection on the same inputs. Each timing includes pool startup and checks output order and equality against serial execution. The thread benchmark uses the internal engines and can run on free-threaded CPython without either native tokenizer package.
+
+SentencePiece `encode(list_of_texts)` and tiktoken `decode_batch(list_of_id_lists)` automatically use up to four available CPUs on free-threaded CPython for batches with at least 16 inputs and 65,536 total characters or token IDs. These thresholds amortize scheduling overhead. Automatic execution is serial on regular CPython. SentencePiece decoding and tiktoken encoding also default to serial execution because these workloads showed contention with multiple workers. Pass `num_threads=1` to force serial processing or a positive worker count to measure your own batch. Texts are processed independently in input order.

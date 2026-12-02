@@ -119,3 +119,19 @@ def test_unigram_rounds_viterbi_scores_like_sentencepiece():
         proto.pieces.add(piece=piece, score=score)
     processor = SentencePieceProcessor(model_proto=proto.SerializeToString())
     assert processor.encode("a" * 25, out_type=str) == ["▁", "aaa", "a" * 16, "aaaaaa"]
+
+
+def test_batch_results_and_errors_with_automatic_and_explicit_workers():
+    sp = SentencePieceProcessor(model_proto=model(["a", "b", "ab"], TrainerSpec.BPE))
+    encoding = Encoding("test", pat_str=".+", mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2}, special_tokens={"<s>": 3})
+    texts = ["ab" * (i % 3 + 1) for i in range(65)] + [""]
+    for threads in (-1, 1, 4):
+        ids = sp.encode(texts, num_threads=threads)
+        assert ids == [sp.encode(t) for t in texts]
+        assert sp.decode(ids, num_threads=threads) == texts
+        ids = encoding.encode_ordinary_batch(texts, num_threads=threads)
+        assert ids == [encoding.encode_ordinary(t) for t in texts]
+        assert encoding.decode_batch(ids, num_threads=threads) == texts
+        assert encoding.encode_batch(texts + ["<s>"], allowed_special="all", num_threads=threads) == ids + [[3]]
+        with pytest.raises(ValueError, match="disallowed special token"):
+            encoding.encode_batch(texts + ["<s>"], num_threads=threads)
