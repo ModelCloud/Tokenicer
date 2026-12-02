@@ -17,6 +17,7 @@ from threading import Lock
 from filelock import FileLock
 
 from . import _kernels
+from .config import EngineConfig
 
 
 _lock = Lock()
@@ -32,8 +33,7 @@ def _native():
     for value in (suffix, sys.version, platform.machine(), sysconfig.get_platform(), version("Cython"),
                   version("setuptools"), *(os.getenv(k, "") for k in ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "ARCHFLAGS"))):
         digest.update(b"\0" + value.encode())
-    default_cache = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "tokenicer" / "jit"
-    cache = Path(os.environ.get("TOKENICER_JIT_CACHE", default_cache)) / digest.hexdigest()
+    cache = Path.home() / ".cache" / "tokenicer" / "jit" / digest.hexdigest()
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = cache / ("_tokenicer_native" + suffix)
     with FileLock(str(cache / "build.lock")):
@@ -50,19 +50,16 @@ def _native():
     return module
 
 
-def kernels():
-    """Select once per interpreter. 0 disables JIT and 1 requires a working compiler."""
+def kernels(config: EngineConfig):
+    """Disabled engines bypass even an already-loaded native backend."""
     global _backend
+    if not config.jit:
+        return _kernels
     with _lock:
         if _backend is None:
-            mode = os.environ.get("TOKENICER_JIT", "auto")
-            if mode not in ("auto", "0", "1"):
-                raise ValueError("TOKENICER_JIT must be auto, 0, or 1")
             try:
-                _backend = _kernels if mode == "0" else _native()
+                _backend = _native()
             except (ImportError, OSError, RuntimeError) as exc:
-                if mode == "1":
-                    raise
                 logging.getLogger(__name__).warning("Tokenizer JIT unavailable, using Python kernels: %s", exc)
                 _backend = _kernels
         return _backend

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
+import pickle
 import sys
 import sysconfig
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import LlamaConfig, PreTrainedTokenizerFast
 
-from tokenicer import Tokenicer
+from tokenicer import EngineConfig, Tokenicer
 from tokenicer.engines import Encoding, SentencePieceProcessor, _jit, _kernels, tiktoken
 from tokenicer.engines.sentencepiece_model_pb2 import ModelProto, SentencePiece, TrainerSpec
 
@@ -25,10 +26,13 @@ def model(words, model_type):
     return proto.SerializeToString()
 
 
-def test_shared_engines_during_reload_and_cache_eviction(monkeypatch):
+@pytest.mark.parametrize("jit", [False, True])
+def test_shared_engines_during_reload_and_cache_eviction(monkeypatch, jit):
+    config = EngineConfig(jit=jit)
     raw = (model(["a", "b", "ab"], TrainerSpec.BPE), model(["ab", "b", "a"], TrainerSpec.UNIGRAM))
-    processor = SentencePieceProcessor(model_proto=raw[0])
-    encoding = Encoding("test", pat_str=r".+", mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2}, special_tokens={})
+    processor = SentencePieceProcessor(model_proto=raw[0], engine_config=config)
+    encoding = Encoding("test", pat_str=r".+", mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2},
+                        special_tokens={}, engine_config=config)
     monkeypatch.setattr(tiktoken, "_CACHE_LIMIT", 2)
     workers = 6
     start = Barrier(workers)
@@ -49,27 +53,41 @@ def test_shared_engines_during_reload_and_cache_eviction(monkeypatch):
 
     with ThreadPoolExecutor(workers) as pool:
         list(pool.map(exercise, range(workers)))
-    if os.getenv("TOKENICER_JIT") == "1":
-        assert _jit.kernels() is not _kernels
+    assert (_jit.kernels(config) is not _kernels) == jit
     if sysconfig.get_config_var("Py_GIL_DISABLED") and os.getenv("PYTHON_GIL") != "1":
         assert not sys._is_gil_enabled()
 
 
 def test_compiler_failure_and_explicit_modes(monkeypatch):
+    calls = []
     def unavailable():
+        calls.append(1)
         raise OSError("no compiler")
 
     monkeypatch.setattr(_jit, "_backend", None)
     monkeypatch.setattr(_jit, "_native", unavailable)
-    monkeypatch.setenv("TOKENICER_JIT", "1")
-    with pytest.raises(OSError, match="no compiler"):
-        _jit.kernels()
-    monkeypatch.setenv("TOKENICER_JIT", "auto")
-    assert _jit.kernels() is _kernels
-    monkeypatch.setattr(_jit, "_backend", None)
-    monkeypatch.setenv("TOKENICER_JIT", "0")
-    monkeypatch.setattr(_jit, "_native", lambda: pytest.fail("compiler called in Python mode"))
-    assert _jit.kernels() is _kernels
+    assert _jit.kernels(EngineConfig(jit=False)) is _kernels
+    assert not calls
+    assert _jit.kernels(EngineConfig()) is _kernels
+    assert _jit.kernels(EngineConfig()) is _kernels
+    assert len(calls) == 1
+
+
+def test_python_engine_after_native_initialization():
+    assert EngineConfig().jit is True
+    assert _jit.kernels(EngineConfig()) is not _kernels
+    config = EngineConfig(jit=False)
+    raw = model(["a", "b", "ab"], TrainerSpec.BPE)
+    processor = SentencePieceProcessor(model_proto=raw, engine_config=config)
+    encoding = Encoding("test", pat_str=r".+", mergeable_ranks={b"a": 0, b"b": 1},
+                        special_tokens={}, engine_config=config)
+    for obj in (processor, pickle.loads(pickle.dumps(processor))):
+        obj.LoadFromSerializedProto(raw)
+        assert type(obj._model.encoder) is _kernels._BPEEncoder
+        assert obj.encode("ab") == [3]
+    for obj in (encoding, pickle.loads(pickle.dumps(encoding))):
+        assert obj._merge is _kernels.byte_pair_encode
+        assert obj.encode("ab") == [0, 1]
 
 
 def test_wrappers_sharing_provider_keep_per_call_padding():

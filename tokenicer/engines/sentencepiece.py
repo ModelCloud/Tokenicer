@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from . import _kernels
 from ._jit import kernels
+from .config import EngineConfig
 from .sentencepiece_model_pb2 import (
     BYTE,
     CONTROL,
@@ -56,9 +57,12 @@ class SentencePieceProcessor:
         alpha: float = 0.1,
         num_threads: int = -1,
         return_type=None,
+        *,
+        engine_config: EngineConfig = EngineConfig(),
         **kwargs,
     ):
         self._model = _Model()
+        self._engine_config = engine_config
         self._add_bos = add_bos
         self._add_eos = add_eos
         self._reverse = reverse
@@ -99,7 +103,7 @@ class SentencePieceProcessor:
         self._load_proto(proto, raw)
 
     def _load_proto(self, proto: ModelProto, raw: bytes) -> None:
-        impl = kernels()
+        impl = kernels(self._engine_config)
         vocab = impl._Vocab(proto)
         user_defined = [piece.piece.encode() for piece in proto.pieces if piece.type == USER_DEFINED]
         normalizer = impl._Normalizer(proto.normalizer_spec, proto.trainer_spec, user_defined)
@@ -342,7 +346,7 @@ class SentencePieceProcessor:
         return dict(model_proto=self._model.raw or None, out_type=self._return_type, add_bos=self._add_bos,
                     add_eos=self._add_eos, reverse=self._reverse, emit_unk_piece=self._emit_unk_piece,
                     enable_sampling=self._enable_sampling, nbest_size=self._nbest_size,
-                    alpha=self._alpha, num_threads=self._num_threads)
+                    alpha=self._alpha, num_threads=self._num_threads, engine_config=self._engine_config)
 
     def __setstate__(self, state):
         self.__init__(**state)

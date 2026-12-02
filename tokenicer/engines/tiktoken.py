@@ -23,10 +23,11 @@ import pcre
 
 
 from ._jit import kernels
+from .config import EngineConfig
 
 
-def byte_pair_encode(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
-    return kernels().byte_pair_encode(piece, ranks)
+def byte_pair_encode(piece: bytes, ranks: dict[bytes, int], *, engine_config: EngineConfig = EngineConfig()) -> list[int]:
+    return kernels(engine_config).byte_pair_encode(piece, ranks)
 
 
 _CACHE_LIMIT = 1 << 18
@@ -125,10 +126,12 @@ class Encoding:
         mergeable_ranks: dict[bytes, int],
         special_tokens: dict[str, int],
         explicit_n_vocab: int | None = None,
+        engine_config: EngineConfig = EngineConfig(),
     ):
         mergeable_ranks = dict(mergeable_ranks)
         special_tokens = dict(special_tokens)
-        self._merge = kernels().byte_pair_encode
+        self._engine_config = engine_config
+        self._merge = kernels(engine_config).byte_pair_encode
         self._cache_lock = Lock()
         self.name = name
         self._pat_str = pat_str
@@ -334,6 +337,7 @@ class Encoding:
         return {
             "name": self.name,
             "pat_str": self._pat_str,
+            "engine_config": self._engine_config,
             "mergeable_ranks": self._mergeable_ranks.copy(),
             "special_tokens": self._special_tokens.copy(),
         }

@@ -20,5 +20,4 @@ jobs:
       - name: Exercise the installed package without native tokenizer wheels
         run: |
           python -I -c "from importlib.util import find_spec; assert all(find_spec(p) is None for p in ('sentencepiece', 'tiktoken'))"
-          TOKENICER_JIT=1 python -Im pytest -q tests/test_engines.py tests/test_engine_threads.py
-          TOKENICER_JIT=0 python -Im pytest -q tests/test_engines.py tests/test_engine_threads.py
+          python -Im pytest -q tests/test_engines.py tests/test_engine_threads.py

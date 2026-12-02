@@ -22,11 +22,18 @@ The build uses Cython, setuptools, a host C compiler and Python development
 headers. Subsequent processes reuse the compiled module. The default mode
 logs a build failure once per process and uses the Python implementation.
 
-Set `TOKENICER_JIT=1` to require the native extension, or `TOKENICER_JIT=0`
-to use Python immediately. Configure these before the first engine is used.
-`TOKENICER_JIT_CACHE` overrides the per-user cache under
-`$XDG_CACHE_HOME/tokenicer/jit` (default `~/.cache/tokenicer/jit`). Use a
-directory writable only by trusted users because it contains executable code.
+JIT is enabled by default with `EngineConfig(jit=True)`. To select the Python
+kernels for one engine, pass its constructor an explicit configuration.
+
+```python
+from tokenicer import EngineConfig, SentencePieceProcessor
+
+processor = SentencePieceProcessor(model_file="tokenizer.model", engine_config=EngineConfig(jit=False))
+```
+
+`Encoding` and `SentencePieceBackend` accept the same `engine_config` keyword.
+Engines with different configurations can run in the same process. Compiled
+extensions are cached under `~/.cache/tokenicer/jit`.
 
 On free-threaded CPython the extension supports concurrent calls on a shared
 engine with the GIL disabled. Each SentencePiece encode or decode, including
