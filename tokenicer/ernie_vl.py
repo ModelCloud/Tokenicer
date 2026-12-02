@@ -64,6 +64,9 @@ def load_ernie_vl(path, **kwargs):
     values.pop("config", None)
     values.pop("code_revision", None)
     values["trust_remote_code"] = False
+    from .sentencepiece import enable_protobuf_extractor
+
+    enable_protobuf_extractor()
     tokenizer = normalize_ernie_vl(PreTrainedTokenizerFast.from_pretrained(path, **values))
     tokenizer._tokenicer_native_ernie_vl = True
     return tokenizer

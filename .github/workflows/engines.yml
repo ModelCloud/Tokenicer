@@ -1,0 +1,20 @@
+name: Tokenizer engines
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  wheel:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        transformers: ['transformers==5.3.0', 'transformers']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install . pytest "${{ matrix.transformers }}"
+      - name: Exercise the installed package without native tokenizer wheels
+        run: |
+          python -I -c "from importlib.util import find_spec; assert all(find_spec(p) is None for p in ('sentencepiece', 'tiktoken'))"
+          python -Im pytest -q tests/test_engines.py
