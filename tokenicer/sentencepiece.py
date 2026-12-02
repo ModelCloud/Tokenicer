@@ -18,6 +18,26 @@ _PIPELINE_OVERRIDES = frozenset({
 })
 
 
+def enable_protobuf_extractor():
+    """Let Transformers run its normal per-class .model conversion without the native wheel."""
+    from transformers.utils import is_sentencepiece_available
+
+    if is_sentencepiece_available():
+        return
+    from transformers import convert_slow_tokenizer
+    # Transformers' extractor constructor requires the wheel even though
+    # extract() only reads self.proto. Keep its version-specific extraction
+    # and all downstream tokenizer-class selection and conversion intact.
+    if convert_slow_tokenizer.SentencePieceExtractor.__init__ is not _read_model_proto:
+        convert_slow_tokenizer.SentencePieceExtractor.__init__ = _read_model_proto
+
+
+def _read_model_proto(extractor, model):
+    from .engines.sentencepiece_model_pb2 import ModelProto
+
+    extractor.proto = ModelProto.FromString(Path(model).read_bytes())
+
+
 def _sentencepiece_pipeline(metadata):
     if metadata.get("model", {}).get("type") != "BPE":
         return False

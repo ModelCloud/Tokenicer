@@ -14,7 +14,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import heapq
+import os
+from functools import lru_cache
 from typing import AbstractSet, Collection, Sequence
+from urllib.request import urlopen
 
 import pcre
 
@@ -25,15 +28,13 @@ _CLASS_INTERSECTION = pcre.compile(r"\[(.*?)&&\[\^(.*?)\]\]", pcre.DOTALL)
 
 
 def read_file(path: str) -> bytes:
+    path = os.fspath(path)
     if "://" not in path:
         with open(path, "rb") as file:
             return file.read()
     if path.startswith(("http://", "https://")):
-        import requests
-
-        response = requests.get(path)
-        response.raise_for_status()
-        return response.content
+        with urlopen(path, timeout=30) as response:
+            return response.read()
     raise ValueError(f"unsupported tiktoken BPE path: {path!r}")
 
 
@@ -138,6 +139,8 @@ def _byte_pair_merge_large(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
 
 
 def byte_pair_encode(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
+    if not piece:
+        return []
     if len(piece) == 1:
         return [ranks[piece]]
     if piece in ranks:
@@ -158,6 +161,10 @@ def _translate_rust_class_intersection(pattern: str) -> str:
     output = []
     index = 0
     while index < len(pattern):
+        if pattern[index] == "\\":
+            output.append(pattern[index:index + 2])
+            index += 2
+            continue
         if pattern[index] != "[":
             output.append(pattern[index])
             index += 1
@@ -184,7 +191,8 @@ def _translate_rust_class_intersection(pattern: str) -> str:
     return "".join(output)
 
 
-def _special_regex(special_tokens):
+@lru_cache(maxsize=128)
+def _special_regex(special_tokens: frozenset[str]):
     if not special_tokens:
         return None
     # Longest first so overlapping specials resolve deterministically.
@@ -223,7 +231,9 @@ class Encoding:
         # the fast C path.
         self._findall_full_matches = self._pat.groups == 0
         self._special_token_values = set(special_tokens.values())
-        self._special_regex = _special_regex(special_tokens)
+        if "" in special_tokens:
+            raise ValueError("special token strings must be non-empty")
+        self._special_regex = _special_regex(frozenset(special_tokens))
         self._decoder = {value: key for key, value in mergeable_ranks.items()}
         if len(self._decoder) != len(mergeable_ranks):
             raise ValueError(
@@ -261,9 +271,9 @@ class Encoding:
             return
         ranks = self._mergeable_ranks
         if self._findall_full_matches:
-            matches = self._pat.findall(text, start, end)
+            matches = self._pat.findall(text[start:end])
         else:
-            matches = (match.group() for match in self._pat.finditer(text, start, end))
+            matches = (match.group() for match in self._pat.finditer(text[start:end]))
         for match in matches:
             if not match:
                 continue
@@ -312,7 +322,11 @@ class Encoding:
             if disallowed_special:
                 pattern = _special_regex(disallowed_special)
                 if pattern is not None:
-                    match = pattern.search(text)
+                    try:
+                        match = pattern.search(text)
+                    except UnicodeEncodeError:
+                        text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+                        match = pattern.search(text)
                     if match is not None:
                         self._raise_disallowed(match.group())
 

@@ -43,7 +43,7 @@ class SentencePieceBackend(PreTrainedTokenizer):
             proto = ModelProto.FromString(tokenizer.serialized_model_proto())
             if proto.normalizer_spec.add_dummy_prefix:
                 proto.normalizer_spec.add_dummy_prefix = False
-                tokenizer._load_proto(proto, tokenizer.serialized_model_proto())
+                tokenizer.LoadFromSerializedProto(proto.SerializeToString())
 
         self.sp_model = tokenizer
         self.total_vocab_size = self.sp_model.get_piece_size()

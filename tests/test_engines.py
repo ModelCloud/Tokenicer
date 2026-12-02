@@ -2,8 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import base64
+import json
+import pickle
 import struct
 
+import pytest
+from transformers import LlamaConfig
+
+from tokenicer import Tokenicer
 from tokenicer.engines import Encoding, SentencePieceProcessor, load_tiktoken_bpe
 from tokenicer.engines import sentencepiece_model_pb2 as pb
 
@@ -75,3 +81,45 @@ def test_load_tiktoken_bpe_reads_base64_vocabulary(tmp_path):
     )
 
     assert load_tiktoken_bpe(str(vocab)) == {b"a": 0, b"b": 1, b"ab": 2}
+
+
+def test_sentencepiece_options_and_unknown_piece_roundtrip():
+    proto = pb.ModelProto.FromString(_identity_unigram_model())
+    proto.pieces.add(piece="</s>", type=pb.CONTROL)
+    processor = SentencePieceProcessor(model_proto=proto.SerializeToString(), out_type=bytes, reverse=True, add_eos=True)
+    assert pickle.loads(pickle.dumps(processor)).encode("hello?") == [b"?", b"hello", b"</s>"]
+    assert processor.encode(["hello?"], emit_unk_piece=True) == [[b"<unk>", b"hello", b"</s>"]]
+    assert processor.decode(["hello", "?"]) == "hello?"
+    assert processor.decode(["<unk>"]) == proto.trainer_spec.unk_surface
+
+
+def test_failed_load_preserves_model():
+    raw = _identity_unigram_model()
+    processor = SentencePieceProcessor(model_proto=raw)
+    invalid = pb.ModelProto.FromString(raw)
+    invalid.trainer_spec.model_type = pb.TrainerSpec.WORD
+    for malformed in (raw + b"\x0a\x05", invalid.SerializeToString()):
+        with pytest.raises(RuntimeError):
+            processor.LoadFromSerializedProto(malformed)
+        assert processor.serialized_model_proto() == raw
+        assert processor.encode("hello") == [1]
+
+
+def test_load_local_sentencepiece_checkpoint(tmp_path):
+    proto = pb.ModelProto.FromString(_identity_unigram_model())
+    proto.trainer_spec.model_type = pb.TrainerSpec.BPE
+    for piece in ("h", "e", "l", "o", "he", "hel", "hell", "▁"):
+        proto.pieces.add(piece=piece, type=pb.NORMAL)
+    (tmp_path / "tokenizer.model").write_bytes(proto.SerializeToString())
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "LlamaTokenizer"}))
+    config = LlamaConfig()
+    tokenizer = Tokenicer.load(str(tmp_path), model_config=config, config=config, local_files_only=True)
+    assert tokenizer.encode("hello", add_special_tokens=False)[-1] == 1
+
+
+def test_special_token_starts_new_regex_subject():
+    encoding = Encoding("test", pat_str=r"^ab|.", mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2},
+                        special_tokens={"<s>": 3})
+    assert encoding.encode("ab<s>ab", allowed_special="all") == [2, 3, 2]
+    with pytest.raises(ValueError, match="non-empty"):
+        Encoding("bad", pat_str=".", mergeable_ranks={b"a": 0}, special_tokens={"": 1})

@@ -45,7 +45,7 @@ from .equivalence import transformers_class_name
 from .const import DEFAULT_PAD_TOKENS, MODEL_PAD_TOKEN_MAP
 from .ernie_vl import MODEL_TYPES as ERNIE_VL_MODEL_TYPES
 from .ernie_vl import ernie_vl_model_config, load_ernie_vl, normalize_ernie_vl
-from .sentencepiece import normalize_sentencepiece as normalize_native_sentencepiece
+from .sentencepiece import enable_protobuf_extractor, normalize_sentencepiece as normalize_native_sentencepiece
 from .serialized import prepare_serialized_tokenizer, serialized_tokenizer_file
 from .util import (
     _tokenizer_metadata,
@@ -129,6 +129,7 @@ class Tokenicer():
         Legacy serialized Metaspace data uses an immutable derived cache file;
         source assets and explicitly supplied tokenizer files/objects are untouched.
         """
+        enable_protobuf_extractor()
         prepared = dict(kwargs)
         for key, value in tokenizer_special_token_overrides(pretrained_model_name_or_path, **kwargs).items():
             prepared.setdefault(key, value)
