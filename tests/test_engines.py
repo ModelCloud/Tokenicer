@@ -10,7 +10,7 @@ import pytest
 from transformers import LlamaConfig
 
 from tokenicer import Tokenicer
-from tokenicer.engines import Encoding, SentencePieceProcessor, load_tiktoken_bpe
+from tokenicer.engines import Encoding, EngineConfig, SentencePieceProcessor, load_tiktoken_bpe
 from tokenicer.engines import sentencepiece_model_pb2 as pb
 
 
@@ -123,3 +123,17 @@ def test_special_token_starts_new_regex_subject():
     assert encoding.encode("ab<s>ab", allowed_special="all") == [2, 3, 2]
     with pytest.raises(ValueError, match="non-empty"):
         Encoding("bad", pat_str=".", mergeable_ranks={b"a": 0}, special_tokens={"": 1})
+
+
+@pytest.mark.parametrize("jit", [False, True])
+@pytest.mark.parametrize("crosses_boundary", [False, True])
+def test_bpe_keeps_valid_merges_at_metaspace_boundaries(jit, crosses_boundary):
+    proto = pb.ModelProto.FromString(_identity_unigram_model())
+    proto.trainer_spec.model_type = pb.TrainerSpec.BPE
+    pieces = ["a", "▁", "▁▁"]
+    if crosses_boundary:
+        pieces.append("a▁")
+    for score, piece in enumerate(pieces, 1):
+        proto.pieces.add(piece=piece, score=score, type=pb.NORMAL)
+    processor = SentencePieceProcessor(model_proto=proto.SerializeToString(), engine_config=EngineConfig(jit=jit))
+    assert processor.encode("a▁▁a", str) == (["a▁", "▁", "a"] if crosses_boundary else ["a", "▁▁", "a"])

@@ -14,6 +14,34 @@
     <a href="https://huggingface.co/modelcloud/"><img src="https://img.shields.io/badge/🤗%20Hugging%20Face-ModelCloud-%23ff8811.svg"></a>
 </p>
 
+## CPU tokenizer kernels
+
+Tokenicer 0.0.23 compiles its SentencePiece normalization, BPE and unigram loops
+and its tiktoken byte-pair merge to a C extension on first engine construction.
+The build uses Cython, setuptools, a host C compiler and Python development
+headers. Subsequent processes reuse the compiled module. The default mode
+logs a build failure once per process and uses the Python implementation.
+
+JIT is enabled by default with `EngineConfig(jit=True)`. To select the Python
+kernels for one engine, pass its constructor an explicit configuration.
+
+```python
+from tokenicer import EngineConfig, SentencePieceProcessor
+
+processor = SentencePieceProcessor(model_file="tokenizer.model", engine_config=EngineConfig(jit=False))
+```
+
+`Encoding` and `SentencePieceBackend` accept the same `engine_config` keyword.
+Engines with different configurations can run in the same process. Compiled
+extensions are cached under `~/.cache/tokenicer/jit`.
+
+On free-threaded CPython the extension supports concurrent calls on a shared
+engine with the GIL disabled. Each SentencePiece encode or decode, including
+a batch, uses one model snapshot even when another thread reloads the processor.
+Calls through wrappers sharing a Transformers tokenizer are serialized because
+the provider changes padding and truncation settings during encoding. Accessing
+the raw provider via `.tokenizer` bypasses that coordination.
+
 ## News
 * 0.0.20 candidate (unreleased): [Prepare legacy Metaspace JSON before construction](docs/legacy-metaspace.md), preserving source bytes and caller options through an immutable derived cache. Direct tokenizer retries/serialized rebuilds no longer retain Auto-only model configs that break JSON saving.
 * 0.0.18: Respect supplied text `config`/`model_config` when defaulting the Mistral regex repair; preserve original MiniCPM token IDs when old checkpoint JSON omits `model_type`. Explicit `fix_mistral_regex` overrides and affected Mistral-family defaults are unchanged. See [config-selected regex correction](docs/config-selected-mistral-regex.md).
@@ -117,3 +145,5 @@ tokenizer = Tokenicer.load('deepseek-ai/DeepSeek-R1-Distill-Llama-8B', prefer_se
     howpublished = {\url{https://github.com/modelcloud/tokenicer}},
     note = {Contact: qubitium@modelcloud.ai}
 }
+
+The [engine corpus and benchmark](benchmarks/corpus/README.md) compare Python and JIT tokenization against native SentencePiece and tiktoken on multilingual inputs.

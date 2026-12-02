@@ -13,6 +13,7 @@ from transformers.tokenization_python import PreTrainedTokenizer
 from transformers.tokenization_utils_base import AddedToken
 from transformers.utils import logging
 
+from .config import EngineConfig
 from .sentencepiece import ModelProto, SentencePieceProcessor
 
 
@@ -28,7 +29,7 @@ class SentencePieceBackend(PreTrainedTokenizer):
 
     vocab_files_names = VOCAB_FILES_NAMES
 
-    def __init__(self, **kwargs):
+    def __init__(self, *, engine_config: EngineConfig = EngineConfig(), **kwargs):
         self.vocab_file = kwargs.get("vocab_file")
         self.legacy = kwargs.get("legacy", True)
         self.sp_model_kwargs = kwargs.pop("sp_model_kwargs", {})
@@ -36,7 +37,7 @@ class SentencePieceBackend(PreTrainedTokenizer):
         if "backend" not in kwargs:
             kwargs["backend"] = "sentencepiece"
 
-        tokenizer = SentencePieceProcessor(**self.sp_model_kwargs)
+        tokenizer = SentencePieceProcessor(engine_config=engine_config, **self.sp_model_kwargs)
         tokenizer.Load(self.vocab_file)
 
         if not self.legacy:

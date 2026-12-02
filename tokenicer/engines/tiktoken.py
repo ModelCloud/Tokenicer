@@ -13,16 +13,24 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import heapq
 import os
 from functools import lru_cache
+from threading import Lock
 from typing import AbstractSet, Collection, Sequence
 from urllib.request import urlopen
 
 import pcre
 
 
-_MAX_RANK = 1 << 32
+from ._batch import map_batch
+from ._jit import kernels
+from .config import EngineConfig
+
+
+def byte_pair_encode(piece: bytes, ranks: dict[bytes, int], *, engine_config: EngineConfig = EngineConfig()) -> list[int]:
+    return kernels(engine_config).byte_pair_encode(piece, ranks)
+
+
 _CACHE_LIMIT = 1 << 18
 _CLASS_INTERSECTION = pcre.compile(r"\[(.*?)&&\[\^(.*?)\]\]", pcre.DOTALL)
 
@@ -56,98 +64,6 @@ def load_tiktoken_bpe(tiktoken_bpe_file: str, expected_hash: str | None = None) 
         except Exception as error:
             raise ValueError(f"Error parsing line {line!r} in {tiktoken_bpe_file}") from error
     return ranks
-
-
-def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
-    """tiktoken's O(n^2) merge for the short pieces that dominate real text."""
-
-    size = len(piece)
-    if size == 1:
-        return [ranks[piece]]
-    parts = []
-    min_rank = (_MAX_RANK, _MAX_RANK)
-    for index in range(size - 1):
-        rank = ranks.get(piece[index:index + 2], _MAX_RANK)
-        if rank < min_rank[0]:
-            min_rank = (rank, index)
-        parts.append((index, rank))
-    parts.append((size - 1, _MAX_RANK))
-    parts.append((size, _MAX_RANK))
-
-    def get_rank(parts, index):
-        if index + 3 < len(parts):
-            return ranks.get(piece[parts[index][0]:parts[index + 3][0]], _MAX_RANK)
-        return _MAX_RANK
-
-    while min_rank[0] != _MAX_RANK:
-        index = min_rank[1]
-        if index > 0:
-            parts[index - 1] = (parts[index - 1][0], get_rank(parts, index - 1))
-        parts[index] = (parts[index][0], get_rank(parts, index))
-        del parts[index + 1]
-        min_rank = (_MAX_RANK, _MAX_RANK)
-        for candidate, (_, rank) in enumerate(parts[:-1]):
-            if rank < min_rank[0]:
-                min_rank = (rank, candidate)
-    return [ranks[piece[parts[index][0]:parts[index + 1][0]]] for index in range(len(parts) - 1)]
-
-
-def _byte_pair_merge_large(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
-    """Heap-based merge for long runs (e.g. whitespace or truncated UTF-8)."""
-
-    size = len(piece)
-    starts = list(range(size))
-    ends = list(range(1, size + 1))
-    prev = list(range(-1, size - 1))
-    nxt = list(range(1, size + 1))
-    nxt[-1] = -1
-    alive = [True] * size
-    heap: list[tuple[int, int, int, int]] = []
-
-    def add(left: int, right: int) -> None:
-        if left < 0 or right < 0 or not alive[left] or not alive[right] or nxt[left] != right:
-            return
-        rank = ranks.get(piece[starts[left]:ends[right]])
-        if rank is not None:
-            heapq.heappush(heap, (rank, left, right, ends[right]))
-
-    for index in range(size - 1):
-        add(index, index + 1)
-
-    while heap:
-        rank, left, right, end = heapq.heappop(heap)
-        if not alive[left] or not alive[right] or nxt[left] != right or ends[right] != end:
-            continue
-        merged = piece[starts[left]:end]
-        if ranks.get(merged) != rank:
-            continue
-        ends[left] = end
-        alive[right] = False
-        nxt[left] = nxt[right]
-        if nxt[left] >= 0:
-            prev[nxt[left]] = left
-        add(prev[left], left)
-        add(left, nxt[left])
-
-    output = []
-    index = 0
-    while index >= 0:
-        if alive[index]:
-            output.append(ranks[piece[starts[index]:ends[index]]])
-        index = nxt[index]
-    return output
-
-
-def byte_pair_encode(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
-    if not piece:
-        return []
-    if len(piece) == 1:
-        return [ranks[piece]]
-    if piece in ranks:
-        return [ranks[piece]]
-    if len(piece) < 100:
-        return _byte_pair_merge_small(piece, ranks)
-    return _byte_pair_merge_large(piece, ranks)
 
 
 def _translate_rust_class_intersection(pattern: str) -> str:
@@ -211,7 +127,13 @@ class Encoding:
         mergeable_ranks: dict[bytes, int],
         special_tokens: dict[str, int],
         explicit_n_vocab: int | None = None,
+        engine_config: EngineConfig = EngineConfig(),
     ):
+        mergeable_ranks = dict(mergeable_ranks)
+        special_tokens = dict(special_tokens)
+        self._engine_config = engine_config
+        self._merge = kernels(engine_config).byte_pair_encode
+        self._cache_lock = Lock()
         self.name = name
         self._pat_str = pat_str
         self._mergeable_ranks = mergeable_ranks
@@ -239,8 +161,9 @@ class Encoding:
             raise ValueError(
                 "Encoder and decoder must be of equal length; duplicate token indices in encoder?"
             )
-        self._special_decoder = {value: key.encode() for key, value in special_tokens.items()}
-        self._bpe_cache: dict[bytes, tuple[int, ...]] = {}
+        for key, value in reversed(special_tokens.items()):
+            self._decoder.setdefault(value, key.encode())
+        self._bpe_cache: dict[str, tuple[int, ...]] = {}
 
     def __repr__(self) -> str:
         return f"<Encoding {self.name!r}>"
@@ -257,19 +180,20 @@ class Encoding:
     def eot_token(self) -> int:
         return self._special_tokens["<|endoftext|>"]
 
-    def _encode_piece(self, piece: bytes) -> tuple[int, ...]:
-        cached = self._bpe_cache.get(piece)
-        if cached is None:
-            cached = tuple(byte_pair_encode(piece, self._mergeable_ranks))
+    def _encode_match(self, match: str) -> tuple[int, ...]:
+        piece = match.encode("utf-8")
+        token = self._mergeable_ranks.get(piece)
+        ids = (token,) if token is not None else tuple(self._merge(piece, self._mergeable_ranks))
+        with self._cache_lock:
             if len(self._bpe_cache) >= _CACHE_LIMIT:
                 self._bpe_cache.clear()
-            self._bpe_cache[piece] = cached
-        return cached
+            self._bpe_cache[match] = ids
+        return ids
 
     def _encode_ordinary_range(self, text: str, start: int, end: int, output: list[int]) -> None:
         if start >= end:
             return
-        ranks = self._mergeable_ranks
+        lookup = self._bpe_cache.get
         if self._findall_full_matches:
             matches = self._pat.findall(text[start:end])
         else:
@@ -277,12 +201,8 @@ class Encoding:
         for match in matches:
             if not match:
                 continue
-            piece = match.encode("utf-8")
-            token = ranks.get(piece)
-            if token is not None:
-                output.append(token)
-            else:
-                output.extend(self._encode_piece(piece))
+            ids = lookup(match)
+            output.extend(ids if ids is not None else self._encode_match(match))
 
     def encode_ordinary(self, text: str) -> list[int]:
         try:
@@ -294,6 +214,20 @@ class Encoding:
             output = []
             self._encode_ordinary_range(text, 0, len(text), output)
             return output
+
+    def encode_ordinary_batch(self, text: list[str], *, num_threads: int = -1) -> list[list[int]]:
+        return map_batch(self.encode_ordinary, text, num_threads, auto_parallel=False)
+
+    def encode_batch(self, text: list[str], *, num_threads: int = -1,
+                     allowed_special=frozenset(), disallowed_special="all") -> list[list[int]]:
+        def encode_one(item):
+            return self.encode(item, allowed_special=allowed_special, disallowed_special=disallowed_special)
+
+        return map_batch(encode_one, text, num_threads, auto_parallel=False)
+
+    def decode_batch(self, batch: Sequence[Sequence[int]], *, errors: str = "replace",
+                     num_threads: int = -1) -> list[str]:
+        return map_batch(lambda ids: self.decode(ids, errors), batch, num_threads, auto_parallel=True)
 
     def _raise_disallowed(self, token: str):
         raise ValueError(
@@ -378,29 +312,16 @@ class Encoding:
         token = self._mergeable_ranks.get(text_or_bytes)
         if token is not None:
             return [token]
-        return byte_pair_encode(text_or_bytes, self._mergeable_ranks)
+        return self._merge(text_or_bytes, self._mergeable_ranks)
 
     def decode_bytes(self, tokens: Sequence[int]) -> bytes:
-        output = bytearray()
-        for token in tokens:
-            data = self._decoder.get(token)
-            if data is None:
-                data = self._special_decoder.get(token)
-            if data is None:
-                raise KeyError(token)
-            output += data
-        return bytes(output)
+        return b"".join(map(self._decoder.__getitem__, tokens))
 
     def decode(self, tokens: Sequence[int], errors: str = "replace") -> str:
         return self.decode_bytes(tokens).decode("utf-8", errors=errors)
 
     def decode_single_token_bytes(self, token: int) -> bytes:
-        data = self._decoder.get(token)
-        if data is None:
-            data = self._special_decoder.get(token)
-        if data is None:
-            raise KeyError(token)
-        return data
+        return self._decoder[token]
 
     def decode_tokens_bytes(self, tokens: Sequence[int]) -> list[bytes]:
         return [self.decode_single_token_bytes(token) for token in tokens]
@@ -415,8 +336,9 @@ class Encoding:
         return {
             "name": self.name,
             "pat_str": self._pat_str,
-            "mergeable_ranks": self._mergeable_ranks,
-            "special_tokens": self._special_tokens,
+            "engine_config": self._engine_config,
+            "mergeable_ranks": self._mergeable_ranks.copy(),
+            "special_tokens": self._special_tokens.copy(),
         }
 
     def __setstate__(self, state):

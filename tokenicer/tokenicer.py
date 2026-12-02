@@ -17,8 +17,12 @@
 import logging
 import os
 import warnings
+from contextlib import nullcontext
+from functools import wraps
 from importlib import import_module
+from threading import Lock, RLock
 from typing import Any, List, Optional, Tuple, Union
+from weakref import WeakValueDictionary
 
 from transformers import (
     AutoTokenizer,
@@ -59,6 +63,20 @@ from .util import (
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
+
+# Wrappers around the same provider share its mutable padding/truncation
+# settings. Keep synchronization outside the provider and its saved state.
+_provider_locks = WeakValueDictionary()
+_registry_lock = Lock()
+
+
+def _provider_lock(provider):
+    with _registry_lock:
+        lock = _provider_locks.get(id(provider))
+        if lock is None:
+            lock = RLock()
+            _provider_locks[id(provider)] = lock
+        return lock
 
 _TOKENIZER_LOAD_EXCEPTIONS = (
     AttributeError,
@@ -118,6 +136,7 @@ class Tokenicer():
         pass
 
     _compatibility_shims_installed = False
+    _shim_lock = Lock()
 
     @staticmethod
     def prepare_load_kwargs(pretrained_model_name_or_path, **kwargs):
@@ -174,7 +193,8 @@ class Tokenicer():
         kwargs["trust_remote_code"] = trust_remote_code
 
         warning_filters = cls._warning_filters(pretrained_model_name_or_path)
-        with warnings.catch_warnings():
+        guard = _provider_lock(pretrained_model_name_or_path) if isinstance(pretrained_model_name_or_path, PreTrainedTokenizerBase) else nullcontext()
+        with guard, warnings.catch_warnings():
             for category, message in warning_filters:
                 warnings.filterwarnings("ignore", category=category, message=message)
 
@@ -487,21 +507,19 @@ class Tokenicer():
 
     @staticmethod
     def _install_tokenizer_compatibility_shims():
-        if Tokenicer._compatibility_shims_installed:
-            return
+        with Tokenicer._shim_lock:
+            if Tokenicer._compatibility_shims_installed:
+                return
+            # Kimi snapshots import bytes_to_unicode from its old module path.
+            try:
+                from transformers.convert_slow_tokenizer import bytes_to_unicode
+                from transformers.models.gpt2 import tokenization_gpt2
 
-        Tokenicer._compatibility_shims_installed = True
-
-        # Kimi tokenizer snapshots may import bytes_to_unicode from a module path
-        # that has moved in newer transformers.
-        try:
-            from transformers.convert_slow_tokenizer import bytes_to_unicode
-            from transformers.models.gpt2 import tokenization_gpt2
-
-            if not hasattr(tokenization_gpt2, "bytes_to_unicode"):
-                tokenization_gpt2.bytes_to_unicode = bytes_to_unicode
-        except Exception:
-            return
+                if not hasattr(tokenization_gpt2, "bytes_to_unicode"):
+                    tokenization_gpt2.bytes_to_unicode = bytes_to_unicode
+            except ImportError:
+                return
+            Tokenicer._compatibility_shims_installed = True
 
     @staticmethod
     def _resolve_tokenizer_class(
@@ -780,33 +798,46 @@ class Tokenicer():
         return getattr(self.tokenizer, "eod_id", None)
 
     def __getattribute__(self, name):
-        if name in {
-            "tokenizer",
-        }:
+        if name == "_binding":
             return super().__getattribute__(name)
-
         try:
-            return super().__getattribute__("tokenizer").__getattribute__(name)
+            tokenizer, lock = super().__getattribute__("_binding")
         except AttributeError:
             return super().__getattribute__(name)
-
-    def __getattr__(self, name):
-        return getattr(self.tokenizer, name)
+        if name == "tokenizer":
+            return tokenizer
+        with lock:
+            try:
+                value = getattr(tokenizer, name)
+            except AttributeError:
+                value = super().__getattribute__(name)
+        owner = getattr(value, "__self__", None)
+        if owner is tokenizer or owner is self:
+            @wraps(value)
+            def call(*args, **kwargs):
+                with lock:
+                    return value(*args, **kwargs)
+            return call
+        return value
 
     def __setattr__(self, name, value):
-        if name in {"tokenizer", "model_config"}:
+        if name == "tokenizer":
+            return super().__setattr__("_binding", (value, _provider_lock(value)))
+        if name == "model_config":
             return super().__setattr__(name, value)
 
         try:
-            tokenizer = super().__getattribute__("tokenizer")
+            tokenizer, lock = super().__getattribute__("_binding")
         except AttributeError:
             tokenizer = None
-        if tokenizer is not None and hasattr(tokenizer, name):
-            # Tokenicer proxies tokenizer reads through `self.tokenizer`, so mutable tokenizer
-            # fields like `padding_side` must also write through to the wrapped tokenizer.
-            return setattr(tokenizer, name, value)
+        if tokenizer is not None:
+            with lock:
+                if hasattr(tokenizer, name):
+                    return setattr(tokenizer, name, value)
 
         return super().__setattr__(name, value)
 
     def __call__(self, data, **kwargs):
-        return self.tokenizer(data, **kwargs)
+        tokenizer, lock = self._binding
+        with lock:
+            return tokenizer(data, **kwargs)
