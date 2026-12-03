@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.0.24 (unreleased)
+## 0.0.25 (unreleased)
+
+- Fix tokenizer loading without the SentencePiece wheel when Transformers exports the slow-tokenizer conversion function under its submodule name.
+
+## 0.0.24
 
 Changes since the last published release, 0.0.21.
 
