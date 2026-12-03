@@ -51,3 +51,7 @@ def prepare_inputs(model, tokenizer, prompts):
 - [Preparing tokenizer metadata for a custom loader](docs/tokenizer-preload-metadata.md)
 - [Legacy Metaspace](docs/legacy-metaspace.md), [historical SentencePiece checkpoints](docs/historical-sentencepiece.md), [Mistral regex selection](docs/config-selected-mistral-regex.md), and [ERNIE 4.5 VL](docs/ernie-vl-tokenizer-loading.md)
 - [Changelog](CHANGELOG.md) and [published releases](https://github.com/ModelCloud/Tokenicer/releases)
+
+## Attributions and citations
+
+Tokenicer’s SentencePiece engine builds on the tokenizer described by Taku Kudo and John Richardson. Its tiktoken-compatible engine builds on the byte-pair tokenizer from OpenAI, Shantanu Jain, and the tiktoken contributors. Please cite the upstream tokenizer you use alongside Tokenicer. [Citation reference and BibTeX](docs/citations.md)
