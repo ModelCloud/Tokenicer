@@ -8,6 +8,13 @@ from .util import _tokenizer_file, _tokenizer_metadata
 
 
 _PROVIDERS = {
+    "bert": ("legacy_bert", "BertTokenizer", "vocab.txt"),
+    "electra": ("legacy_bert", "BertTokenizer", "vocab.txt"),
+    "ernie": ("legacy_bert", "BertTokenizer", "vocab.txt"),
+    "roformer": ("legacy_bert", "RoFormerTokenizer", "vocab.txt"),
+    "roc_bert": ("legacy_bert", "RoCBertTokenizer", "word_pronunciation.json"),
+    "bert-generation": ("legacy_bert", "BertGenerationTokenizer", "spiece.model"),
+    "big_bird": ("legacy_bert", "BigBirdTokenizer", "spiece.model"),
     "ctrl": ("legacy_bpe", "CTRLTokenizer", "merges.txt"),
     "blenderbot-small": ("legacy_bpe", "BlenderbotSmallTokenizer", "merges.txt"),
     "biogpt": ("legacy_moses", "BioGptTokenizer", "merges.txt"),
@@ -35,22 +42,33 @@ def load_legacy_tokenizer(path, *, model_config=None, metadata=None, **kwargs):
     declared = metadata.get("tokenizer_class") or getattr(
         config, "tokenizer_class", None
     )
-    if not declared and model_type is None:
+    if model_type is None and (
+        not declared or declared in ("BertTokenizer", "BertTokenizerFast")
+    ):
         model_type = _tokenizer_metadata(path, "config.json", **kwargs).get(
             "model_type"
         )
-    entry = (
-        _BY_CLASS.get(declared)
-        if isinstance(declared, str)
-        else _PROVIDERS.get(model_type)
-    )
+    if declared is None:
+        entry = _PROVIDERS.get(model_type)
+    elif isinstance(declared, str):
+        entry = _BY_CLASS.get(declared.removesuffix("Fast"))
+        if (
+            entry
+            and entry[1] == "BertTokenizer"
+            and model_type is not None
+            and model_type not in {"bert", "electra", "ernie"}
+        ):
+            return None
+    else:
+        return None
     if entry is None:
         return None
     module, name, asset = entry
     serialized = _tokenizer_file(path, "tokenizer.json", **kwargs)
     if serialized:
-        return None
-    if not serialized and not _tokenizer_file(path, asset, **kwargs):
+        if module != "legacy_bert" or name == "BertGenerationTokenizer":
+            return None
+    elif not _tokenizer_file(path, asset, **kwargs):
         return None
     provider = getattr(import_module("." + module, __package__), name)
     values = {

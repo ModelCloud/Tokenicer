@@ -12,7 +12,7 @@ Tokenicer loads Hugging Face tokenizers for training and inference. It resolves 
 pip install tokenicer
 ```
 
-For BioGPT and XLM vocabularies, install `tokenicer[moses]`. XLM also uses language-specific segmenters for Chinese, Japanese and Thai.
+For BioGPT and XLM vocabularies, install `tokenicer[moses]`. XLM also uses language-specific segmenters for Chinese, Japanese and Thai. For RoFormer Chinese word segmentation, install `tokenicer[roformer]`.
 
 ## Load and tokenize a batch
 

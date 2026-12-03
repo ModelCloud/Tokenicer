@@ -3,6 +3,7 @@
 ## 0.0.26 (unreleased)
 
 - Load the original vocabulary assets for CTRL, BlenderBot Small, BioGPT, XLM, GPT-NeoX-Japanese, Marian, PLBART and ProphetNet.
+- Restore WordPiece input fields for BERT, ELECTRA and ERNIE, load the original BERT-generation and BigBird SentencePiece models, and support RoFormer segmentation and RoCBERT shape and pronunciation IDs.
 - Restore the optional tokenizer class argument for integrations loading ERNIE-VL assets.
 
 ## 0.0.25

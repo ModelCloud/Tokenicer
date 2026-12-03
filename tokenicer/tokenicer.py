@@ -263,15 +263,12 @@ class Tokenicer():
         model_config=None,
         **kwargs,
     ):
-        from transformers.models.auto.tokenization_auto import (
-            get_tokenizer_config,
-            tokenizer_class_from_name,
-        )
+        from transformers.models.auto.tokenization_auto import tokenizer_class_from_name
 
         load_kwargs = Tokenicer.prepare_load_kwargs(pretrained_model_name_or_path, **kwargs)
         trust_remote_code = load_kwargs.get("trust_remote_code") is True
         load_kwargs["trust_remote_code"] = trust_remote_code
-        metadata = get_tokenizer_config(pretrained_model_name_or_path, **load_kwargs)
+        metadata = _tokenizer_metadata(pretrained_model_name_or_path, "tokenizer_config.json", **load_kwargs)
         declared = metadata.get("tokenizer_class")
         if declared == "Emu3Tokenizer":
             return Emu3Tokenizer.from_pretrained(pretrained_model_name_or_path, **load_kwargs)
