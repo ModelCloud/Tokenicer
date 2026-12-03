@@ -163,3 +163,14 @@ def test_unigram_scratch_boundary_uses_utf8_byte_length():
     for text in ("é" * 127 + "a", "é" * 128, "é" * 128 + "a"):
         for out_type in (int, str):
             assert native.encode(text, out_type) == python.encode(text, out_type)
+
+
+def test_special_prefix_filter_preserves_disallowed_and_surrogate_handling():
+    enc = Encoding("special", pat_str=".+", mergeable_ranks={bytes([i]): i for i in range(256)},
+                   special_tokens={"<|one|>": 256, "<|two|>": 257})
+    assert enc.encode("plain\ud800", allowed_special="all") == list("plain�".encode())
+    assert enc.encode("<|one|>", allowed_special={"<|one|>"}) == [256]
+    with pytest.raises(ValueError, match="disallowed"):
+        enc.encode("plain", disallowed_special={"plain"})
+    with pytest.raises(ValueError, match="disallowed"):
+        enc.encode("<|two|>", allowed_special={"<|one|>"})

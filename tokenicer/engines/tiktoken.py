@@ -159,6 +159,8 @@ class Encoding:
         if "" in special_tokens:
             raise ValueError("special token strings must be non-empty")
         self._special_regex = _special_regex(frozenset(special_tokens))
+        prefix = os.path.commonprefix(list(special_tokens))
+        self._special_ascii_prefix = prefix if prefix.isascii() else ""
         self._decoder = {value: key for key, value in mergeable_ranks.items()}
         if len(self._decoder) != len(mergeable_ranks):
             raise ValueError(
@@ -183,16 +185,6 @@ class Encoding:
     def eot_token(self) -> int:
         return self._special_tokens["<|endoftext|>"]
 
-    def _encode_match(self, match: str) -> tuple[int, ...]:
-        piece = match.encode("utf-8")
-        token = self._mergeable_ranks.get(piece)
-        ids = (token,) if token is not None else tuple(self._merge(piece, self._mergeable_ranks))
-        with self._cache_lock:
-            if len(self._bpe_cache) >= _CACHE_LIMIT:
-                self._bpe_cache.clear()
-            self._bpe_cache[match] = ids
-        return ids
-
     def _encode_ordinary_range(self, text: str, start: int, end: int, output: list[int]) -> None:
         if start >= end:
             return
@@ -200,7 +192,8 @@ class Encoding:
             matches = self._pat.findall(text[start:end])
         else:
             matches = (match.group() for match in self._pat.finditer(text[start:end]))
-        self._append_matches(matches, self._bpe_cache, self._encode_match, output)
+        self._append_matches(matches, output, self._bpe_cache, self._mergeable_ranks,
+                             self._merge, self._cache_lock, _CACHE_LIMIT)
 
     def encode_ordinary(self, text: str) -> list[int]:
         try:
@@ -244,6 +237,10 @@ class Encoding:
         allowed_special: str | AbstractSet[str] = frozenset(),
         disallowed_special: str | Collection[str] = "all",
     ) -> list[int]:
+        # Surrogate repair cannot introduce an ASCII special-token prefix.
+        if disallowed_special == "all" and self._special_ascii_prefix and self._special_ascii_prefix not in text:
+            if allowed_special == "all" or isinstance(allowed_special, (set, frozenset)):
+                return self.encode_ordinary(text)
         if allowed_special == "all":
             allowed_special = self.special_tokens_set
         if disallowed_special == "all":
