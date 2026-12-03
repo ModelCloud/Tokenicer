@@ -14,8 +14,9 @@ import cython
 
 if cython.compiled:
     from cython.cimports.cpython.array import array as c_array
+    from cython.cimports.cpython.unicode import PyUnicode_AsUTF8AndSize
     from cython.cimports.libc.math import INFINITY
-    from cython.cimports.libc.string import memcmp
+    from cython.cimports.libc.string import memchr, memcmp
 else:
     c_array = array
 
@@ -538,6 +539,26 @@ class _BPEIndex:
         return self.scores[piece_id] if piece_id >= 0 else INFINITY
 
 
+@cython.cfunc
+@cython.inline
+@cython.returns(cython.Py_ssize_t)
+@cython.locals(data=bytes, start=cython.Py_ssize_t, size=cython.Py_ssize_t,
+               raw=cython.p_const_uchar, hit=cython.p_const_uchar)
+def _find_metaspace(data, start):
+    if not cython.compiled:
+        return data.find(_SPACE, start)
+    size = len(data)
+    raw = data
+    while size - start >= 3:
+        hit = cython.cast(cython.p_const_uchar, memchr(raw + start, 0xe2, size - start - 2))
+        if hit == cython.NULL:
+            break
+        if hit[1] == 0x96 and hit[2] == 0x81:
+            return hit - raw
+        start = hit - raw + 1
+    return -1
+
+
 class _BPEEncoder:
     def __init__(self, vocab: _Vocab):
         self.vocab = vocab
@@ -599,7 +620,7 @@ class _BPEEncoder:
         return symbols, frozen
 
     def _segment_output(self, data, ids_only):
-        if cython.compiled and ids_only and len(data) <= 128 and self._short_merge:
+        if cython.compiled and ids_only and len(data) <= 512 and self._short_merge:
             return self._segment_short(data, ids_only=True)
         result = self._segment(data)
         return self.vocab.encode_ids(result) if ids_only else result
@@ -610,24 +631,25 @@ class _BPEEncoder:
             return self.encode(data, ids_only=True)
         return self.vocab.encode_ids(self.encode(data))
 
-    @cython.locals(data=bytes, start=cython.Py_ssize_t, pos=cython.Py_ssize_t, output=list, chunk=bytes)
+    @cython.locals(data=bytes, start=cython.Py_ssize_t, pos=cython.Py_ssize_t, output=list, chunk=bytes, size=cython.Py_ssize_t)
     def encode(self, data: bytes, ids_only=False) -> list:
         cached = self._segment_chunk
         if cached is None:
             return self._segment(data)
         output = []
+        size = len(data)
         start = 0
-        pos = data.find(_SPACE)
+        pos = _find_metaspace(data, 0)
         while pos >= 0:
             if pos > start:
                 chunk = data[start:pos]
                 output.extend(cached(chunk, ids_only) if len(chunk) <= 128 else self._segment_output(chunk, ids_only))
             start = pos
             # Llama can merge consecutive metaspace characters into one piece.
-            pos += len(_SPACE)
-            while data.startswith(_SPACE, pos):
-                pos += len(_SPACE)
-            pos = data.find(_SPACE, pos)
+            pos += 3
+            while pos + 2 < size and data[pos] == 0xe2 and data[pos + 1] == 0x96 and data[pos + 2] == 0x81:
+                pos += 3
+            pos = _find_metaspace(data, pos)
         chunk = data[start:]
         if chunk:
             output.extend(cached(chunk, ids_only) if len(chunk) <= 128 else self._segment_output(chunk, ids_only))
@@ -639,11 +661,11 @@ class _BPEEncoder:
                    missing=cython.double, index=_BPEIndex, raw=cython.p_const_uchar,
                    piece_id=cython.int, unk_id=cython.int, ids_only=cython.bint, byte_ids=list)
     def _segment_short(self, data, ids_only=False):
-        offsets = cython.declare(cython.int[129])
-        priority = cython.declare(cython.double[128])
+        offsets = cython.declare(cython.int[513])
+        priority = cython.declare(cython.double[512])
         # The caller bounds the byte length. Store scalar boundaries on the
         # stack and update only the two priorities adjacent to a merge.
-        if not cython.compiled or len(data) > 128:
+        if not cython.compiled or len(data) > 512:
             return self._segment(data)
         size = len(data)
         pos = count = 0
@@ -691,7 +713,7 @@ class _BPEEncoder:
     def _segment(self, data: bytes) -> list[tuple[bytes, int]]:
         if not data:
             return []
-        if cython.compiled and len(data) <= 128 and self._short_merge:
+        if cython.compiled and len(data) <= 512 and self._short_merge:
             return self._segment_short(data)
         symbols, frozen = self._split(data)
         count = len(symbols)
@@ -990,32 +1012,73 @@ class _BytePairs:
     index = cython.declare(_BPEIndex)
     ranks = cython.declare(cython.uint[::1])
 
+    singles = cython.declare(cython.int[256])
+    triples = cython.declare(cython.int[::1])
+    rows = cython.declare(cython.int[::1])
+
+    @cython.locals(prefix=cython.int, row=cython.int, i=cython.int)
     def __cinit__(self, ranks):
         if max(ranks.values()) < len(ranks):
             self.index = _BPEIndex(ranks, len(ranks))
         self.ranks = array("I", [0xffffffff]) * 65536
+        if self.index is not None:
+            # Allocate a third-byte row only for prefixes present in the vocabulary.
+            self.rows = array("i", [-1]) * 65536
+            triples = array("i")
+            empty_row = array("i", [-1]) * 256
+            for i in range(256):
+                self.singles[i] = ranks.get(bytes((i,)), -1)
         for token, rank in ranks.items():
             if len(token) == 2:
                 self.ranks[token[0] * 256 + token[1]] = rank
+            elif len(token) == 3 and self.index is not None:
+                prefix = token[0] * 256 + token[1]
+                row = self.rows[prefix]
+                if row < 0:
+                    row = len(triples)
+                    self.rows[prefix] = row
+                    triples.extend(empty_row)
+                triples[row + token[2]] = rank
+        if self.index is not None:
+            self.triples = triples
+
+    @cython.cfunc
+    @cython.inline
+    @cython.exceptval(check=False)
+    @cython.boundscheck(False)
+    @cython.wraparound(False)
+    @cython.returns(cython.int)
+    @cython.locals(raw=cython.p_const_uchar, size=cython.Py_ssize_t, row=cython.int)
+    def lookup(self, raw, size):
+        if size == 1:
+            return self.singles[raw[0]]
+        if size == 2:
+            return cython.cast(cython.int, self.ranks[raw[0] * 256 + raw[1]])
+        if size == 3:
+            row = self.rows[raw[0] * 256 + raw[1]]
+            return self.triples[row + raw[2]] if row >= 0 else -1
+        return self.index.lookup(raw, size)
+
+    def __call__(self, piece, ranks):
+        return byte_pair_encode(piece, ranks, pairs=self)
 
 
 def bind_byte_pair_encoder(ranks):
     # A two-byte lookup table is worthwhile for full byte-level vocabularies.
     if cython.compiled and len(ranks) >= 65536 and min(ranks.values()) >= 0 and max(ranks.values()) < 0xffffffff:
-        from functools import partial
-        return partial(byte_pair_encode, pairs=_BytePairs(ranks))
+        return _BytePairs(ranks)
     return byte_pair_encode
 
 
 @cython.locals(piece=bytes, ranks=dict, size=cython.int, count=cython.int,
-               offsets=cython.int[101], priorities=cython.longlong[101],
+               offsets=cython.int[257], priorities=cython.longlong[257],
                i=cython.int, best=cython.int, neighbor=cython.int,
                priority=cython.longlong, lowest=cython.longlong, missing=cython.longlong, pairs=_BytePairs, raw=cython.p_const_uchar, start=cython.int, rank=cython.int)
 def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None) -> list[int]:
-    """Merge pieces shorter than 100 bytes using compact boundary and rank arrays."""
+    """Merge pieces up to 256 bytes using compact boundary and rank arrays."""
     if not piece:
         return []
-    if len(piece) >= 100:
+    if len(piece) > 256:
         return _byte_pair_merge_large(piece, ranks)
     size = len(piece)
     missing = _MAX_RANK
@@ -1049,7 +1112,7 @@ def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None) ->
         for neighbor in range(max(0, best - 1), best + 1):
             if cython.compiled and pairs is not None and pairs.index is not None and neighbor + 3 <= count:
                 start = offsets[neighbor]
-                rank = pairs.index.lookup(raw + start, offsets[neighbor + 3] - start)
+                rank = pairs.lookup(raw + start, offsets[neighbor + 3] - start)
                 priorities[neighbor] = rank if rank >= 0 else missing
             elif neighbor + 3 <= count:
                 priorities[neighbor] = ranks.get(piece[offsets[neighbor]:offsets[neighbor + 3]], missing)
@@ -1063,7 +1126,7 @@ def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None) ->
     if cython.compiled and pairs is not None and pairs.index is not None:
         output = []
         for i in range(count):
-            rank = pairs.index.lookup(raw + offsets[i], offsets[i + 1] - offsets[i])
+            rank = pairs.lookup(raw + offsets[i], offsets[i + 1] - offsets[i])
             if rank < 0:
                 raise KeyError(piece[offsets[i]:offsets[i + 1]])
             output.append(rank)
@@ -1124,7 +1187,7 @@ def byte_pair_encode(piece: bytes, ranks: dict[bytes, int], *, pairs=None) -> li
         return [ranks[piece]]
     if piece in ranks:
         return [ranks[piece]]
-    if len(piece) < 100:
+    if len(piece) < 100 or (pairs is not None and len(piece) <= 256):
         try:
             return _byte_pair_merge_small(piece, ranks, pairs)
         except OverflowError:
@@ -1134,19 +1197,35 @@ def byte_pair_encode(piece: bytes, ranks: dict[bytes, int], *, pairs=None) -> li
     return _byte_pair_merge_large(piece, ranks)
 
 
-@cython.locals(cache=dict, output=list, ranks=dict, match=str)
+@cython.locals(cache=dict, output=list, ranks=dict, match=str, pairs=_BytePairs,
+               raw=cython.p_const_uchar, size=cython.Py_ssize_t, token_id=cython.int)
 def append_matches(matches, output, cache, ranks, merge, lock, limit):
+    pairs = merge if cython.compiled and isinstance(merge, _BytePairs) else None
     for match in matches:
         if match:
             ids = cache.get(match)
             if ids is None:
-                piece = match.encode("utf-8")
-                rank = ranks.get(piece)
-                ids = (rank,) if rank is not None else tuple(merge(piece, ranks))
-                with lock:
-                    if len(cache) >= limit:
-                        cache.clear()
-                    cache[match] = ids
+                if cython.compiled and pairs is not None and pairs.index is not None:
+                    raw = cython.cast(cython.p_const_uchar, PyUnicode_AsUTF8AndSize(match, cython.address(size)))
+                    token_id = pairs.lookup(raw, size)
+                    if token_id >= 0:
+                        ids = (token_id,)
+                    else:
+                        ids = tuple(_byte_pair_merge_small(match.encode("utf-8"), ranks, pairs))
+                else:
+                    piece = match.encode("utf-8")
+                    rank = ranks.get(piece)
+                    ids = (rank,) if rank is not None else tuple(merge(piece, ranks))
+                if cython.compiled:
+                    with cython.critical_section(cache):
+                        if len(cache) >= limit:
+                            cache.clear()
+                        cache[match] = ids
+                else:
+                    with lock:
+                        if len(cache) >= limit:
+                            cache.clear()
+                        cache[match] = ids
             output.extend(ids)
 
 
