@@ -16,11 +16,10 @@ import hashlib
 import os
 from functools import lru_cache
 from threading import Lock
-from typing import AbstractSet, Collection, Sequence
+from typing import AbstractSet, Collection, NamedTuple, Sequence
 from urllib.request import urlopen
 
 import pcre
-
 
 from ._batch import map_batch
 from ._jit import kernels
@@ -107,13 +106,54 @@ def _translate_rust_class_intersection(pattern: str) -> str:
     return "".join(output)
 
 
+class _LiteralMatch(NamedTuple):
+    token: str
+    position: int
+
+    def start(self):
+        return self.position
+
+    def end(self):
+        return self.position + len(self.token)
+
+    def group(self):
+        return self.token
+
+
+class _LargeSpecialVocabulary:
+    """Find the earliest, longest literal without compiling a vocabulary-sized pattern."""
+
+    def __init__(self, tokens):
+        self.tokens = tokens
+        self.lengths = sorted({len(token) for token in tokens}, reverse=True)
+        prefix = os.path.commonprefix(list(tokens))
+        # A shared prefix skips ordinary text in one PCRE call (e.g. Emu3's "<|").
+        starts = {token[0] for token in tokens}
+        self.pattern = pcre.compile(pcre.escape(prefix) if prefix else "|".join(pcre.escape(c) for c in starts))
+
+    def search(self, text, pos=0):
+        match = self.pattern.search(text, pos)
+        while match is not None:
+            start = match.start()
+            for length in self.lengths:
+                if start + length <= len(text):
+                    token = text[start:start + length]
+                    if token in self.tokens:
+                        return _LiteralMatch(token, start)
+            match = self.pattern.search(text, start + 1)
+        return None
+
+
 @lru_cache(maxsize=128)
 def _special_regex(special_tokens: frozenset[str]):
     if not special_tokens:
         return None
     # Longest first so overlapping specials resolve deterministically.
     parts = [pcre.escape(token) for token in sorted(special_tokens, key=len, reverse=True)]
-    return pcre.compile("|".join(parts))
+    try:
+        return pcre.compile("|".join(parts))
+    except pcre.PcreErrorPatternTooLarge:
+        return _LargeSpecialVocabulary(special_tokens)
 
 
 class Encoding:
@@ -158,7 +198,8 @@ class Encoding:
         self._special_token_values = set(special_tokens.values())
         if "" in special_tokens:
             raise ValueError("special token strings must be non-empty")
-        self._special_regex = _special_regex(frozenset(special_tokens))
+        self._all_special_tokens = frozenset(special_tokens)
+        self._special_regex = _special_regex(self._all_special_tokens)
         prefix = os.path.commonprefix(list(special_tokens))
         self._special_ascii_prefix = prefix if prefix.isascii() else ""
         self._decoder = {value: key for key, value in mergeable_ranks.items()}
@@ -242,9 +283,9 @@ class Encoding:
             if allowed_special == "all" or isinstance(allowed_special, (set, frozenset)):
                 return self.encode_ordinary(text)
         if allowed_special == "all":
-            allowed_special = self.special_tokens_set
+            allowed_special = self._all_special_tokens
         if disallowed_special == "all":
-            disallowed_special = self.special_tokens_set - allowed_special
+            disallowed_special = () if allowed_special is self._all_special_tokens else self._all_special_tokens - allowed_special
         if disallowed_special:
             if not isinstance(disallowed_special, frozenset):
                 disallowed_special = frozenset(disallowed_special)

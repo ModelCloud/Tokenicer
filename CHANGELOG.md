@@ -2,6 +2,8 @@
 
 ## 0.0.25 (unreleased)
 
+- Load and round-trip the original Emu3 text and visual vocabularies without checkpoint Python. Large special-token sets are now supported by the tiktoken engine.
+
 - Use standard-library file locking for concurrent tokenizer JIT builds and remove the direct `filelock` dependency.
 
 ## 0.0.24
