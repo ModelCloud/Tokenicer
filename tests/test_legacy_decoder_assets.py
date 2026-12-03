@@ -63,6 +63,16 @@ def test_original_assets_and_saved_reload(tmp_path, family, text, ids):
     assert tokenizer.encode(text) == ids
     if family == "prophetnet":
         assert tokenizer("Hi", "!").input_ids == [5, 1, 6, 1]
+    if family == "plbart":
+        multi = load_legacy_tokenizer(
+            str(tmp_path), language_codes="multi", tgt_lang="java"
+        )
+        en = multi.lang_code_to_id["__en_XX__"]
+        java = multi.lang_code_to_id["__java__"]
+        assert multi("hello", text_target="<mask>").input_ids == [4, 2, en]
+        assert multi("hello", text_target="<mask>").labels == [3, 2, java]
+        assert len(multi) == multi.vocab_size
+        assert "<mask>" not in multi.get_vocab()
     saved = tmp_path / "saved"
     tokenizer.save_pretrained(saved)
     assert Tokenicer._load_tokenizer(str(saved)).encode(text) == ids
@@ -84,3 +94,32 @@ def test_family_never_overrides_checkpoint_custom_class(tmp_path, metadata):
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(metadata))
     (tmp_path / "merges.txt").touch()
     assert load_legacy_tokenizer(str(tmp_path)) is None
+
+
+def test_japanese_optional_content_cleaner(tmp_path):
+    from tokenicer.legacy_japanese import GPTNeoXJapaneseTokenizer
+
+    vocab = [
+        "<|endoftext|>",
+        "<EMAIL>",
+        "<URL>",
+        "<DATE>",
+        "<PRICE>",
+        "<BLOCK>",
+        "<TEL>",
+    ]
+    (tmp_path / "vocab.txt").write_text("\n".join(vocab) + "\n")
+    (tmp_path / "emoji.json").write_text('{"emoji": {}, "emoji_inv": {}}')
+    tokenizer = GPTNeoXJapaneseTokenizer.from_pretrained(tmp_path, do_clean_text=True)
+    for index, sample in enumerate(
+        [
+            "@user",
+            "ftp://example.com/path",
+            "2024年2月3日",
+            "１０万円(税込)",
+            "─█",
+            "03-1234-5678",
+        ],
+        1,
+    ):
+        assert tokenizer.encode(sample, add_special_tokens=False) == [index]

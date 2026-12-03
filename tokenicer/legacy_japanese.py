@@ -11,18 +11,37 @@ from transformers.tokenization_python import PythonBackend
 from .legacy_bpe import copy_assets
 
 
+# ABEJA's released tokenizer identifies these content classes, including bare
+# handles and partial dates. The order matters when the classes overlap.
+_MONTH = r"(?:0?[1-9]|1[0-2])"
+_DAY = r"(?:0?[1-9]|[12][0-9]|3[01])"
+_TIME = r"(?:\d{1,2}|:|\d{1,2}[時分]|\([日月火水木金土]\)|[㈰㈪㈫㈬㈭㈮㈯])*"
 _CLEAN = (
-    (pcre.compile(r"https?://[A-Za-z0-9!#$%&'()*+,./:;=?@_~\[\]-]+"), "<URL>"),
-    (pcre.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "<EMAIL>"),
-    (pcre.compile(r"(?:[0-9]{2,4}-[0-9]{2,4}-[0-9]{3,4}|[0-9]{10,11})"), "<TEL>"),
+    (pcre.compile(r"(?:https?|ftp)://[A-Za-z0-9_.!~*'();/?:@&=+$,%#-]+"), "<URL>"),
+    (pcre.compile(r"[A-Za-z0-9._+]*@[-_0-9A-Za-z]+(?:\.[A-Za-z]+)*"), "<EMAIL>"),
+    (pcre.compile(r"\(?[0-9]{2,4}[)(-]?[0-9]{2,4}[)-]?[0-9]{3,4}"), "<TEL>"),
     (
         pcre.compile(
-            r"(?:[0-9]{2,4}[-/])?[0-9]{1,2}[-/][0-9]{1,2}|(?:[0-9]{2,4}年)?[0-9]{1,2}月[0-9]{1,2}日"
+            r"(?:[12]\d{3}[/年-])*" + _MONTH + r"[/月-](?:" + _DAY + r"日?)*" + _TIME
         ),
         "<DATE>",
     ),
     (
-        pcre.compile(r"[0-9０-９][0-9０-９.,，．]*(?:千|万|億|兆)?(?:円|ドル|ユーロ)"),
+        pcre.compile(
+            r"(?:明治|大正|昭和|平成|令和|[㍾㍽㍼㍻㋿])\d{1,2}年"
+            + _MONTH
+            + "月"
+            + _DAY
+            + "日"
+            + _TIME
+        ),
+        "<DATE>",
+    ),
+    (
+        pcre.compile(
+            r"(?:\d,\d{3}|[\d億])*+(?:\d,\d{3}|[\d万])*+(?:\d,\d{3}|[\d千])*+"
+            r"(?:(?:千|万|千万)?(?:円|ドル|ユーロ))+(?:\(税込\)|\(税抜\)|\+tax)*"
+        ),
         "<PRICE>",
     ),
     (pcre.compile(r"[\x{2500}-\x{259F}]+"), "<BLOCK>"),

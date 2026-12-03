@@ -148,8 +148,10 @@ class PLBartTokenizer(_TranslationTokenizer):
     ):
         self.files = {"sentencepiece.bpe.model": vocab_file}
         self.processor = SentencePieceProcessor(vocab_file, **(sp_model_kwargs or {}))
-        self.src_lang = src_lang
-        self.tgt_lang = tgt_lang
+        if src_lang is None and language_codes == "multi":
+            src_lang = "en_XX"
+        self.src_lang = self._language_code(src_lang)
+        self.tgt_lang = self._language_code(tgt_lang)
         self._target = ContextVar("plbart_target", default=False)
         self.prefix_tokens = []
         self.special_ids = {
@@ -161,14 +163,14 @@ class PLBartTokenizer(_TranslationTokenizer):
         self.lang_tokens = [
             "__" + lang + "__" for lang in self._supported[language_codes]
         ]
-        self.special_ids.update(
-            {
-                tok: i
-                for i, tok in enumerate(
-                    self.lang_tokens, self.processor.GetPieceSize() + 1
-                )
-            }
-        )
+        self.lang_code_to_id = {
+            tok: i
+            for i, tok in enumerate(self.lang_tokens, self.processor.GetPieceSize() + 1)
+        }
+        self.id_to_lang_code = {
+            index: code for code, index in self.lang_code_to_id.items()
+        }
+        self.special_ids.update(self.lang_code_to_id)
         if language_codes == "base":
             self.special_ids[str(mask_token)] = (
                 self.processor.GetPieceSize() + 1 + len(self.lang_tokens)
@@ -193,12 +195,23 @@ class PLBartTokenizer(_TranslationTokenizer):
             **kwargs,
         )
 
+        if language_codes == "multi":
+            # This release recognizes the mask spelling but maps it to its unknown id.
+            mask_id = self._added_tokens_encoder.pop(str(mask_token), None)
+            if mask_id is not None:
+                self._added_tokens_decoder.pop(mask_id, None)
+                self._update_total_vocab_size()
+
+    @staticmethod
+    def _language_code(lang):
+        return lang if not lang or lang.startswith("__") else "__" + lang + "__"
+
     @property
     def suffix_tokens(self):
         lang = self.tgt_lang if self._target.get() else self.src_lang
         if not lang:
             return [self.eos_token_id]
-        code = lang if lang.startswith("__") else "__" + lang + "__"
+        code = self._language_code(lang)
         return [self.eos_token_id, self.special_ids[code]]
 
     @property
