@@ -197,7 +197,7 @@ def test_loaded_remote_instance_does_not_guess_another_revision(source, tmp_path
 
 
 def test_unsupported_sentencepiece_normalizer_is_not_changed(source, tmp_path):
-    from sentencepiece import sentencepiece_model_pb2
+    from tokenicer.engines import sentencepiece_model_pb2
 
     path, reference = source
     shutil.copytree(path, tmp_path, dirs_exist_ok=True)
@@ -210,3 +210,22 @@ def test_unsupported_sentencepiece_normalizer_is_not_changed(source, tmp_path):
     before = pipeline(native)
     wrapped = Tokenicer.load(native, model_config=config(reference), normalize_sentencepiece=True)
     assert pipeline(wrapped) == before
+
+
+def test_prepare_kwargs_when_transformers_exports_converter_function(tmp_path, monkeypatch):
+    import transformers
+    from transformers.convert_slow_tokenizer import SentencePieceExtractor, convert_slow_tokenizer
+
+    from tokenicer.engines.sentencepiece_model_pb2 import ModelProto
+
+    # Transformers 5.23 exposes this function under the submodule's name.
+    monkeypatch.setattr(transformers, "convert_slow_tokenizer", convert_slow_tokenizer)
+    monkeypatch.setattr(transformers.utils, "is_sentencepiece_available", lambda: False)
+    monkeypatch.setattr(SentencePieceExtractor, "__init__", SentencePieceExtractor.__init__)
+    model = ModelProto()
+    model.pieces.add(piece="<unk>", score=0)
+    path = tmp_path / "tokenizer.model"
+    path.write_bytes(model.SerializeToString())
+
+    Tokenicer.prepare_load_kwargs(str(tmp_path))
+    assert SentencePieceExtractor(str(path)).proto == model

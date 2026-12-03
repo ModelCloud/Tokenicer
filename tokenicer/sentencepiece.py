@@ -24,12 +24,13 @@ def enable_protobuf_extractor():
 
     if is_sentencepiece_available():
         return
-    from transformers import convert_slow_tokenizer
+    from transformers.convert_slow_tokenizer import SentencePieceExtractor
+
     # Transformers' extractor constructor requires the wheel even though
     # extract() only reads self.proto. Keep its version-specific extraction
     # and all downstream tokenizer-class selection and conversion intact.
-    if convert_slow_tokenizer.SentencePieceExtractor.__init__ is not _read_model_proto:
-        convert_slow_tokenizer.SentencePieceExtractor.__init__ = _read_model_proto
+    if SentencePieceExtractor.__init__ is not _read_model_proto:
+        SentencePieceExtractor.__init__ = _read_model_proto
 
 
 def _read_model_proto(extractor, model):
