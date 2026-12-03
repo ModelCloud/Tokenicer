@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import multiprocessing
 import os
 import pickle
 import sys
@@ -135,3 +136,39 @@ def test_batch_results_and_errors_with_automatic_and_explicit_workers():
         assert encoding.encode_batch(texts + ["<s>"], allowed_special="all", num_threads=threads) == ids + [[3]]
         with pytest.raises(ValueError, match="disallowed special token"):
             encoding.encode_batch(texts + ["<s>"], num_threads=threads)
+
+
+def _wait_for_build_lock(path, started, acquired, finish):
+    started.set()
+    with _jit._build_lock(path):
+        acquired.set()
+        finish.wait(30)
+
+
+def test_build_lock_survives_holder_termination(tmp_path):
+    ctx = multiprocessing.get_context("spawn")
+    path = tmp_path / "build.lock"
+    held, waiting, acquired, finish = (ctx.Event() for _ in range(4))
+    holder_started, holder_finish = ctx.Event(), ctx.Event()
+    holder = ctx.Process(target=_wait_for_build_lock, args=(path, holder_started, held, holder_finish))
+    waiter = ctx.Process(target=_wait_for_build_lock, args=(path, waiting, acquired, finish))
+    holder.start()
+    try:
+        assert held.wait(30)
+        original = path.stat()
+        waiter.start()
+        assert waiting.wait(30)
+        assert not acquired.wait(0.2)
+        holder.kill()
+        holder.join(10)
+        assert acquired.wait(30)
+        finish.set()
+        waiter.join(10)
+        assert waiter.exitcode == 0
+        assert os.path.samestat(original, path.stat())
+    finally:
+        for process in (holder, waiter):
+            if process.is_alive():
+                process.kill()
+            if process.pid is not None:
+                process.join(10)

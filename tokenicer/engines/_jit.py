@@ -10,11 +10,10 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
 from threading import Lock
-
-from filelock import FileLock
 
 from . import _kernels
 from .config import EngineConfig
@@ -22,6 +21,33 @@ from .config import EngineConfig
 
 _lock = Lock()
 _backend = None
+
+
+@contextmanager
+def _build_lock(path):
+    # Keep the inode in place so waiters and new builders lock the same file.
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    try:
+        if os.name == "nt":
+            import errno
+            import msvcrt
+            import time
+
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno != errno.EACCES:
+                        raise
+                    time.sleep(0.05)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _native():
@@ -36,7 +62,7 @@ def _native():
     cache = Path.home() / ".cache" / "tokenicer" / "jit" / digest.hexdigest()
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = cache / ("_tokenicer_native" + suffix)
-    with FileLock(str(cache / "build.lock")):
+    with _build_lock(cache / "build.lock"):
         if not target.is_file():
             with tempfile.TemporaryDirectory(dir=cache) as build:
                 result = subprocess.run([sys.executable, "-I", str(builder.resolve())], cwd=build,
