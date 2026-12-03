@@ -146,3 +146,12 @@ def test_pinned_public_sentencepiece_bundle(tmp_path, trust):
                                          {"type": "text", "text": "Describe."}]}], tokenize=False)
     assert "Picture 1:<|IMAGE_START|><|IMAGE_PLACEHOLDER|><|IMAGE_END|>Describe." in prompt
     assert tokenizer.encode("<|IMAGE_START|><|IMAGE_PLACEHOLDER|><|IMAGE_END|>") == [101304, 100295, 101305]
+
+
+def test_integration_can_omit_declared_class(tmp_path):
+    from tokenicer.ernie_vl import load_ernie_vl
+
+    assert load_ernie_vl(str(tmp_path)) is None
+    marker = bundle(tmp_path)
+    assert load_ernie_vl(str(tmp_path)).image_token_id == 4
+    assert not marker.exists()

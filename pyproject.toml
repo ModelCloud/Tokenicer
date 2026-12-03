@@ -21,7 +21,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "TokeNicer"
-version = "0.0.25"
+version = "0.0.26"
 description = "A (nicer) tokenizer you want to use for model `inference` and `training`: with all known peventable `gotchas` normalized or auto-fixed."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -34,6 +34,10 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
 ]
+
+[project.optional-dependencies]
+moses = ["sacremoses>=0.2"]
+roformer = ["rjieba"]
 
 [project.urls]
 Homepage = "https://github.com/ModelCloud/Tokenicer"
