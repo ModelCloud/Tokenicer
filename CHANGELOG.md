@@ -1,13 +1,10 @@
 # Changelog
 
-## 0.0.25 (unreleased)
-
-- Fix tokenizer loading without the SentencePiece wheel when Transformers exports the slow-tokenizer conversion function under its submodule name.
-
-## 0.0.24
+## 0.0.24 (unreleased)
 
 Changes since the last published release, 0.0.21.
 
+- Fix tokenizer loading without the SentencePiece wheel when Transformers exports the slow-tokenizer conversion function under its submodule name.
 - Model integrations can read SentencePiece BPE and unigram models and tiktoken BPE rank files using Tokenicer’s own engines. These engines work without installing the native `sentencepiece` and `tiktoken` packages. [Engine usage](docs/tokenizer-engines.md) · [PR #69](https://github.com/ModelCloud/Tokenicer/pull/69)
 - CPU acceleration is enabled by default. Applications can select Python execution per engine with `EngineConfig(jit=False)`. [PR #70](https://github.com/ModelCloud/Tokenicer/pull/70)
 - Compiled SentencePiece encoding uses compact numeric buffers for unigram scoring and short BPE merges, improving single-thread throughput on the T5 and Llama corpus benchmarks.
