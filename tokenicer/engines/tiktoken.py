@@ -133,7 +133,7 @@ class Encoding:
         special_tokens = dict(special_tokens)
         self._engine_config = engine_config
         backend = kernels(engine_config)
-        self._merge = backend.byte_pair_encode
+        self._merge = backend.bind_byte_pair_encoder(mergeable_ranks)
         self._append_matches = backend.append_matches
         self._decode_bytes = backend.decode_token_bytes
         self._cache_lock = Lock()
