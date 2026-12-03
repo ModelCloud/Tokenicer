@@ -1,63 +1,208 @@
-# SPDX-FileCopyrightText: 2016 Google Inc.
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""SentencePiece wire schema from google/sentencepiece (sentencepiece_model.proto).
+"""Read and write the inference fields of SentencePiece's proto2 ModelProto.
 
-The serialized FileDescriptorProto is copied from SentencePiece 0.2.3's
-generated module. A private pool allows upstream and Tokenicer to load
-different schema revisions side by side.
+Field numbers and defaults follow google/sentencepiece's sentencepiece_model.proto.
+Training metadata and future fields are retained when editing a loaded model.
 """
 
-from google.protobuf.descriptor_pool import DescriptorPool
-from google.protobuf.message_factory import GetMessageClass
+import struct
 
-_SCHEMA = (
-    b'\n\x19sentencepiece_model.proto\x12\rsentencepiece"\xe9\x0c\n\x0bTrainerSpec\x12\r\n\x05in'
-    b'put\x18\x01 \x03(\t\x12\x14\n\x0cinput_format\x18\x07 \x01(\t\x12\x14\n\x0cmodel_prefix\x18\x02 \x01(\t\x12A\n\nmodel_t'
-    b'ype\x18\x03 \x01(\x0e2$.sentencepiece.TrainerSpec.ModelType:\x07UNIGRAM\x12\x18\n\nvoca'
-    b"b_size\x18\x04 \x01(\x05:\x048000\x12'\n\x12character_coverage\x18\n \x01(\x02:\x0b0.999499977\x12\x1e\n\x13i"
-    b'nput_sentence_size\x18\x0b \x01(\x04:\x010\x12$\n\x16shuffle_input_sentence\x18\x13 \x01(\x08:\x04tru'
-    b'e\x12(\n\x17seed_sentencepiece_size\x18\x0e \x01(\x05:\x071000000\x12\x1e\n\x10shrinking_factor\x18'
-    b'\x0f \x01(\x02:\x040.75\x12!\n\x13max_sentence_length\x18\x12 \x01(\x05:\x044192\x12\x17\n\x0bnum_threads\x18\x10 '
-    b'\x01(\x05:\x0216\x12\x1d\n\x12num_sub_iterations\x18\x11 \x01(\x05:\x012\x12$\n\x18max_sentencepiece_leng'
-    b'th\x18\x14 \x01(\x05:\x0216\x12%\n\x17split_by_unicode_script\x18\x15 \x01(\x08:\x04true\x12\x1d\n\x0fsplit_by_'
-    b'number\x18\x17 \x01(\x08:\x04true\x12!\n\x13split_by_whitespace\x18\x16 \x01(\x08:\x04true\x12)\n\x1atreat_w'
-    b'hitespace_as_suffix\x18\x18 \x01(\x08:\x05false\x12+\n\x1callow_whitespace_only_pieces'
-    b'\x18\x1a \x01(\x08:\x05false\x12\x1b\n\x0csplit_digits\x18\x19 \x01(\x08:\x05false\x12#\n\x19pretokenization_de'
-    b'limiter\x185 \x01(\t:\x00\x12\x17\n\x0fcontrol_symbols\x18\x1e \x03(\t\x12\x1c\n\x14user_defined_symbols'
-    b'\x18\x1f \x03(\t\x12\x16\n\x0erequired_chars\x18$ \x01(\t\x12\x1c\n\rbyte_fallback\x18# \x01(\x08:\x05false\x12+\n\x1d'
-    b'vocabulary_output_piece_score\x18  \x01(\x08:\x04true\x12\x1e\n\x10hard_vocab_limit\x18! '
-    b'\x01(\x08:\x04true\x12\x1c\n\ruse_all_vocab\x18" \x01(\x08:\x05false\x12\x11\n\x06unk_id\x18( \x01(\x05:\x010\x12\x11\n\x06bo'
-    b's_id\x18) \x01(\x05:\x011\x12\x11\n\x06eos_id\x18* \x01(\x05:\x012\x12\x12\n\x06pad_id\x18+ \x01(\x05:\x02-1\x12\x18\n\tunk_piec'
-    b'e\x18- \x01(\t:\x05<unk>\x12\x16\n\tbos_piece\x18. \x01(\t:\x03<s>\x12\x17\n\teos_piece\x18/ \x01(\t:\x04</s>\x12'
-    b'\x18\n\tpad_piece\x180 \x01(\t:\x05<pad>\x12\x1a\n\x0bunk_surface\x18, \x01(\t:\x05 \xe2\x81\x87 \x12"\n\x18seed_se'
-    b'ntencepieces_file\x186 \x01(\t:\x00\x12&\n\x17auto_character_coverage\x187 \x01(\x08:\x05fals'
-    b'e\x12\x1b\n\x0faccept_language\x18\x05 \x03(\tB\x02\x18\x01\x12$\n\x15self_test_sample_size\x18\x06 \x01(\x05:\x010'
-    b'B\x02\x18\x01\x12 \n\x14mining_sentence_size\x18\x0c \x01(\x05B\x02\x18\x01\x12"\n\x16training_sentence_size'
-    b'\x18\r \x01(\x05B\x02\x18\x01\x12/\n\x1ctrain_extremely_large_corpus\x181 \x01(\x08:\x05falseB\x02\x18\x01\x12.\n\x1be'
-    b'nable_differential_privacy\x182 \x01(\x08:\x05falseB\x02\x18\x01\x12/\n differential_priv'
-    b"acy_noise_level\x183 \x01(\x02:\x010B\x02\x18\x01\x126\n'differential_privacy_clipping_th"
-    b'reshold\x184 \x01(\x04:\x010B\x02\x18\x01"5\n\tModelType\x12\x0b\n\x07UNIGRAM\x10\x01\x12\x07\n\x03BPE\x10\x02\x12\x08\n\x04WORD\x10'
-    b'\x03\x12\x08\n\x04CHAR\x10\x04*\t\x08\xc8\x01\x10\x80\x80\x80\x80\x02"\xd1\x01\n\x0eNormalizerSpec\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x1c\n\x14preco'
-    b'mpiled_charsmap\x18\x02 \x01(\x0c\x12\x1e\n\x10add_dummy_prefix\x18\x03 \x01(\x08:\x04true\x12&\n\x18remove_'
-    b'extra_whitespaces\x18\x04 \x01(\x08:\x04true\x12 \n\x12escape_whitespaces\x18\x05 \x01(\x08:\x04true\x12'
-    b'\x1e\n\x16normalization_rule_tsv\x18\x06 \x01(\t*\t\x08\xc8\x01\x10\x80\x80\x80\x80\x02"\xcf\x03\n\nModelProto\x127\n\x06pie'
-    b"ces\x18\x01 \x03(\x0b2'.sentencepiece.ModelProto.SentencePiece\x120\n\x0ctrainer_sp"
-    b'ec\x18\x02 \x01(\x0b2\x1a.sentencepiece.TrainerSpec\x126\n\x0fnormalizer_spec\x18\x03 \x01(\x0b2\x1d.'
-    b'sentencepiece.NormalizerSpec\x128\n\x11denormalizer_spec\x18\x05 \x01(\x0b2\x1d.senten'
-    b'cepiece.NormalizerSpec\x1a\xd2\x01\n\rSentencePiece\x12\r\n\x05piece\x18\x01 \x01(\t\x12\r\n\x05score'
-    b'\x18\x02 \x01(\x02\x12B\n\x04type\x18\x03 \x01(\x0e2,.sentencepiece.ModelProto.SentencePiece.Ty'
-    b'pe:\x06NORMAL"T\n\x04Type\x12\n\n\x06NORMAL\x10\x01\x12\x0b\n\x07UNKNOWN\x10\x02\x12\x0b\n\x07CONTROL\x10\x03\x12\x10\n\x0cUSER'
-    b'_DEFINED\x10\x04\x12\x08\n\x04BYTE\x10\x06\x12\n\n\x06UNUSED\x10\x05*\t\x08\xc8\x01\x10\x80\x80\x80\x80\x02*\t\x08\xc8\x01\x10\x80\x80\x80\x80\x02J\x04\x08\x04\x10\x05B\x02H\x03'
-)
 
-DESCRIPTOR = DescriptorPool().AddSerializedFile(_SCHEMA)
-ModelProto = GetMessageClass(DESCRIPTOR.message_types_by_name["ModelProto"])
-TrainerSpec = GetMessageClass(DESCRIPTOR.message_types_by_name["TrainerSpec"])
-NormalizerSpec = GetMessageClass(DESCRIPTOR.message_types_by_name["NormalizerSpec"])
-SentencePiece = GetMessageClass(ModelProto.DESCRIPTOR.nested_types_by_name["SentencePiece"])
-NORMAL = SentencePiece.NORMAL
-UNKNOWN = SentencePiece.UNKNOWN
-CONTROL = SentencePiece.CONTROL
-USER_DEFINED = SentencePiece.USER_DEFINED
-UNUSED = SentencePiece.UNUSED
-BYTE = SentencePiece.BYTE
+def _varint(value):
+    value &= (1 << 64) - 1  # Negative int32 fields use ten-byte varints.
+    result = bytearray()
+    while value >= 128:
+        result.append(128 | (value & 127))
+        value >>= 7
+    result.append(value)
+    return result
+
+
+def _read_varint(data, pos):
+    value = 0
+    for shift in range(0, 70, 7):
+        if pos >= len(data):
+            raise ValueError("truncated SentencePiece varint")
+        byte = data[pos]
+        pos += 1
+        if shift == 63 and byte > 1:
+            break
+        value |= (byte & 127) << shift
+        if byte < 128:
+            return value, pos
+    raise ValueError("invalid SentencePiece varint")
+
+
+def _read_key(data, pos):
+    key, pos = _read_varint(data, pos)
+    if not 0 < key >> 3 < (1 << 29):
+        raise ValueError("invalid SentencePiece field number")
+    return key, pos
+
+
+def _payload(data, pos, key, depth=0):
+    wire = key & 7
+    if wire == 0:
+        return _read_varint(data, pos)
+    if wire == 2:
+        size, pos = _read_varint(data, pos)
+    elif wire in (1, 5):
+        size = 8 if wire == 1 else 4
+    elif wire == 3 and depth < 64:  # Preserve unknown proto2 groups.
+        while True:
+            child, pos = _read_key(data, pos)
+            if child & 7 == 4:
+                if child >> 3 != key >> 3:
+                    raise ValueError("mismatched SentencePiece end group")
+                break
+            _, pos = _payload(data, pos, child, depth + 1)
+        return None, pos
+    else:
+        raise ValueError("invalid SentencePiece wire type or group nesting")
+    end = pos + size
+    if end > len(data):
+        raise ValueError("truncated SentencePiece field")
+    return data[pos:end], end
+
+
+class _Message:
+    # Schema entries use the field numbers from sentencepiece_model.proto.
+    _fields = {}
+    _enums = {}
+
+    def __init_subclass__(cls):
+        cls._by_key = {}
+        for number, (name, kind) in cls._fields.items():
+            if kind in (int, bool):
+                wire = 0
+            elif kind is float:
+                wire = 5
+            else:
+                wire = 2
+            cls._by_key[(number << 3) | wire] = (name, kind)
+
+    @classmethod
+    def FromString(cls, data):
+        instance = cls()
+        instance._merge(data)
+        return instance
+
+    def ParseFromString(self, data):
+        parsed = type(self).FromString(data)
+        self.__dict__ = parsed.__dict__
+        return len(data)
+
+    def _merge(self, data):
+        pos = 0
+        while pos < len(data):
+            start = pos
+            key, pos = _read_key(data, pos)
+            raw, pos = _payload(data, pos, key)
+            field = self._by_key.get(key)
+            if field is None or (field[0] in self._enums and raw not in self._enums[field[0]]):
+                self.__dict__.setdefault("_unknown", []).append(data[start:pos])
+                continue
+
+            name, kind = field
+            if kind is _Pieces:
+                self.pieces.append(SentencePiece.FromString(raw))
+            elif issubclass(kind, _Message):
+                getattr(self, name)._merge(raw)
+                self.__dict__.setdefault("_present", set()).add(name)
+            elif kind is str:
+                setattr(self, name, raw.decode("utf-8"))
+            elif kind is float:
+                setattr(self, name, struct.unpack("<f", raw)[0])
+            elif kind is int:
+                # Proto2 int32 fields take the low 32 bits of the varint.
+                setattr(self, name, ((raw + (1 << 31)) % (1 << 32)) - (1 << 31))
+            else:
+                setattr(self, name, kind(raw))
+
+    def SerializeToString(self):
+        result = bytearray()
+        for key, (name, kind) in self._by_key.items():
+            if name not in self.__dict__:
+                continue
+            value = getattr(self, name)
+            if kind is _Pieces:
+                for piece in value:
+                    _append_bytes(result, key, piece.SerializeToString())
+            elif issubclass(kind, _Message):
+                payload = value.SerializeToString()
+                if payload or name in self.__dict__.get("_present", ()):
+                    _append_bytes(result, key, payload)
+            elif kind in (str, bytes):
+                _append_bytes(result, key, value.encode("utf-8") if kind is str else value)
+            else:
+                result.extend(_varint(key))
+                result.extend(struct.pack("<f", value) if kind is float else _varint(value))
+        for raw in self.__dict__.get("_unknown", ()):
+            result.extend(raw)
+        return bytes(result)
+
+
+def _append_bytes(result, key, value):
+    result.extend(_varint(key))
+    result.extend(_varint(len(value)))
+    result.extend(value)
+
+
+class SentencePiece(_Message):
+    NORMAL, UNKNOWN, CONTROL, USER_DEFINED, UNUSED, BYTE = range(1, 7)
+    piece, score, type = "", 0.0, NORMAL
+    _enums = {"type": range(1, 7)}
+    _fields = {1: ("piece", str), 2: ("score", float), 3: ("type", int)}
+
+
+class _Pieces(list):
+    def add(self, **kwargs):
+        piece = SentencePiece()
+        for name, value in kwargs.items():
+            if name not in ("piece", "score", "type"):
+                raise ValueError(f"unknown SentencePiece field {name}")
+            setattr(piece, name, value)
+        self.append(piece)
+        return piece
+
+
+class TrainerSpec(_Message):
+    UNIGRAM, BPE, WORD, CHAR = range(1, 5)
+    model_type = UNIGRAM
+    treat_whitespace_as_suffix = byte_fallback = False
+    unk_id, bos_id, eos_id, pad_id = 0, 1, 2, -1
+    unk_surface = " ⁇ "
+    _enums = {"model_type": range(1, 5)}
+    _fields = {
+        3: ("model_type", int), 24: ("treat_whitespace_as_suffix", bool),
+        35: ("byte_fallback", bool), 40: ("unk_id", int), 41: ("bos_id", int),
+        42: ("eos_id", int), 43: ("pad_id", int), 44: ("unk_surface", str),
+    }
+
+
+class NormalizerSpec(_Message):
+    name = normalization_rule_tsv = ""
+    precompiled_charsmap = b""
+    add_dummy_prefix = remove_extra_whitespaces = escape_whitespaces = True
+    _fields = {
+        1: ("name", str), 2: ("precompiled_charsmap", bytes), 3: ("add_dummy_prefix", bool),
+        4: ("remove_extra_whitespaces", bool), 5: ("escape_whitespaces", bool),
+        6: ("normalization_rule_tsv", str),
+    }
+
+
+class ModelProto(_Message):
+    _fields = {
+        1: ("pieces", _Pieces), 2: ("trainer_spec", TrainerSpec),
+        3: ("normalizer_spec", NormalizerSpec), 5: ("denormalizer_spec", NormalizerSpec),
+    }
+
+    def __init__(self):
+        self.pieces = _Pieces()
+        self.trainer_spec = TrainerSpec()
+        self.normalizer_spec = NormalizerSpec()
+        self.denormalizer_spec = NormalizerSpec()
+
+
+NORMAL, UNKNOWN, CONTROL, USER_DEFINED, UNUSED, BYTE = range(1, 7)

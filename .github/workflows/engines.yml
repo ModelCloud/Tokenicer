@@ -21,6 +21,7 @@ jobs:
       - name: Exercise the installed package without native tokenizer wheels
         run: |
           python -I -c "from importlib.util import find_spec; assert all(find_spec(p) is None for p in ('sentencepiece', 'tiktoken'))"
+          python -I -c "from importlib.metadata import distributions; assert 'protobuf' not in {d.metadata['Name'].lower() for d in distributions()}"
           python -Im pytest -q tests/test_engines.py tests/test_engine_threads.py
 
   corpus-accuracy:

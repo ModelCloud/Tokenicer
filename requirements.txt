@@ -1,6 +1,5 @@
 transformers>=5.20.2; python_version < "3.11"
 transformers>=5.23.0; python_version >= "3.11"
 pypcre>=0.6.6
-protobuf>=7.36.2
 Cython>=3.3.2,<4
 setuptools>=84.2.1,<85

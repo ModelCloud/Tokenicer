@@ -189,3 +189,33 @@ def test_dense_byte_ranks_preserve_missing_bytes_and_merge_boundaries():
     with pytest.raises(KeyError) as err:
         jit.encode_ordinary("abz")
     assert err.value.args == (b"z",)
+
+
+def test_sentencepiece_schema_preserves_unknown_fields_and_merges_nested_specs():
+    # A trainer field, a self-test group, and an unknown enum must survive the
+    # normalizer edit made by the non-legacy SentencePiece backend.
+    trainer = _field(4, 0, 32000) + _field(43, 0, (1 << 64) - 1)
+    group = _field(200, 3, b"") + _field(1, 1, b"12345678") + _field(200, 4, b"")
+    piece = _field(1, 2, b"x") + _field(3, 0, 31)
+    raw = (_field(1, 2, piece) + _field(2, 2, trainer) + group
+           + _field(3, 2, _field(1, 2, b"identity")) + _field(3, 2, _field(4, 0, 0)))
+    model = pb.ModelProto.FromString(raw)
+    assert model.pieces[0].type == pb.NORMAL
+    assert model.trainer_spec.pad_id == -1
+    assert model.normalizer_spec.name == "identity"
+    assert not model.normalizer_spec.remove_extra_whitespaces
+    model.normalizer_spec.add_dummy_prefix = False
+    saved = model.SerializeToString()
+    assert group in saved and _field(4, 0, 32000) in saved and _field(1, 2, piece) in saved
+    assert not pb.ModelProto.FromString(saved).normalizer_spec.add_dummy_prefix
+
+
+@pytest.mark.parametrize("raw", [
+    b"\x00", b"\x0a\x80", b"\x0a\x03x", b"\x0a\x02\x15x",
+    b"\x0b\x14", b"\x0c", b"\xff" * 10 + b"\x02",
+])
+def test_sentencepiece_schema_rejects_malformed_fields(raw):
+    model = pb.ModelProto.FromString(_identity_unigram_model())
+    with pytest.raises(ValueError):
+        model.ParseFromString(raw)
+    assert model.pieces[1].piece == "hello"
