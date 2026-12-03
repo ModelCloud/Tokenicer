@@ -148,7 +148,7 @@ def test_compiled_bpe_short_merges_match_heap_at_length_boundary():
     raw = proto.SerializeToString()
     py = SentencePieceProcessor(model_proto=raw, engine_config=EngineConfig(jit=False))
     jit = SentencePieceProcessor(model_proto=raw, engine_config=EngineConfig(jit=True))
-    for size in (1, 2, 12, 127, 128, 129):
+    for size in (1, 2, 12, 127, 128, 129, 511, 512, 513):
         for text in (("ab" * size)[:size], "🙂" + ("ab" * size)[:max(0, size - 4)]):
             assert jit.encode(text) == py.encode(text)
 
@@ -174,3 +174,18 @@ def test_special_prefix_filter_preserves_disallowed_and_surrogate_handling():
         enc.encode("plain", disallowed_special={"plain"})
     with pytest.raises(ValueError, match="disallowed"):
         enc.encode("<|two|>", allowed_special={"<|one|>"})
+
+
+def test_dense_byte_ranks_preserve_missing_bytes_and_merge_boundaries():
+    # Fill the dense index with unreachable tokens, leaving 'z' unranked.
+    tokens = [b"a", b"b", b"ab", b"aba", b"zz", b"zzz"]
+    tokens.extend(b"\xff" + i.to_bytes(2, "big") for i in range(65536))
+    ranks = {token: i for i, token in enumerate(tokens)}
+    options = dict(pat_str=".+", mergeable_ranks=ranks, special_tokens={})
+    jit = Encoding("dense", engine_config=EngineConfig(jit=True), **options)
+    py = Encoding("dense", engine_config=EngineConfig(jit=False), **options)
+    for text in ("zzz", "zzzzzz", *(("ab" * 129)[:n] for n in (255, 256, 257))):
+        assert jit.encode_ordinary(text) == py.encode_ordinary(text)
+    with pytest.raises(KeyError) as err:
+        jit.encode_ordinary("abz")
+    assert err.value.args == (b"z",)
