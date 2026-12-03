@@ -12,6 +12,10 @@ from math import isfinite
 
 import cython
 
+if cython.compiled:
+    from cython.cimports.libc.math import INFINITY
+    from cython.cimports.libc.string import memcmp
+
 from .sentencepiece_model_pb2 import BYTE, CONTROL, NORMAL, UNKNOWN, UNUSED, USER_DEFINED, ModelProto, NormalizerSpec, TrainerSpec
 
 _MAX_RANK = 1 << 32
@@ -327,15 +331,101 @@ class _Vocab:
         return text
 
 
+@cython.cfunc
+@cython.inline
+@cython.exceptval(check=False)
+@cython.returns(cython.uint)
+@cython.locals(key=cython.p_const_uchar, length=cython.Py_ssize_t, i=cython.Py_ssize_t,
+               value=cython.uint)
+def _span_hash(key, length):
+    value = 2166136261
+    for i in range(length):
+        value = (value ^ key[i]) * 16777619
+    return value
+
+
+@cython.cclass
+class _BPEIndex:
+    """Open-addressed vocabulary index. Probe directly with a span of input bytes."""
+
+    slots = cython.declare(cython.int[::1])
+    offsets = cython.declare(cython.longlong[::1])
+    scores = cython.declare(cython.double[::1])
+    keys = cython.declare(bytes)
+    storage = cython.declare(cython.p_const_uchar)
+    mask = cython.declare(cython.Py_ssize_t)
+
+    @cython.locals(raw=cython.p_const_uchar, slot=cython.Py_ssize_t)
+    def __cinit__(self, vocab):
+        capacity = 1
+        while capacity < 2 * len(vocab.piece_bytes_to_id):
+            capacity *= 2
+        self.mask = capacity - 1
+        self.slots = array("i", [-1]) * capacity
+        # IDs can have gaps, and duplicate surfaces resolve through the
+        # loader's canonical byte-to-ID mapping.
+        by_id = [b""] * len(vocab.types)
+        for key, piece_id in vocab.piece_bytes_to_id.items():
+            by_id[piece_id] = key
+            raw = key
+            slot = _span_hash(raw, len(key)) & self.mask
+            while self.slots[slot] >= 0:
+                slot = (slot + 1) & self.mask
+            self.slots[slot] = piece_id
+        ends = array("q", [0])
+        for key in by_id:
+            ends.append(ends[-1] + len(key))
+        self.offsets = ends
+        self.keys = b"".join(by_id)
+        self.storage = self.keys
+        self.scores = array("d", (-score if i != vocab.unk_id and vocab.types[i] in (NORMAL, USER_DEFINED, UNUSED)
+                                  else float("inf") for i, score in enumerate(vocab.scores)))
+
+    @cython.cfunc
+    @cython.inline
+    @cython.exceptval(check=False)
+    @cython.boundscheck(False)
+    @cython.wraparound(False)
+    @cython.returns(cython.int)
+    @cython.locals(key=cython.p_const_uchar, length=cython.Py_ssize_t,
+                   slot=cython.Py_ssize_t, piece_id=cython.int, start=cython.Py_ssize_t,
+                   storage=cython.p_const_uchar)
+    def lookup(self, key, length):
+        slot = _span_hash(key, length) & self.mask
+        storage = self.storage
+        while True:
+            piece_id = self.slots[slot]
+            if piece_id < 0:
+                return -1
+            start = self.offsets[piece_id]
+            if self.offsets[piece_id + 1] - start == length and memcmp(storage + start, key, length) == 0:
+                return piece_id
+            slot = (slot + 1) & self.mask
+
+    @cython.cfunc
+    @cython.inline
+    @cython.exceptval(check=False)
+    @cython.boundscheck(False)
+    @cython.wraparound(False)
+    @cython.returns(cython.double)
+    @cython.locals(raw=cython.p_const_uchar, start=cython.int, end=cython.int, piece_id=cython.int)
+    def priority(self, raw, start, end):
+        piece_id = self.lookup(raw + start, end - start)
+        return self.scores[piece_id] if piece_id >= 0 else INFINITY
+
+
 class _BPEEncoder:
     def __init__(self, vocab: _Vocab):
         self.vocab = vocab
         self.piece_to_id = vocab.piece_bytes_to_id
         self.unk_id = vocab.unk_id
-        self.merge_priorities = {
-            piece: -vocab.scores[i] for piece, i in self.piece_to_id.items()
-            if i != vocab.unk_id and vocab.types[i] in (NORMAL, USER_DEFINED, UNUSED)
-        }
+        if cython.compiled:
+            self._index = _BPEIndex(vocab)
+        else:
+            self.merge_priorities = {
+                piece: -vocab.scores[i] for piece, i in self.piece_to_id.items()
+                if i != vocab.unk_id and vocab.types[i] in (NORMAL, USER_DEFINED, UNUSED)
+            }
         self.types = vocab.types
         self.user_defined = sorted(
             (piece.piece.encode() for piece in vocab.pieces if piece.type == USER_DEFINED),
@@ -354,7 +444,7 @@ class _BPEEncoder:
         )
         self._has_unused = UNUSED in vocab.types
         self._short_merge = not self.user_defined and not self._has_unused and all(
-            isfinite(score) for score in self.merge_priorities.values()
+            isfinite(score) for score in vocab.scores
         )
         if not crosses_space and not self._has_unused:
             self._segment_chunk = lru_cache(maxsize=8192)(self._segment)
@@ -407,7 +497,8 @@ class _BPEEncoder:
     @cython.locals(data=bytes, offsets=cython.int[129], priority=cython.double[128],
                    i=cython.int, pos=cython.int, count=cython.int, best=cython.int,
                    neighbor=cython.int, size=cython.int, lowest=cython.double,
-                   missing=cython.double, priorities=dict)
+                   missing=cython.double, index=_BPEIndex, raw=cython.p_const_uchar,
+                   piece_id=cython.int, unk_id=cython.int)
     def _segment_short(self, data):
         # The caller bounds the byte length. Store scalar boundaries on the
         # stack and update only the two priorities adjacent to a merge.
@@ -420,10 +511,12 @@ class _BPEEncoder:
             pos += _utf8_width(data, pos, size) or 1
             count += 1
         offsets[count] = size
-        priorities = self.merge_priorities
-        missing = float("inf")
+        index = self._index
+        raw = data
+        unk_id = self.unk_id
+        missing = INFINITY
         for i in range(count - 1):
-            priority[i] = priorities.get(data[offsets[i]:offsets[i + 2]], missing)
+            priority[i] = index.priority(raw, offsets[i], offsets[i + 2])
         while count > 1:
             lowest = missing
             best = -1
@@ -439,11 +532,12 @@ class _BPEEncoder:
                 priority[i] = priority[i + 1]
             count -= 1
             for neighbor in range(max(0, best - 1), min(count - 1, best + 1)):
-                priority[neighbor] = priorities.get(data[offsets[neighbor]:offsets[neighbor + 2]], missing)
+                priority[neighbor] = index.priority(raw, offsets[neighbor], offsets[neighbor + 2])
         output = []
         for i in range(count):
             piece = data[offsets[i]:offsets[i + 1]]
-            output.append((piece, self.piece_to_id.get(piece, self.unk_id)))
+            piece_id = index.lookup(raw + offsets[i], offsets[i + 1] - offsets[i])
+            output.append((piece, piece_id if piece_id >= 0 else unk_id))
         return output
 
     def _segment(self, data: bytes) -> list[tuple[bytes, int]]:
@@ -458,17 +552,26 @@ class _BPEEncoder:
         nxt[-1] = -1
         alive = [True] * count
         piece_to_id = self.piece_to_id
-        priorities = self.merge_priorities
+        if not cython.compiled:
+            priorities = self.merge_priorities
         types = self.types
         unk_id = self.unk_id
         heap: list[tuple[float, int, int, int]] = []
         rev_merge: dict[bytes, tuple[bytes, bytes]] = {}
 
+        @cython.locals(index=_BPEIndex, merged=bytes, token_id=cython.int)
         def add(left: int, right: int) -> None:
             if left < 0 or right < 0 or not alive[left] or not alive[right] or frozen[left] or frozen[right]:
                 return
             merged = symbols[left] + symbols[right]
-            priority = priorities.get(merged)
+            if cython.compiled:
+                index = self._index
+                token_id = index.lookup(merged, len(merged))
+                if token_id < 0 or token_id == unk_id or types[token_id] not in (NORMAL, USER_DEFINED, UNUSED):
+                    return
+                priority = index.scores[token_id]
+            else:
+                priority = priorities.get(merged)
             if priority is not None:
                 heapq.heappush(heap, (priority, left, right, len(merged)))
 
