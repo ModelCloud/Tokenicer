@@ -2,10 +2,10 @@
 
 The bundled fixture contains 12,306 inputs and 1,353,155 UTF-8 bytes of source text. It covers 22 language/locale labels including English, Arabic, Persian, Bengali, Japanese, Korean and both Chinese translations. Each input is one JSONL record containing its label and original text. The same records, in the same order, exercise T5 SentencePiece unigram, Llama SentencePiece BPE with byte fallback, and Qwen byte-level BPE.
 
-From the repository root, with a C compiler available:
+From the repository root, with Python 3.11+ and a C compiler available:
 
 ```sh
-python -m pip install . sentencepiece==0.2.3 tiktoken==0.14.0
+python -m pip install '.[corpus]' sentencepiece==0.2.3 tiktoken==0.14.0
 python benchmarks/engine_corpus.py accuracy
 python benchmarks/engine_corpus.py bench --repeats 5
 ```
