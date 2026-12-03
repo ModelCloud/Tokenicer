@@ -132,7 +132,10 @@ class Encoding:
         mergeable_ranks = dict(mergeable_ranks)
         special_tokens = dict(special_tokens)
         self._engine_config = engine_config
-        self._merge = kernels(engine_config).byte_pair_encode
+        backend = kernels(engine_config)
+        self._merge = backend.byte_pair_encode
+        self._append_matches = backend.append_matches
+        self._decode_bytes = backend.decode_token_bytes
         self._cache_lock = Lock()
         self.name = name
         self._pat_str = pat_str
@@ -193,16 +196,11 @@ class Encoding:
     def _encode_ordinary_range(self, text: str, start: int, end: int, output: list[int]) -> None:
         if start >= end:
             return
-        lookup = self._bpe_cache.get
         if self._findall_full_matches:
             matches = self._pat.findall(text[start:end])
         else:
             matches = (match.group() for match in self._pat.finditer(text[start:end]))
-        for match in matches:
-            if not match:
-                continue
-            ids = lookup(match)
-            output.extend(ids if ids is not None else self._encode_match(match))
+        self._append_matches(matches, self._bpe_cache, self._encode_match, output)
 
     def encode_ordinary(self, text: str) -> list[int]:
         try:
@@ -315,7 +313,7 @@ class Encoding:
         return self._merge(text_or_bytes, self._mergeable_ranks)
 
     def decode_bytes(self, tokens: Sequence[int]) -> bytes:
-        return b"".join(map(self._decoder.__getitem__, tokens))
+        return self._decode_bytes(tokens, self._decoder)
 
     def decode(self, tokens: Sequence[int], errors: str = "replace") -> str:
         return self.decode_bytes(tokens).decode("utf-8", errors=errors)

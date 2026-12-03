@@ -129,6 +129,7 @@ class _Normalizer:
     def __init__(self, spec: NormalizerSpec, trainer: TrainerSpec, user_defined: list[bytes] | None = None):
         self.spec = spec
         self.treat_whitespace_as_suffix = trainer.treat_whitespace_as_suffix
+        self.simple_whitespace = not spec.precompiled_charsmap and not user_defined and not spec.remove_extra_whitespaces
         self.user_defined_by_first: dict[int, list[bytes]] = {}
         for piece in sorted(user_defined or (), key=len, reverse=True):
             self.user_defined_by_first.setdefault(piece[0], []).append(piece)
@@ -171,6 +172,13 @@ class _Normalizer:
         if not data:
             return b""
         spec = self.spec
+        if self.simple_whitespace:
+            space = _SPACE if spec.escape_whitespaces else b" "
+            if spec.escape_whitespaces:
+                data = data.replace(b" ", space)
+            if spec.add_dummy_prefix:
+                return data + space if self.treat_whitespace_as_suffix else space + data
+            return data
         pos = 0
         end = len(data)
         if spec.remove_extra_whitespaces:
@@ -277,29 +285,57 @@ class _Vocab:
         self.min_score = min((piece.score for piece in self.pieces if piece.type == NORMAL), default=0.0)
         self.decoded = [piece.piece.replace(_SPACE_STR, " ") for piece in self.pieces]
 
+        self.strip_bos = proto.normalizer_spec.add_dummy_prefix or proto.normalizer_spec.remove_extra_whitespaces
+        self.unk_surface = proto.trainer_spec.unk_surface
+        self.byte_fallback = byte_fallback
+        self.byte_values = {i: value for value, i in enumerate(self.byte_ids) if i >= 0}
+
+    @cython.locals(result=list, output=list, byte_ids=list, previous_unknown=cython.bint)
+    def encode_ids(self, result):
+        unk_id = self.unk_id
+        output = []
+        byte_ids = self.byte_ids
+        byte_fallback = self.byte_fallback
+        previous_unknown = False
+        for piece, piece_id in result:
+            if piece_id != unk_id:
+                output.append(piece_id)
+            elif byte_fallback:
+                for byte in piece:
+                    output.append(byte_ids[byte])
+            elif not previous_unknown:
+                output.append(unk_id)
+            previous_unknown = piece_id == unk_id
+        return output
+
     @cython.locals(index=cython.Py_ssize_t, end=cython.Py_ssize_t, size=cython.Py_ssize_t,
                    ids=list, types=list, decoded=list, is_bos_ws=cython.bint)
     def decode_ids(self, ids, surfaces, denormalizer):
-        out: list[str] = []
+        out = []
         index = 0
         size = len(ids)
-        spec = self.proto.normalizer_spec
         is_bos_ws = True
         types = self.types
         decoded = self.decoded
         pieces = self.pieces
-        strip_bos = spec.add_dummy_prefix or spec.remove_extra_whitespaces
+        strip_bos = self.strip_bos
         while index < size:
             piece_id = ids[index]
             if piece_id < 0 or piece_id >= len(types):
                 raise RuntimeError(f"Invalid id: {piece_id}")
             piece_type = types[piece_id]
+            if piece_type == NORMAL and not is_bos_ws:
+                out.append(decoded[piece_id])
+                index += 1
+                continue
             if piece_type == BYTE:
                 end = index
                 byte_buffer = bytearray()
                 while end < size and 0 <= ids[end] < len(types) and types[ids[end]] == BYTE:
-                    byte_piece = pieces[ids[end]].piece
-                    byte_buffer.append(int(byte_piece[3:5], 16))
+                    value = self.byte_values.get(ids[end])
+                    if value is None:
+                        value = int(pieces[ids[end]].piece[3:5], 16)
+                    byte_buffer.append(value)
                     end += 1
                 out.append(_utf8_decode_replace(bytes(byte_buffer)))
                 is_bos_ws = False
@@ -309,13 +345,12 @@ class _Vocab:
                 index += 1
                 continue
             if piece_type == UNKNOWN:
-                piece = pieces[piece_id].piece
-                if surfaces is not None and surfaces[index] != piece:
+                if surfaces is not None and surfaces[index] != pieces[piece_id].piece:
                     out.append(surfaces[index])
                 elif piece_id == self.unk_id:
-                    out.append(self.proto.trainer_spec.unk_surface)
+                    out.append(self.unk_surface)
                 else:
-                    out.append(piece)
+                    out.append(pieces[piece_id].piece)
                 is_bos_ws = False
                 index += 1
                 continue
@@ -471,6 +506,9 @@ class _BPEEncoder:
             frozen.append(is_frozen)
             pos += len(match)
         return symbols, frozen
+
+    def encode_ids(self, data):
+        return self.vocab.encode_ids(self.encode(data))
 
     def encode(self, data: bytes) -> list[tuple[bytes, int]]:
         cached = self._segment_chunk
@@ -671,6 +709,11 @@ class _UnigramEncoder:
             self._root_table = array("i", (root_ids.get(k, -1) for k in range(256)))
             self.trie = None
 
+    def encode_ids(self, data):
+        if self.vocab.byte_fallback:
+            return self.vocab.encode_ids(self.encode(data))
+        return self.encode(data, ids_only=True)
+
     @cython.locals(data=bytes, starts_at=cython.Py_ssize_t, key_pos=cython.Py_ssize_t,
                    char_length=cython.Py_ssize_t, size=cython.Py_ssize_t, candidate=cython.float,
                    score_here=cython.float, frontier=cython.Py_ssize_t,
@@ -680,8 +723,8 @@ class _UnigramEncoder:
                    scores=cython.float[:], best_start=cython.longlong[:], best_id=cython.int[:],
                    best_score=cython.float[:], pos=cython.Py_ssize_t, length=cython.Py_ssize_t,
                    end=cython.Py_ssize_t, start=cython.Py_ssize_t, ends_at=cython.Py_ssize_t,
-                   has_single_node=cython.bint)
-    def encode(self, data: bytes) -> list[tuple[bytes, int]]:
+                   has_single_node=cython.bint, ids_only=cython.bint, unk_id=cython.int, previous_unk=cython.bint)
+    def encode(self, data: bytes, ids_only=False) -> list:
         if not data:
             return []
         size = len(data)
@@ -767,6 +810,17 @@ class _UnigramEncoder:
             starts_at += char_length
         output = []
         ends_at = size
+        if ids_only:
+            unk_id = self.unk_id
+            previous_unk = False
+            while ends_at > 0:
+                piece_id = best_id[ends_at]
+                if piece_id != unk_id or not previous_unk:
+                    output.append(piece_id)
+                previous_unk = piece_id == unk_id
+                ends_at = best_start[ends_at]
+            output.reverse()
+            return output
         while ends_at > 0:
             start = best_start[ends_at]
             output.append((data[start:ends_at], best_id[ends_at]))
@@ -882,3 +936,18 @@ def byte_pair_encode(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
             from . import _kernels
             return _kernels._byte_pair_merge_small(piece, ranks)
     return _byte_pair_merge_large(piece, ranks)
+
+
+@cython.locals(cache=dict, output=list)
+def append_matches(matches, cache, encode_match, output):
+    for match in matches:
+        if match:
+            ids = cache.get(match)
+            output.extend(encode_match(match) if ids is None else ids)
+
+
+@cython.locals(decoder=dict)
+def decode_token_bytes(tokens, decoder):
+    if cython.compiled:
+        return b"".join([decoder[token] for token in tokens])
+    return b"".join(map(decoder.__getitem__, tokens))
