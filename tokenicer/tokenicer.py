@@ -45,13 +45,16 @@ except Exception:  # pragma: no cover - optional dependency path
     except Exception:
         StrictDataclassError = None
 
-from .equivalence import transformers_class_name
 from .const import DEFAULT_PAD_TOKENS, MODEL_PAD_TOKEN_MAP
+from .emu3 import Emu3Tokenizer
+from .equivalence import transformers_class_name
 from .ernie_vl import MODEL_TYPES as ERNIE_VL_MODEL_TYPES
 from .ernie_vl import ernie_vl_model_config, load_ernie_vl, normalize_ernie_vl
-from .sentencepiece import enable_protobuf_extractor, normalize_sentencepiece as normalize_native_sentencepiece
+from .sentencepiece import enable_protobuf_extractor
+from .sentencepiece import normalize_sentencepiece as normalize_native_sentencepiece
 from .serialized import prepare_serialized_tokenizer, serialized_tokenizer_file
 from .util import (
+    _namespace_from_dict,
     _tokenizer_metadata,
     auto_config,
     config_path,
@@ -227,6 +230,8 @@ class Tokenicer():
             if model_config is None:
                 if getattr(tokenizer, "_tokenicer_native_ernie_vl", False):
                     model_config = kwargs.get("config") or ernie_vl_model_config(path, **kwargs)
+                elif isinstance(tokenizer, Emu3Tokenizer):
+                    model_config = kwargs.get("config") or _namespace_from_dict(_tokenizer_metadata(path, "config.json", **kwargs))
                 else:
                     model_config = auto_config(path, trust_remote_code)
 
@@ -265,13 +270,15 @@ class Tokenicer():
         load_kwargs = Tokenicer.prepare_load_kwargs(pretrained_model_name_or_path, **kwargs)
         trust_remote_code = load_kwargs.get("trust_remote_code") is True
         load_kwargs["trust_remote_code"] = trust_remote_code
-        native_ernie = load_ernie_vl(pretrained_model_name_or_path, **load_kwargs)
+        declared = get_tokenizer_config(pretrained_model_name_or_path, **load_kwargs).get("tokenizer_class")
+        if declared == "Emu3Tokenizer":
+            return Emu3Tokenizer.from_pretrained(pretrained_model_name_or_path, **load_kwargs)
+        native_ernie = load_ernie_vl(pretrained_model_name_or_path, declared_class=declared, **load_kwargs)
         if native_ernie is not None:
             return native_ernie
         Tokenicer._install_tokenizer_compatibility_shims()
         if not trust_remote_code:
-            metadata = get_tokenizer_config(pretrained_model_name_or_path, **load_kwargs)
-            declared_class = metadata.get("tokenizer_class")
+            declared_class = declared
             if declared_class:
                 tokenizer_cls = tokenizer_class_from_name(declared_class)
                 if tokenizer_cls is None and not declared_class.endswith("Fast"):

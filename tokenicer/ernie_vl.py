@@ -13,6 +13,7 @@ from transformers.utils.hub import cached_file
 
 from .util import _namespace_from_dict
 
+
 MODEL_TYPES = {"ernie4_5_moe_vl", "ernie4_5_vl_moe"}
 SPECIAL_TOKENS = {
     "image_token": "<|IMAGE_PLACEHOLDER|>",
@@ -46,18 +47,9 @@ def normalize_ernie_vl(tokenizer):
     return tokenizer
 
 
-def load_ernie_vl(path, **kwargs):
-    # get_tokenizer_config reads JSON only, including when auto_map is hostile.
-    from transformers.models.auto.tokenization_auto import get_tokenizer_config
-
+def load_ernie_vl(path, *, declared_class, **kwargs):
     config = kwargs.get("config")
-    is_ernie = getattr(config, "model_type", None) in MODEL_TYPES
-    if not is_ernie:
-        try:
-            metadata = get_tokenizer_config(path, **kwargs)
-        except OSError:
-            return None
-        is_ernie = metadata.get("tokenizer_class") == "Ernie4_5_VLTokenizer"
+    is_ernie = getattr(config, "model_type", None) in MODEL_TYPES or declared_class == "Ernie4_5_VLTokenizer"
     if not is_ernie:
         return None
     values = dict(kwargs)
