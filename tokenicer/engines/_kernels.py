@@ -13,8 +13,11 @@ from math import isfinite
 import cython
 
 if cython.compiled:
+    from cython.cimports.cpython.array import array as c_array
     from cython.cimports.libc.math import INFINITY
     from cython.cimports.libc.string import memcmp
+else:
+    c_array = array
 
 from .sentencepiece_model_pb2 import BYTE, CONTROL, NORMAL, UNKNOWN, UNUSED, USER_DEFINED, ModelProto, NormalizerSpec, TrainerSpec
 
@@ -104,7 +107,7 @@ class _Darts:
     """Read-only Darts-clone double-array trie (the charsmap index)."""
 
     def __init__(self, blob: bytes):
-        self.units = struct.unpack(f"<{len(blob) // 4}I", blob)
+        self.units = array("I", struct.unpack(f"<{len(blob) // 4}I", blob))
 
     @cython.locals(start=cython.Py_ssize_t, end=cython.Py_ssize_t, index=cython.Py_ssize_t,
                    data=bytes, byte=cython.uchar, node_pos=cython.ulonglong, unit=cython.uint)
@@ -125,6 +128,34 @@ class _Darts:
             index += 1
 
 
+@cython.cfunc
+@cython.returns(cython.bint)
+@cython.locals(data=bytes, raw=cython.p_const_uchar, units=cython.uint[::1], root=cython.uint,
+               node=cython.uint, unit=cython.uint, byte=cython.uchar, pos=cython.Py_ssize_t,
+               end=cython.Py_ssize_t, probe=cython.Py_ssize_t)
+def _needs_charsmap(data, units, root):
+    """A matching leaf is the only way the model can rewrite a UTF-8 scalar."""
+    raw = data
+    end = len(data)
+    pos = 0
+    while pos < end:
+        node = root
+        probe = pos
+        while probe < end:
+            byte = raw[probe]
+            node ^= byte
+            unit = units[node]
+            if (unit & cython.cast(cython.uint, 0x800000ff)) != byte:
+                break
+            if unit & 0x100:
+                return True
+            node ^= (unit >> 10) << ((unit & 0x200) >> 6)
+            probe += 1
+        byte = raw[pos]
+        pos += 1 if byte < 0x80 else (2 if byte < 0xe0 else (3 if byte < 0xf0 else 4))
+    return False
+
+
 class _Normalizer:
     def __init__(self, spec: NormalizerSpec, trainer: TrainerSpec, user_defined: list[bytes] | None = None):
         self.spec = spec
@@ -135,11 +166,17 @@ class _Normalizer:
             self.user_defined_by_first.setdefault(piece[0], []).append(piece)
         self.trie = None
         self.normalized = b""
+        self.units = array("I")
         if spec.precompiled_charsmap:
             blob = spec.precompiled_charsmap
             size = struct.unpack("<I", blob[:4])[0]
             self.trie = _Darts(blob[4:4 + size])
             self.normalized = blob[4 + size:]
+            self.units = self.trie.units
+        self.root = _unit_offset(self.units[0]) if self.units else 0
+        self.plain_prefix = bool(self.units and not user_defined and spec.escape_whitespaces
+                                 and spec.add_dummy_prefix and spec.remove_extra_whitespaces
+                                 and not self.treat_whitespace_as_suffix)
 
     def _prefix(self, data: bytes, pos: int) -> tuple[bytes, int]:
         end = len(data)
@@ -163,10 +200,13 @@ class _Normalizer:
         nul = self.normalized.find(b"\x00", best_value)
         return self.normalized[best_value:nul], best_length
 
-    @cython.locals(data=bytes, units=tuple, root=cython.uint, node=cython.uint,
+    @cython.locals(data=bytes, units=cython.uint[::1], root=cython.uint, node=cython.uint,
                    unit=cython.uint, byte=cython.uchar, pos=cython.Py_ssize_t,
                    run=cython.Py_ssize_t, end=cython.Py_ssize_t, probe=cython.Py_ssize_t,
-                   may_replace=cython.bint, has_symbols=cython.bint)
+                   value=cython.uint, consumed=cython.Py_ssize_t, match_end=cython.Py_ssize_t,
+                   normalized=bytes, replacement=bytes, space=bytes, remove_extra=cython.bint,
+                   is_prev_space=cython.bint, protected_symbol=cython.bint, has_symbols=cython.bint,
+                   has_trie=cython.bint, out=bytearray)
     def normalize(self, text: str) -> bytes:
         data = text.encode("utf-8")
         if not data:
@@ -179,9 +219,21 @@ class _Normalizer:
             if spec.add_dummy_prefix:
                 return data + space if self.treat_whitespace_as_suffix else space + data
             return data
+        units = self.units
+        root = self.root
+        if cython.compiled and self.plain_prefix and not _needs_charsmap(data, units, root):
+            # Preserve literal metaspace at the end using the full normalizer.
+            trimmed = data.strip(b" ")
+            if not trimmed:
+                return b""
+            if not trimmed.endswith(_SPACE):
+                if b"  " in trimmed:
+                    trimmed = b" ".join(filter(None, trimmed.split(b" ")))
+                return _SPACE + trimmed.replace(b" ", _SPACE)
+        remove_extra = spec.remove_extra_whitespaces
         pos = 0
         end = len(data)
-        if spec.remove_extra_whitespaces:
+        if remove_extra:
             while pos < end:
                 replacement, consumed = self._prefix(data, pos)
                 if replacement != b" ":
@@ -193,18 +245,19 @@ class _Normalizer:
         space = _SPACE if spec.escape_whitespaces else b" "
         if not self.treat_whitespace_as_suffix and spec.add_dummy_prefix:
             out += space
-        is_prev_space = spec.remove_extra_whitespaces
+        is_prev_space = remove_extra
         # Copy unchanged UTF-8 spans together. A trie path alone does not
         # require normalization: only a leaf matching this input does.
-        units = self.trie.units if self.trie is not None else ()
-        root = _unit_offset(units[0]) if units else 0
+        has_trie = len(units) > 0
+        normalized = self.normalized
         symbols = self.user_defined_by_first
         has_symbols = bool(symbols)
         run = pos
         while pos < end:
             byte = data[pos]
-            may_replace = has_symbols and byte in symbols
-            if units and not may_replace:
+            protected_symbol = has_symbols and byte in symbols
+            match_end = pos
+            if has_trie and not protected_symbol:
                 node = root
                 probe = pos
                 while probe < end:
@@ -212,43 +265,43 @@ class _Normalizer:
                     unit = units[node]
                     if (unit & 0x800000ff) != data[probe]:
                         break
-                    if unit & 0x100:
-                        may_replace = True
-                        break
                     node ^= (unit >> 10) << ((unit & 0x200) >> 6)
                     probe += 1
-            if not may_replace and byte != 0x20:
+                    if unit & 0x100:
+                        value = units[node] & 0x7fffffff
+                        match_end = probe
+            if not protected_symbol and match_end == pos and byte != 0x20:
                 # data comes from str.encode(), so this is a complete scalar.
                 pos += 1 if byte < 0x80 else (2 if byte < 0xe0 else (3 if byte < 0xf0 else 4))
                 continue
             if pos > run:
                 out += data[run:pos]
                 is_prev_space = False
-            if not may_replace:
+            if not protected_symbol and match_end == pos:
                 if not is_prev_space:
                     out += space
-                is_prev_space = spec.remove_extra_whitespaces
+                is_prev_space = remove_extra
                 pos += 1
                 run = pos
                 continue
-            replacement, consumed = self._prefix(data, pos)
+            if protected_symbol or value >= len(normalized):
+                replacement, consumed = self._prefix(data, pos)
+            else:
+                consumed = match_end - pos
+                replacement = normalized[value:normalized.find(b"\x00", value)]
             if is_prev_space:
                 while replacement.startswith(b" "):
                     replacement = replacement[1:]
-            for byte in replacement:
-                if byte == 0x20:
-                    out += space
-                else:
-                    out.append(byte)
+            out += replacement.replace(b" ", space)
             if replacement:
                 is_prev_space = replacement.endswith(b" ")
             pos += consumed
             run = pos
-            if not spec.remove_extra_whitespaces:
+            if not remove_extra:
                 is_prev_space = False
         if run < end:
             out += data[run:end]
-        if spec.remove_extra_whitespaces:
+        if remove_extra:
             while out.endswith(space):
                 del out[-len(space):]
         if self.treat_whitespace_as_suffix and spec.add_dummy_prefix:
@@ -482,7 +535,7 @@ class _BPEEncoder:
             isfinite(score) for score in vocab.scores
         )
         if not crosses_space and not self._has_unused:
-            self._segment_chunk = lru_cache(maxsize=8192)(self._segment)
+            self._segment_chunk = lru_cache(maxsize=8192)(self._segment_output)
 
     @cython.locals(data=bytes, pos=cython.Py_ssize_t, end=cython.Py_ssize_t,
                    length=cython.Py_ssize_t, symbols=list, frozen=list)
@@ -507,10 +560,18 @@ class _BPEEncoder:
             pos += len(match)
         return symbols, frozen
 
+    def _segment_output(self, data, ids_only):
+        result = self._segment(data)
+        return self.vocab.encode_ids(result) if ids_only else result
+
     def encode_ids(self, data):
+        if self.vocab.byte_fallback and self._segment_chunk is not None:
+            # Fallback byte IDs compose across the same safe word boundaries.
+            return self.encode(data, ids_only=True)
         return self.vocab.encode_ids(self.encode(data))
 
-    def encode(self, data: bytes) -> list[tuple[bytes, int]]:
+    @cython.locals(data=bytes, start=cython.Py_ssize_t, pos=cython.Py_ssize_t, output=list, chunk=bytes)
+    def encode(self, data: bytes, ids_only=False) -> list:
         cached = self._segment_chunk
         if cached is None:
             return self._segment(data)
@@ -520,7 +581,7 @@ class _BPEEncoder:
         while pos >= 0:
             if pos > start:
                 chunk = data[start:pos]
-                output.extend(cached(chunk) if len(chunk) <= 128 else self._segment(chunk))
+                output.extend(cached(chunk, ids_only) if len(chunk) <= 128 else self._segment_output(chunk, ids_only))
             start = pos
             # Llama can merge consecutive metaspace characters into one piece.
             pos += len(_SPACE)
@@ -529,7 +590,7 @@ class _BPEEncoder:
             pos = data.find(_SPACE, pos)
         chunk = data[start:]
         if chunk:
-            output.extend(cached(chunk) if len(chunk) <= 128 else self._segment(chunk))
+            output.extend(cached(chunk, ids_only) if len(chunk) <= 128 else self._segment_output(chunk, ids_only))
         return output
 
     @cython.locals(data=bytes, offsets=cython.int[129], priority=cython.double[128],
@@ -667,6 +728,24 @@ class _BPEEncoder:
         return output
 
 
+@cython.cclass
+class _UnigramTrie:
+    """Acquire the read-only model buffers once for every encode call to share."""
+
+    scores = cython.declare(cython.float[::1])
+    first = cython.declare(cython.int[::1])
+    labels = cython.declare(bytes)
+    terminals = cython.declare(cython.int[::1])
+    roots = cython.declare(cython.int[::1])
+
+    def __cinit__(self, scores, first, labels, terminals, roots):
+        self.scores = array("f", scores)
+        self.first = first
+        self.labels = bytes(labels)
+        self.terminals = terminals
+        self.roots = roots
+
+
 class _UnigramEncoder:
     def __init__(self, vocab: _Vocab):
         self.vocab = vocab
@@ -701,12 +780,9 @@ class _UnigramEncoder:
                     labels.append(label)
                     nodes.append(node[label])
             first.append(len(nodes))
-            self._scores = array("f", self.scores)
-            self._first = first
-            self._labels = bytes(labels)
-            self._terminals = terminals
             root_ids = {label: index for index, label in enumerate(labels[1:first[1]], 1)}
-            self._root_table = array("i", (root_ids.get(k, -1) for k in range(256)))
+            roots = array("i", (root_ids.get(k, -1) for k in range(256)))
+            self._index = _UnigramTrie(self.scores, first, labels, terminals, roots)
             self.trie = None
 
     def encode_ids(self, data):
@@ -717,11 +793,13 @@ class _UnigramEncoder:
     @cython.locals(data=bytes, starts_at=cython.Py_ssize_t, key_pos=cython.Py_ssize_t,
                    char_length=cython.Py_ssize_t, size=cython.Py_ssize_t, candidate=cython.float,
                    score_here=cython.float, frontier=cython.Py_ssize_t,
-                   first=cython.int[:], terminals=cython.int[:], roots=cython.int[:],
+                   index=_UnigramTrie, first=cython.p_int, terminals=cython.p_int, roots=cython.p_int,
                    labels=bytes, target=cython.uchar, lo=cython.int, hi=cython.int,
                    middle=cython.int, stop=cython.int, node_id=cython.int, piece_id=cython.int,
-                   scores=cython.float[:], best_start=cython.longlong[:], best_id=cython.int[:],
-                   best_score=cython.float[:], pos=cython.Py_ssize_t, length=cython.Py_ssize_t,
+                   scores=cython.p_float, best_start=cython.p_longlong, best_id=cython.p_int,
+                   best_score=cython.p_float, pos=cython.Py_ssize_t, length=cython.Py_ssize_t,
+                   score_stack=cython.float[257], start_stack=cython.longlong[257], id_stack=cython.int[257],
+                   score_owner=c_array, start_owner=c_array, id_owner=c_array, unk_score=cython.float,
                    end=cython.Py_ssize_t, start=cython.Py_ssize_t, ends_at=cython.Py_ssize_t,
                    has_single_node=cython.bint, ids_only=cython.bint, unk_id=cython.int, previous_unk=cython.bint)
     def encode(self, data: bytes, ids_only=False) -> list:
@@ -729,14 +807,26 @@ class _UnigramEncoder:
             return []
         size = len(data)
         if cython.compiled:
-            best_score = array("f", [0]) * (size + 1)
-            best_start = array("q", [-1]) * (size + 1)
-            best_id = array("i", [-1]) * (size + 1)
-            scores = self._scores
-            first = self._first
-            labels = self._labels
-            terminals = self._terminals
-            roots = self._root_table
+            if size <= 256:
+                best_score = score_stack
+                best_start = start_stack
+                best_id = id_stack
+                for pos in range(size + 1):
+                    best_start[pos] = -1
+                best_score[0] = 0
+            else:
+                score_owner = array("f", [0]) * (size + 1)
+                start_owner = array("q", [-1]) * (size + 1)
+                id_owner = array("i", [-1]) * (size + 1)
+                best_score = score_owner.data.as_floats
+                best_start = start_owner.data.as_longlongs
+                best_id = id_owner.data.as_ints
+            index = self._index
+            scores = cython.address(index.scores[0])
+            first = cython.address(index.first[0])
+            labels = index.labels
+            terminals = cython.address(index.terminals[0])
+            roots = cython.address(index.roots[0])
         else:
             best_score = [0.0] * (size + 1)
             best_start = [-1] * (size + 1)
@@ -746,6 +836,8 @@ class _UnigramEncoder:
         types = self.types
         starts_at = 0
         frontier = 0
+        unk_score = self.unk_score
+        unk_id = self.unk_id
         while starts_at < size:
             score_here = best_score[starts_at]
             if abs(score_here) > 100000.0:
@@ -802,11 +894,11 @@ class _UnigramEncoder:
             if not has_single_node:
                 end = starts_at + char_length
                 frontier = max(frontier, end)
-                candidate = _float32(self.unk_score + score_here)
+                candidate = _float32(unk_score + score_here)
                 if best_start[end] == -1 or candidate > best_score[end]:
                     best_score[end] = candidate
                     best_start[end] = starts_at
-                    best_id[end] = self.unk_id
+                    best_id[end] = unk_id
             starts_at += char_length
         output = []
         ends_at = size
@@ -829,11 +921,30 @@ class _UnigramEncoder:
         return output
 
 
+@cython.cclass
+class _BytePairs:
+    ranks = cython.declare(cython.uint[::1])
+
+    def __cinit__(self, ranks):
+        self.ranks = array("I", [0xffffffff]) * 65536
+        for token, rank in ranks.items():
+            if len(token) == 2:
+                self.ranks[token[0] * 256 + token[1]] = rank
+
+
+def bind_byte_pair_encoder(ranks):
+    # A two-byte lookup table is worthwhile for full byte-level vocabularies.
+    if cython.compiled and len(ranks) >= 65536 and min(ranks.values()) >= 0 and max(ranks.values()) < 0xffffffff:
+        from functools import partial
+        return partial(byte_pair_encode, pairs=_BytePairs(ranks))
+    return byte_pair_encode
+
+
 @cython.locals(piece=bytes, ranks=dict, size=cython.int, count=cython.int,
                offsets=cython.int[101], priorities=cython.longlong[101],
                i=cython.int, best=cython.int, neighbor=cython.int,
-               priority=cython.longlong, lowest=cython.longlong, missing=cython.longlong)
-def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
+               priority=cython.longlong, lowest=cython.longlong, missing=cython.longlong, pairs=_BytePairs, raw=cython.p_const_uchar)
+def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None) -> list[int]:
     """Merge pieces shorter than 100 bytes using compact boundary and rank arrays."""
     if not piece:
         return []
@@ -846,8 +957,14 @@ def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
         priorities = [missing] * size
     for i in range(size + 1):
         offsets[i] = i
-    for i in range(size - 1):
-        priorities[i] = ranks.get(piece[i:i + 2], missing)
+    if cython.compiled and pairs is not None:
+        raw = piece
+        for i in range(size - 1):
+            priorities[i] = pairs.ranks[raw[i] * 256 + raw[i + 1]]
+        missing = 0xffffffff
+    else:
+        for i in range(size - 1):
+            priorities[i] = ranks.get(piece[i:i + 2], missing)
     priorities[size - 1] = missing
 
     count = size
@@ -921,7 +1038,7 @@ def _byte_pair_merge_large(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
     return output
 
 
-def byte_pair_encode(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
+def byte_pair_encode(piece: bytes, ranks: dict[bytes, int], *, pairs=None) -> list[int]:
     if not piece:
         return []
     if len(piece) == 1:
@@ -930,7 +1047,7 @@ def byte_pair_encode(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
         return [ranks[piece]]
     if len(piece) < 100:
         try:
-            return _byte_pair_merge_small(piece, ranks)
+            return _byte_pair_merge_small(piece, ranks, pairs)
         except OverflowError:
             # Python callers can supply ranks wider than native tiktoken's u32.
             from . import _kernels

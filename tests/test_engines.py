@@ -151,3 +151,15 @@ def test_compiled_bpe_short_merges_match_heap_at_length_boundary():
     for size in (1, 2, 12, 127, 128, 129):
         for text in (("ab" * size)[:size], "🙂" + ("ab" * size)[:max(0, size - 4)]):
             assert jit.encode(text) == py.encode(text)
+
+
+def test_unigram_scratch_boundary_uses_utf8_byte_length():
+    proto = pb.ModelProto.FromString(_identity_unigram_model())
+    for piece in ("é", "éé", "a"):
+        proto.pieces.add(piece=piece, score=1, type=pb.NORMAL)
+    raw = proto.SerializeToString()
+    python = SentencePieceProcessor(model_proto=raw, engine_config=EngineConfig(jit=False))
+    native = SentencePieceProcessor(model_proto=raw, engine_config=EngineConfig(jit=True))
+    for text in ("é" * 127 + "a", "é" * 128, "é" * 128 + "a"):
+        for out_type in (int, str):
+            assert native.encode(text, out_type) == python.encode(text, out_type)
