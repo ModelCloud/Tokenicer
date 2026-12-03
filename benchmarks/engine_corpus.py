@@ -3,17 +3,18 @@
 import argparse
 import gzip
 import hashlib
-import json
 from functools import partial
 from pathlib import Path
 from statistics import median
 from time import perf_counter
 
+from datashoal import load
+
 from tokenicer import engines
 from tokenicer.engines._jit import kernels
 
 CORPUS = Path(__file__).parent / "corpus" / "texts.jsonl.gz"
-CORPUS_SHA = "1b195fac50afe6c0b21b03a4064b11b32bd52647f6399bce98241faa27674521"
+CORPUS_SHA = "512c42430cade7d5a9a6d009ba84389f5c21183118c485cbcde2774dc1e4a8e4"
 MODELS = {
     "t5": (
         "google-t5/t5-small",
@@ -42,9 +43,7 @@ def model_path(name, directory):
     if directory:
         path = directory / filename
     else:
-        from huggingface_hub import hf_hub_download
-
-        path = Path(hf_hub_download(repo, filename, revision=revision))
+        path = load(repo, type="model", file=filename, revision=revision, download=True)
     if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise ValueError(f"Unexpected vocabulary checksum for {path}")
     return str(path)
@@ -146,10 +145,11 @@ def main():
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
-    data = gzip.decompress(CORPUS.read_bytes())
-    if hashlib.sha256(data).hexdigest() != CORPUS_SHA:
+    with gzip.open(CORPUS, "rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != CORPUS_SHA:
         raise ValueError("Corpus checksum mismatch")
-    rows = [json.loads(line) for line in data.splitlines()]
+    rows = [(row["language"], row["text"]) for row in load(CORPUS, type="dataset")]
     texts = [text for _, text in rows]
     size = sum(len(text.encode()) for text in texts)
     for model in args.model or MODELS:
