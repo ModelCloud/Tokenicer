@@ -95,6 +95,22 @@ def timed(fn, inputs, repeats):
     return median(times)
 
 
+def bench_first_pass(model, path, mode, texts, count, repeats):
+    load_times = []
+    encode_times = []
+    for _ in range(repeats):
+        start = perf_counter()
+        encode, decode = codec(model, path, mode)
+        load_times.append(perf_counter() - start)
+        encode_times.append(timed(encode, texts, 1))
+        del encode, decode
+    print(
+        f"{model} {mode} load: {median(load_times) * 1000:.1f} ms; "
+        f"first encode: {count / median(encode_times):,.0f} tokens/s",
+        flush=True,
+    )
+
+
 def bench_threads(model, path, texts, repeats):
     encode, decode = codec(model, path, "jit", batch=True)
     ids = encode(texts, num_threads=1)
@@ -162,6 +178,7 @@ def main():
                         f"decode {decode(ids[i])!r} expected {decoded[i]!r}"
                     )
             if args.action == "bench":
+                bench_first_pass(model, path, mode, texts, count, args.repeats)
                 for label, fn, inputs in (
                     ("encode", encode, texts),
                     ("decode", decode, ids),

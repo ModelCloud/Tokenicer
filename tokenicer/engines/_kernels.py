@@ -129,31 +129,74 @@ class _Darts:
 
 
 @cython.cfunc
-@cython.returns(cython.bint)
-@cython.locals(data=bytes, raw=cython.p_const_uchar, units=cython.uint[::1], root=cython.uint,
-               node=cython.uint, unit=cython.uint, byte=cython.uchar, pos=cython.Py_ssize_t,
-               end=cython.Py_ssize_t, probe=cython.Py_ssize_t)
-def _needs_charsmap(data, units, root):
-    """A matching leaf is the only way the model can rewrite a UTF-8 scalar."""
+@cython.locals(data=bytes, normalized=bytes, raw=cython.p_const_uchar, mapping=cython.p_const_uchar,
+               source=cython.p_const_uchar, units=cython.uint[::1], root=cython.uint,
+               node=cython.uint, unit=cython.uint, byte=cython.uchar, value=cython.uint,
+               pos=cython.Py_ssize_t, probe=cython.Py_ssize_t, end=cython.Py_ssize_t,
+               matched=cython.Py_ssize_t, length=cython.Py_ssize_t, i=cython.Py_ssize_t,
+               used=cython.Py_ssize_t, out=bytearray, previous_space=cython.bint)
+def _normalize_charsmap(data, units, root, normalized):
+    """Normalize prefix-style SentencePiece models with escaped and collapsed spaces."""
     raw = data
+    mapping = normalized
     end = len(data)
     pos = 0
+    out = bytearray(end + 3)
+    out[:3] = _SPACE
+    used = 3
+    previous_space = True
     while pos < end:
         node = root
-        probe = pos
+        probe = matched = pos
         while probe < end:
             byte = raw[probe]
             node ^= byte
             unit = units[node]
             if (unit & cython.cast(cython.uint, 0x800000ff)) != byte:
                 break
-            if unit & 0x100:
-                return True
             node ^= (unit >> 10) << ((unit & 0x200) >> 6)
             probe += 1
-        byte = raw[pos]
-        pos += 1 if byte < 0x80 else (2 if byte < 0xe0 else (3 if byte < 0xf0 else 4))
-    return False
+            if unit & 0x100:
+                matched = probe
+                value = units[node] & 0x7fffffff
+        if matched > pos and value < len(normalized):
+            source = mapping + value
+            length = 0
+            while length < len(normalized) - value and source[length]:
+                length += 1
+            if length == len(normalized) - value:
+                length -= 1  # Match the model reader's slice up to find(NUL).
+            pos = matched
+        else:
+            byte = raw[pos]
+            length = 1 if byte < 0x80 else (2 if byte < 0xe0 else (3 if byte < 0xf0 else 4))
+            length = min(length, end - pos)
+            source = raw + pos
+            pos += length
+        i = 0
+        if previous_space:
+            while i < length and source[i] == 32:
+                i += 1
+        if i == length:
+            continue
+        previous_space = source[length - 1] == 32
+        while i < length:
+            if len(out) - used < 3:
+                out.extend(bytes(max(16, len(out) // 2)))
+            byte = source[i]
+            if byte == 32:
+                out[used] = 0xe2
+                out[used + 1] = 0x96
+                out[used + 2] = 0x81
+                used += 3
+            else:
+                out[used] = byte
+                used += 1
+            i += 1
+    while used >= 3 and out[used - 3] == 0xe2 and out[used - 2] == 0x96 and out[used - 1] == 0x81:
+        used -= 3
+    del out[used:]
+    return bytes(out)
 
 
 class _Normalizer:
@@ -221,15 +264,8 @@ class _Normalizer:
             return data
         units = self.units
         root = self.root
-        if cython.compiled and self.plain_prefix and not _needs_charsmap(data, units, root):
-            # Preserve literal metaspace at the end using the full normalizer.
-            trimmed = data.strip(b" ")
-            if not trimmed:
-                return b""
-            if not trimmed.endswith(_SPACE):
-                if b"  " in trimmed:
-                    trimmed = b" ".join(filter(None, trimmed.split(b" ")))
-                return _SPACE + trimmed.replace(b" ", _SPACE)
+        if cython.compiled and self.plain_prefix:
+            return _normalize_charsmap(data, units, root, self.normalized)
         remove_extra = spec.remove_extra_whitespaces
         pos = 0
         end = len(data)
@@ -444,16 +480,16 @@ class _BPEIndex:
     mask = cython.declare(cython.Py_ssize_t)
 
     @cython.locals(raw=cython.p_const_uchar, slot=cython.Py_ssize_t)
-    def __cinit__(self, vocab):
+    def __cinit__(self, pieces, count, scores=None):
         capacity = 1
-        while capacity < 2 * len(vocab.piece_bytes_to_id):
+        while capacity < 2 * len(pieces):
             capacity *= 2
         self.mask = capacity - 1
         self.slots = array("i", [-1]) * capacity
         # IDs can have gaps, and duplicate surfaces resolve through the
         # loader's canonical byte-to-ID mapping.
-        by_id = [b""] * len(vocab.types)
-        for key, piece_id in vocab.piece_bytes_to_id.items():
+        by_id = [b""] * count
+        for key, piece_id in pieces.items():
             by_id[piece_id] = key
             raw = key
             slot = _span_hash(raw, len(key)) & self.mask
@@ -466,8 +502,8 @@ class _BPEIndex:
         self.offsets = ends
         self.keys = b"".join(by_id)
         self.storage = self.keys
-        self.scores = array("d", (-score if i != vocab.unk_id and vocab.types[i] in (NORMAL, USER_DEFINED, UNUSED)
-                                  else float("inf") for i, score in enumerate(vocab.scores)))
+        if scores is not None:
+            self.scores = array("d", scores)
 
     @cython.cfunc
     @cython.inline
@@ -508,7 +544,9 @@ class _BPEEncoder:
         self.piece_to_id = vocab.piece_bytes_to_id
         self.unk_id = vocab.unk_id
         if cython.compiled:
-            self._index = _BPEIndex(vocab)
+            scores = (-score if i != vocab.unk_id and vocab.types[i] in (NORMAL, USER_DEFINED, UNUSED)
+                      else float("inf") for i, score in enumerate(vocab.scores))
+            self._index = _BPEIndex(self.piece_to_id, len(vocab.types), scores)
         else:
             self.merge_priorities = {
                 piece: -vocab.scores[i] for piece, i in self.piece_to_id.items()
@@ -561,6 +599,8 @@ class _BPEEncoder:
         return symbols, frozen
 
     def _segment_output(self, data, ids_only):
+        if cython.compiled and ids_only and len(data) <= 128 and self._short_merge:
+            return self._segment_short(data, ids_only=True)
         result = self._segment(data)
         return self.vocab.encode_ids(result) if ids_only else result
 
@@ -593,12 +633,14 @@ class _BPEEncoder:
             output.extend(cached(chunk, ids_only) if len(chunk) <= 128 else self._segment_output(chunk, ids_only))
         return output
 
-    @cython.locals(data=bytes, offsets=cython.int[129], priority=cython.double[128],
+    @cython.locals(data=bytes,
                    i=cython.int, pos=cython.int, count=cython.int, best=cython.int,
                    neighbor=cython.int, size=cython.int, lowest=cython.double,
                    missing=cython.double, index=_BPEIndex, raw=cython.p_const_uchar,
-                   piece_id=cython.int, unk_id=cython.int)
-    def _segment_short(self, data):
+                   piece_id=cython.int, unk_id=cython.int, ids_only=cython.bint, byte_ids=list)
+    def _segment_short(self, data, ids_only=False):
+        offsets = cython.declare(cython.int[129])
+        priority = cython.declare(cython.double[128])
         # The caller bounds the byte length. Store scalar boundaries on the
         # stack and update only the two priorities adjacent to a merge.
         if not cython.compiled or len(data) > 128:
@@ -633,10 +675,17 @@ class _BPEEncoder:
             for neighbor in range(max(0, best - 1), min(count - 1, best + 1)):
                 priority[neighbor] = index.priority(raw, offsets[neighbor], offsets[neighbor + 2])
         output = []
+        byte_ids = self.vocab.byte_ids
         for i in range(count):
-            piece = data[offsets[i]:offsets[i + 1]]
             piece_id = index.lookup(raw + offsets[i], offsets[i + 1] - offsets[i])
-            output.append((piece, piece_id if piece_id >= 0 else unk_id))
+            if ids_only:
+                if piece_id >= 0 and piece_id != unk_id:
+                    output.append(piece_id)
+                else:
+                    for pos in range(offsets[i], offsets[i + 1]):
+                        output.append(byte_ids[raw[pos]])
+            else:
+                output.append((data[offsets[i]:offsets[i + 1]], piece_id if piece_id >= 0 else unk_id))
         return output
 
     def _segment(self, data: bytes) -> list[tuple[bytes, int]]:
@@ -737,6 +786,8 @@ class _UnigramTrie:
     labels = cython.declare(bytes)
     terminals = cython.declare(cython.int[::1])
     roots = cython.declare(cython.int[::1])
+    jumps = cython.declare(cython.int[::1])
+    jump_base = cython.declare(cython.int[::1])
 
     def __cinit__(self, scores, first, labels, terminals, roots):
         self.scores = array("f", scores)
@@ -744,6 +795,16 @@ class _UnigramTrie:
         self.labels = bytes(labels)
         self.terminals = terminals
         self.roots = roots
+        bases = array("i", [-1]) * len(terminals)
+        jumps = array("i", [-1])
+        for node in range(1, len(terminals)):
+            if first[node + 1] - first[node] >= 12:
+                bases[node] = len(jumps)
+                jumps.extend(array("i", [-1]) * 256)
+                for child in range(first[node], first[node + 1]):
+                    jumps[bases[node] + labels[child]] = child
+        self.jump_base = bases
+        self.jumps = jumps
 
 
 class _UnigramEncoder:
@@ -793,16 +854,19 @@ class _UnigramEncoder:
     @cython.locals(data=bytes, starts_at=cython.Py_ssize_t, key_pos=cython.Py_ssize_t,
                    char_length=cython.Py_ssize_t, size=cython.Py_ssize_t, candidate=cython.float,
                    score_here=cython.float, frontier=cython.Py_ssize_t,
+                   jumps=cython.p_int, jump_base=cython.p_int, base=cython.int,
                    index=_UnigramTrie, first=cython.p_int, terminals=cython.p_int, roots=cython.p_int,
-                   labels=bytes, target=cython.uchar, lo=cython.int, hi=cython.int,
-                   middle=cython.int, stop=cython.int, node_id=cython.int, piece_id=cython.int,
+                   labels=bytes, target=cython.uchar, lo=cython.int,
+                   stop=cython.int, node_id=cython.int, piece_id=cython.int,
                    scores=cython.p_float, best_start=cython.p_longlong, best_id=cython.p_int,
                    best_score=cython.p_float, pos=cython.Py_ssize_t, length=cython.Py_ssize_t,
-                   score_stack=cython.float[257], start_stack=cython.longlong[257], id_stack=cython.int[257],
                    score_owner=c_array, start_owner=c_array, id_owner=c_array, unk_score=cython.float,
                    end=cython.Py_ssize_t, start=cython.Py_ssize_t, ends_at=cython.Py_ssize_t,
                    has_single_node=cython.bint, ids_only=cython.bint, unk_id=cython.int, previous_unk=cython.bint)
     def encode(self, data: bytes, ids_only=False) -> list:
+        score_stack = cython.declare(cython.float[257])
+        start_stack = cython.declare(cython.longlong[257])
+        id_stack = cython.declare(cython.int[257])
         if not data:
             return []
         size = len(data)
@@ -823,6 +887,8 @@ class _UnigramEncoder:
                 best_id = id_owner.data.as_ints
             index = self._index
             scores = cython.address(index.scores[0])
+            jumps = cython.address(index.jumps[0])
+            jump_base = cython.address(index.jump_base[0])
             first = cython.address(index.first[0])
             labels = index.labels
             terminals = cython.address(index.terminals[0])
@@ -857,21 +923,19 @@ class _UnigramEncoder:
                         if node_id < 0:
                             break
                     else:
-                        lo = first[node_id]
-                        hi = first[node_id + 1]
-                        # Linear scan short branches, binary search wide ones.
-                        stop = hi
-                        while hi - lo > 6:
-                            middle = lo + (hi - lo) // 2
-                            if labels[middle] < target:
-                                lo = middle + 1
-                            else:
-                                hi = middle
-                        while lo < stop and labels[lo] < target:
-                            lo += 1
-                        if lo == stop or labels[lo] != target:
-                            break
-                        node_id = lo
+                        base = jump_base[node_id]
+                        if base >= 0:
+                            node_id = jumps[base + target]
+                            if node_id < 0:
+                                break
+                        else:
+                            lo = first[node_id]
+                            stop = first[node_id + 1]
+                            while lo < stop and labels[lo] < target:
+                                lo += 1
+                            if lo == stop or labels[lo] != target:
+                                break
+                            node_id = lo
                     piece_id = terminals[node_id]
                 else:
                     node = node.get(data[key_pos])
@@ -923,9 +987,12 @@ class _UnigramEncoder:
 
 @cython.cclass
 class _BytePairs:
+    index = cython.declare(_BPEIndex)
     ranks = cython.declare(cython.uint[::1])
 
     def __cinit__(self, ranks):
+        if max(ranks.values()) < len(ranks):
+            self.index = _BPEIndex(ranks, len(ranks))
         self.ranks = array("I", [0xffffffff]) * 65536
         for token, rank in ranks.items():
             if len(token) == 2:
@@ -943,7 +1010,7 @@ def bind_byte_pair_encoder(ranks):
 @cython.locals(piece=bytes, ranks=dict, size=cython.int, count=cython.int,
                offsets=cython.int[101], priorities=cython.longlong[101],
                i=cython.int, best=cython.int, neighbor=cython.int,
-               priority=cython.longlong, lowest=cython.longlong, missing=cython.longlong, pairs=_BytePairs, raw=cython.p_const_uchar)
+               priority=cython.longlong, lowest=cython.longlong, missing=cython.longlong, pairs=_BytePairs, raw=cython.p_const_uchar, start=cython.int, rank=cython.int)
 def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None) -> list[int]:
     """Merge pieces shorter than 100 bytes using compact boundary and rank arrays."""
     if not piece:
@@ -980,7 +1047,11 @@ def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None) ->
             break
         # Only the pairs immediately beside the removed boundary change.
         for neighbor in range(max(0, best - 1), best + 1):
-            if neighbor + 3 <= count:
+            if cython.compiled and pairs is not None and pairs.index is not None and neighbor + 3 <= count:
+                start = offsets[neighbor]
+                rank = pairs.index.lookup(raw + start, offsets[neighbor + 3] - start)
+                priorities[neighbor] = rank if rank >= 0 else missing
+            elif neighbor + 3 <= count:
                 priorities[neighbor] = ranks.get(piece[offsets[neighbor]:offsets[neighbor + 3]], missing)
             else:
                 priorities[neighbor] = missing
@@ -989,6 +1060,14 @@ def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None) ->
         for i in range(best + 1, count):
             offsets[i] = offsets[i + 1]
         count -= 1
+    if cython.compiled and pairs is not None and pairs.index is not None:
+        output = []
+        for i in range(count):
+            rank = pairs.index.lookup(raw + offsets[i], offsets[i + 1] - offsets[i])
+            if rank < 0:
+                raise KeyError(piece[offsets[i]:offsets[i + 1]])
+            output.append(rank)
+        return output
     return [ranks[piece[offsets[i]:offsets[i + 1]]] for i in range(count)]
 
 
@@ -1055,12 +1134,20 @@ def byte_pair_encode(piece: bytes, ranks: dict[bytes, int], *, pairs=None) -> li
     return _byte_pair_merge_large(piece, ranks)
 
 
-@cython.locals(cache=dict, output=list)
-def append_matches(matches, cache, encode_match, output):
+@cython.locals(cache=dict, output=list, ranks=dict, match=str)
+def append_matches(matches, output, cache, ranks, merge, lock, limit):
     for match in matches:
         if match:
             ids = cache.get(match)
-            output.extend(encode_match(match) if ids is None else ids)
+            if ids is None:
+                piece = match.encode("utf-8")
+                rank = ranks.get(piece)
+                ids = (rank,) if rank is not None else tuple(merge(piece, ranks))
+                with lock:
+                    if len(cache) >= limit:
+                        cache.clear()
+                    cache[match] = ids
+            output.extend(ids)
 
 
 @cython.locals(decoder=dict)

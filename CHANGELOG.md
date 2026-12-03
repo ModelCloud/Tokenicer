@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.23 (unreleased)
+## 0.0.24 (unreleased)
 
 Changes since the last published release, 0.0.21.
 
