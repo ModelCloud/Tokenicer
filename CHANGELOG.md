@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.0.24 (unreleased)
+## 0.0.25 (unreleased)
+
+- Use standard-library file locking for concurrent tokenizer JIT builds and remove the direct `filelock` dependency.
+
+## 0.0.24
 
 Changes since the last published release, 0.0.21.
 
