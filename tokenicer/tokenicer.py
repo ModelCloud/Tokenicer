@@ -50,6 +50,7 @@ from .emu3 import Emu3Tokenizer
 from .equivalence import transformers_class_name
 from .ernie_vl import MODEL_TYPES as ERNIE_VL_MODEL_TYPES
 from .ernie_vl import ernie_vl_model_config, load_ernie_vl, normalize_ernie_vl
+from .legacy import load_legacy_tokenizer
 from .sentencepiece import enable_protobuf_extractor
 from .sentencepiece import normalize_sentencepiece as normalize_native_sentencepiece
 from .serialized import prepare_serialized_tokenizer, serialized_tokenizer_file
@@ -270,12 +271,16 @@ class Tokenicer():
         load_kwargs = Tokenicer.prepare_load_kwargs(pretrained_model_name_or_path, **kwargs)
         trust_remote_code = load_kwargs.get("trust_remote_code") is True
         load_kwargs["trust_remote_code"] = trust_remote_code
-        declared = get_tokenizer_config(pretrained_model_name_or_path, **load_kwargs).get("tokenizer_class")
+        metadata = get_tokenizer_config(pretrained_model_name_or_path, **load_kwargs)
+        declared = metadata.get("tokenizer_class")
         if declared == "Emu3Tokenizer":
             return Emu3Tokenizer.from_pretrained(pretrained_model_name_or_path, **load_kwargs)
         native_ernie = load_ernie_vl(pretrained_model_name_or_path, declared_class=declared, **load_kwargs)
         if native_ernie is not None:
             return native_ernie
+        legacy = load_legacy_tokenizer(pretrained_model_name_or_path, model_config=model_config, metadata=metadata, **load_kwargs)
+        if legacy is not None:
+            return legacy
         Tokenicer._install_tokenizer_compatibility_shims()
         if not trust_remote_code:
             declared_class = declared
