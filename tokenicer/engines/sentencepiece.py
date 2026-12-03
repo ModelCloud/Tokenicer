@@ -188,22 +188,12 @@ class SentencePieceProcessor:
 
     def _encode_result(self, model, text: str, as_pieces: bool, emit_unk: bool) -> list:
         normalized = model.normalizer.normalize(text)
+        if not as_pieces:
+            return model.encoder.encode_ids(normalized)
         result = model.encoder.encode(normalized)
         byte_fallback = model.proto.trainer_spec.byte_fallback
         output = []
         unk_id = model.vocab.unk_id
-        if not as_pieces:
-            previous_unknown = False
-            for piece, piece_id in result:
-                if piece_id != unk_id:
-                    output.append(piece_id)
-                elif byte_fallback:
-                    output.extend(model.vocab.byte_ids[byte] for byte in piece)
-                elif not previous_unknown:
-                    output.append(unk_id)
-                previous_unknown = piece_id == unk_id
-            return output
-
         unknown = bytearray()
         for piece, piece_id in result:
             if piece_id == unk_id:
