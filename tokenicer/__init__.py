@@ -31,9 +31,17 @@ def _configure_hf_cache():
 
 _configure_hf_cache()
 
+from .chat import render_chat  # noqa: E402 - after HF cache setup
+from .engines import (  # noqa: E402
+    Encoding,
+    EngineConfig,
+    SentencePieceBackend,
+    SentencePieceProcessor,
+    load_tiktoken_bpe,
+)
 from .equivalence import register_transformers_equivalent  # noqa: E402 - after HF cache setup
-from .engines import Encoding, EngineConfig, SentencePieceBackend, SentencePieceProcessor, load_tiktoken_bpe  # noqa: E402
 from .tokenicer import Tokenicer  # noqa: E402 - after HF cache setup
+
 
 __all__ = [
     "Encoding",
@@ -43,4 +51,5 @@ __all__ = [
     "Tokenicer",
     "load_tiktoken_bpe",
     "register_transformers_equivalent",
+    "render_chat",
 ]

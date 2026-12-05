@@ -39,6 +39,10 @@ def prepare_inputs(model, tokenizer, prompts):
     return tokenizer(prompts, padding=True, return_tensors="pt").to(model.device)
 ```
 
+## Render chats through a tokenizer or processor
+
+`render_chat(tokenizer, messages, tokenize=False)` returns the provider’s rendered prompt. It also forwards tokenization options, including assistant masks, to providers that support them. Applications can pass `compile_template=` with a compatible compiler to render simple, single-line text templates. Requests outside that subset use the provider’s chat formatter.
+
 ## Features
 
 - Resolve missing padding information from the tokenizer and model configuration, with explicit padding overrides when needed.
