@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.0.27 (unreleased)
+## 0.0.28 (unreleased)
+
+- Add an explicit chat rendering interface for tokenizer and processor callers. Simple text rendering can use a caller-supplied template compiler.
+
+## 0.0.27
 
 - Read and update SentencePiece model files without installing the Python protobuf package.
 
