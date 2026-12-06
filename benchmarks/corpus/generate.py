@@ -55,7 +55,7 @@ def main(source):
             '{"id":1234567890,"text":"Καλημέρα"}\r\n' * 128,
         ]
     )
-    data = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows).encode()
+    data = "".join(json.dumps({"language": language, "text": text}, ensure_ascii=False) + "\n" for language, text in rows).encode()
     with (
         OUTPUT.open("wb") as stream,
         gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as out,
