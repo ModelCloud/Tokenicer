@@ -2,6 +2,8 @@
 
 ## 0.0.28 (unreleased)
 
+- Read a local tokenizer.json directly with the optional tokenizers runtime via `load_serialized`.
+
 - Add an explicit chat rendering interface for tokenizer and processor callers. Simple text rendering can use a caller-supplied template compiler.
 
 ## 0.0.27

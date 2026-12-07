@@ -15,7 +15,10 @@
 # limitations under the License.
 
 import os
+from importlib import import_module
 from pathlib import Path
+
+from .local_asset import load_serialized
 
 
 def _configure_hf_cache():
@@ -29,27 +32,29 @@ def _configure_hf_cache():
         cache_dir.mkdir(parents=True, exist_ok=True)
 
 
-_configure_hf_cache()
-
-from .chat import render_chat  # noqa: E402 - after HF cache setup
-from .engines import (  # noqa: E402
-    Encoding,
-    EngineConfig,
-    SentencePieceBackend,
-    SentencePieceProcessor,
-    load_tiktoken_bpe,
-)
-from .equivalence import register_transformers_equivalent  # noqa: E402 - after HF cache setup
-from .tokenicer import Tokenicer  # noqa: E402 - after HF cache setup
+_EXPORT_MODULES = {
+    "Encoding": ".engines",
+    "EngineConfig": ".engines",
+    "SentencePieceBackend": ".engines",
+    "SentencePieceProcessor": ".engines",
+    "load_tiktoken_bpe": ".engines",
+    "register_transformers_equivalent": ".equivalence",
+    "render_chat": ".chat",
+    "Tokenicer": ".tokenicer",
+}
 
 
-__all__ = [
-    "Encoding",
-    "EngineConfig",
-    "SentencePieceBackend",
-    "SentencePieceProcessor",
-    "Tokenicer",
-    "load_tiktoken_bpe",
-    "register_transformers_equivalent",
-    "render_chat",
-]
+def __getattr__(name):
+    if name not in _EXPORT_MODULES:
+        raise AttributeError(name)
+    _configure_hf_cache()
+    value = getattr(import_module(_EXPORT_MODULES[name], __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))
+
+
+__all__ = [*_EXPORT_MODULES, "load_serialized"]

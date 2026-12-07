@@ -10,31 +10,8 @@ from pathlib import Path
 from huggingface_hub.constants import HF_HUB_CACHE
 from transformers.tokenization_utils_base import get_fast_tokenizer_file
 
+from .local_asset import normalize_legacy_metaspace
 from .util import _tokenizer_file, _tokenizer_metadata
-
-
-def normalize_legacy_metaspace(metadata):
-    """Translate only legacy boolean-only Metaspace nodes in tokenizer pipelines."""
-    def visit(node):
-        if not isinstance(node, dict):
-            return False
-        changed = False
-        if node.get("type") == "Metaspace" and "prepend_scheme" not in node and "add_prefix_space" in node:
-            prefix = node["add_prefix_space"]
-            if not isinstance(prefix, bool):
-                raise ValueError("Tokenicer: legacy Metaspace add_prefix_space must be a boolean")
-            node["prepend_scheme"] = "always" if prefix else "never"
-            del node["add_prefix_space"]
-            changed = True
-        elif node.get("type") == "Sequence":
-            for field in ("pretokenizers", "decoders"):
-                for child in node.get(field, []):
-                    changed = visit(child) or changed
-        return changed
-
-    pre = visit(metadata.get("pre_tokenizer"))
-    decoder = visit(metadata.get("decoder"))
-    return pre or decoder
 
 
 def serialized_tokenizer_file(path, **kwargs):

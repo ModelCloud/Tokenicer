@@ -14,7 +14,7 @@ from huggingface_hub import hf_hub_download
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 from transformers import LlamaConfig, TokenizersBackend
 
-from tokenicer import Tokenicer
+from tokenicer import Tokenicer, load_serialized
 
 
 REFERENCE = json.loads((Path(__file__).parent / "fixtures/legacy_metaspace_reference.json").read_text())
@@ -100,11 +100,11 @@ def test_legacy_true_false_and_nested_serializer_fields(tmp_path, prefix, nested
     converted = Path(kwargs["tokenizer_file"])
     assert json.loads(converted.read_bytes()) == expected
     assert converted.stem == hashlib.sha256(converted.read_bytes()).hexdigest()
-    tokenizer = TokenizersBackend.from_pretrained(path, **kwargs)
-    assert tokenizer.encode("Hello world", add_special_tokens=False) == [1 if prefix else 2, 3]
-    assert tokenizer.decode([1 if prefix else 2, 3]) == "Hello world"
-    assert tokenizer.encode(" Hello world", add_special_tokens=False) == [1, 3]
-    assert tokenizer.decode([1, 3]) == ("Hello world" if prefix else " Hello world")
+    for tokenizer in (TokenizersBackend.from_pretrained(path, **kwargs), load_serialized(path / "tokenizer.json")):
+        assert tokenizer.encode("Hello world", add_special_tokens=False) == [1 if prefix else 2, 3]
+        assert tokenizer.decode([1 if prefix else 2, 3]) == "Hello world"
+        assert tokenizer.encode(" Hello world", add_special_tokens=False) == [1, 3]
+        assert tokenizer.decode([1, 3]) == ("Hello world" if prefix else " Hello world")
     assert hashes(path) == before
 
 
