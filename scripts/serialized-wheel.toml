@@ -1,0 +1,23 @@
+# Copyright 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["setuptools>=84.2.1,<85"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tokenicer-serialized"
+dynamic = ["version"]
+description = "Encode and decode text from a serialized local tokenizer graph"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+dependencies = ["tokenizers>=0.23.1,<0.24"]
+
+[project.urls]
+Homepage = "https://github.com/ModelCloud/Tokenicer"
+
+[tool.setuptools]
+packages = ["tokenicer_serialized"]
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}

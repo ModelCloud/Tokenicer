@@ -1,2 +1,3 @@
 include requirements.txt
+include scripts/build_serialized_wheel.py scripts/serialized-wheel.toml
 prune tests/

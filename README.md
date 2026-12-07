@@ -100,3 +100,25 @@ OpenAI, Shantanu Jain, and the tiktoken contributors developed the original toke
   url = {https://github.com/ModelCloud/Tokenicer}
 }
 ```
+
+### Encode and decode a serialized local tokenizer
+
+`load_serialized` applies the normalizer, pre-tokenizer, vocabulary, post-processor and decoder stored in the supplied file. It also handles Tokenicer’s legacy Metaspace translation. Pass the file explicitly to select these semantics. Checkpoint Python, tokenizer class discovery, chat templates and configuration sidecars belong to the full `Tokenicer.load` interface.
+
+```python
+from tokenicer import load_serialized
+
+tokenizer = load_serialized("/path/to/checkpoint/tokenizer.json")
+ids = tokenizer.encode("Hello", add_special_tokens=True)
+text = tokenizer.decode(ids, skip_special_tokens=True)
+```
+
+The `tokenicer-serialized` wheel exposes this same API through `from tokenicer_serialized import load_serialized` and depends directly on `tokenizers`. Build and install it from a Tokenicer source checkout with a supported version of Setuptools.
+
+```sh
+python -m pip install 'setuptools>=84.2.1,<85'
+python scripts/build_serialized_wheel.py
+python -m pip install dist/tokenicer_serialized-*.whl
+```
+
+The regular Tokenicer distribution includes `from tokenicer import load_serialized` and installs the dependencies for its full interface.
