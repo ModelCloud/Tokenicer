@@ -7,6 +7,9 @@ import json
 from pathlib import Path
 
 
+__all__ = ["load_serialized"]
+
+
 def normalize_legacy_metaspace(metadata):
     """Translate only legacy boolean-only Metaspace nodes in tokenizer pipelines."""
     def visit(node):

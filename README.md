@@ -113,4 +113,12 @@ ids = tokenizer.encode("Hello", add_special_tokens=True)
 text = tokenizer.decode(ids, skip_special_tokens=True)
 ```
 
-This interface runs with the `tokenizers` package alone. The regular Tokenicer distribution continues to install dependencies for its full interface.
+The `tokenicer-serialized` wheel exposes this same API through `from tokenicer_serialized import load_serialized` and depends directly on `tokenizers`. Build and install it from a Tokenicer source checkout with a supported version of Setuptools.
+
+```sh
+python -m pip install 'setuptools>=84.2.1,<85'
+python scripts/build_serialized_wheel.py
+python -m pip install dist/tokenicer_serialized-*.whl
+```
+
+The regular Tokenicer distribution includes `from tokenicer import load_serialized` and installs the dependencies for its full interface.
