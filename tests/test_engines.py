@@ -210,6 +210,16 @@ def test_sentencepiece_schema_preserves_unknown_fields_and_merges_nested_specs()
     assert not pb.ModelProto.FromString(saved).normalizer_spec.add_dummy_prefix
 
 
+def test_sentencepiece_schema_reads_custom_special_piece_names():
+    names = ("[UNK]", "[BOS]", "[EOS]", "[PAD]")
+    trainer = b"".join(_field(number, 2, name.encode()) for number, name in enumerate(names, 45))
+    model = pb.ModelProto.FromString(_field(2, 2, trainer))
+    specs = (model.trainer_spec.unk_piece, model.trainer_spec.bos_piece,
+             model.trainer_spec.eos_piece, model.trainer_spec.pad_piece)
+    assert specs == names
+    assert model.SerializeToString() == _field(2, 2, trainer)
+
+
 @pytest.mark.parametrize("raw", [
     b"\x00", b"\x0a\x80", b"\x0a\x03x", b"\x0a\x02\x15x",
     b"\x0b\x14", b"\x0c", b"\xff" * 10 + b"\x02",

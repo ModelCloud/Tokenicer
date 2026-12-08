@@ -173,11 +173,13 @@ class TrainerSpec(_Message):
     treat_whitespace_as_suffix = byte_fallback = False
     unk_id, bos_id, eos_id, pad_id = 0, 1, 2, -1
     unk_surface = " ⁇ "
+    unk_piece, bos_piece, eos_piece, pad_piece = "<unk>", "<s>", "</s>", "<pad>"
     _enums = {"model_type": range(1, 5)}
     _fields = {
         3: ("model_type", int), 24: ("treat_whitespace_as_suffix", bool),
         35: ("byte_fallback", bool), 40: ("unk_id", int), 41: ("bos_id", int),
         42: ("eos_id", int), 43: ("pad_id", int), 44: ("unk_surface", str),
+        45: ("unk_piece", str), 46: ("bos_piece", str), 47: ("eos_piece", str), 48: ("pad_piece", str),
     }
 
 

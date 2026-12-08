@@ -5,14 +5,21 @@ The bundled fixture contains 12,306 inputs and 1,353,155 UTF-8 bytes of source t
 From the repository root, with Python 3.11+ and a C compiler available:
 
 ```sh
-python -m pip install '.[corpus]' sentencepiece==0.2.3 tiktoken==0.14.0
+python -m pip install '.[corpus]'
 python benchmarks/engine_corpus.py accuracy
 python benchmarks/engine_corpus.py bench --repeats 5
 ```
 
 The first run downloads three revision-pinned, checksum-verified vocabulary files. For offline runs pass `--model-dir DIR` with `spiece.model` (T5), `tokenizer.model` (Llama), and `qwen.tiktoken` (Qwen). Use `--model t5`, `--model llama`, or `--model qwen` to run one vocabulary.
 
-Accuracy compares token IDs and decoded reference IDs against each native implementation for both Python and compiled kernels. A mismatch identifies the model, backend, zero-based corpus row, and input. After the correctness pass, the benchmark times model loading and the first encode pass on fresh instances. It also measures repeated encoding and decoding on the warmed engine. The table reports the median single-thread encode and decode rates for each backend, in tokens and original UTF-8 bytes per second. Throughput excludes compilation, model loading, reference generation, and validation. The inputs are mostly short course excerpts plus a few long inputs. Language representation varies with translation coverage.
+The accuracy command compares the compiled engine's token IDs and decoded text against Tokenicer's Python engine. The benchmark times model loading, the first encode pass, and repeated encoding and decoding. It reports median single-thread rates in tokens and source UTF-8 bytes per second. The timed runs exclude compilation and validation.
+
+The unit test compares both Tokenicer engines with the upstream tokenizers on the same corpus:
+
+```sh
+python -m pip install '.[corpus]' pytest sentencepiece==0.2.3 tiktoken==0.14.0
+python -m pytest -q tests/test_engine_corpus_accuracy.py
+```
 
 ## Sources and regeneration
 

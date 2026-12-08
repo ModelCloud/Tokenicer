@@ -31,8 +31,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - run: python -m pip install ".[corpus]" sentencepiece==0.2.3 tiktoken==0.14.0
-      - run: python benchmarks/engine_corpus.py accuracy
+      - run: python -m pip install ".[corpus]" pytest sentencepiece==0.2.3 tiktoken==0.14.0
+      - run: python -m pytest -q tests/test_engine_corpus_accuracy.py
 
   serialized-wheel:
     runs-on: ubuntu-latest

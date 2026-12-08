@@ -1,8 +1,11 @@
 # Changelog
 
-## 0.0.28 (unreleased)
+## 0.0.29 (unreleased)
 
 - Read a local tokenizer.json directly with the optional tokenizers runtime via `load_serialized`.
+- Use Tokenicer's vocabulary parser even when the upstream SentencePiece package is installed. The corpus benchmark uses Tokenicer's engines, and the upstream accuracy comparisons run as unit tests.
+
+## 0.0.28
 
 - Add an explicit chat rendering interface for tokenizer and processor callers. Simple text rendering can use a caller-supplied template compiler.
 
