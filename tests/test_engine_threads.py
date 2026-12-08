@@ -5,6 +5,7 @@ import pickle
 import sys
 import sysconfig
 from concurrent.futures import ThreadPoolExecutor
+from importlib.machinery import ExtensionFileLoader
 from threading import Barrier
 
 import pytest
@@ -76,7 +77,7 @@ def test_compiler_failure_and_explicit_modes(monkeypatch):
 
 def test_python_engine_after_native_initialization():
     assert EngineConfig().jit is True
-    assert _jit.kernels(EngineConfig()) is not _kernels
+    assert isinstance(_jit.kernels(EngineConfig()).__loader__, ExtensionFileLoader)
     config = EngineConfig(jit=False)
     raw = model(["a", "b", "ab"], TrainerSpec.BPE)
     processor = SentencePieceProcessor(model_proto=raw, engine_config=config)

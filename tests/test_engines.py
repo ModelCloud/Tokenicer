@@ -58,6 +58,23 @@ def test_sentencepiece_engine_loads_and_round_trips():
     assert processor.decode([1]) == "hello"
 
 
+@pytest.mark.parametrize("jit", [False, True])
+def test_sentencepiece_decode_common_and_special_ids(jit):
+    proto = pb.ModelProto.FromString(_identity_unigram_model())
+    proto.pieces.add(piece="</s>", type=pb.CONTROL)
+    processor = SentencePieceProcessor(model_proto=proto.SerializeToString(), engine_config=EngineConfig(jit=jit))
+
+    class TokenId(int):
+        pass
+
+    assert processor.decode([2, 1, TokenId(1), 2, 0, 1]) == f"hellohello{proto.trainer_spec.unk_surface}hello"
+    for invalid in (-1, 50, 1 << 100):
+        with pytest.raises(RuntimeError, match=f"Invalid id: {invalid}"):
+            processor.decode([1, invalid])
+    with pytest.raises(TypeError):
+        processor.decode([1, 1.0])
+
+
 def test_tiktoken_engine_merges_and_round_trips():
     encoding = Encoding(
         name="test",
