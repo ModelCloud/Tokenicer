@@ -14,6 +14,7 @@ import cython
 
 if cython.compiled:
     from cython.cimports.cpython.array import array as c_array
+    from cython.cimports.cpython.long import PyLong_AsSsize_t, PyLong_CheckExact
     from cython.cimports.cpython.unicode import PyUnicode_AsUTF8AndSize
     from cython.cimports.libc.math import INFINITY
     from cython.cimports.libc.string import memchr, memcmp
@@ -399,6 +400,7 @@ class _Vocab:
         return output
 
     @cython.locals(index=cython.Py_ssize_t, end=cython.Py_ssize_t, size=cython.Py_ssize_t,
+                   slot=cython.Py_ssize_t, vocab_size=cython.Py_ssize_t, out=list,
                    ids=list, types=list, decoded=list, is_bos_ws=cython.bint)
     def decode_ids(self, ids, surfaces, denormalizer):
         out = []
@@ -406,12 +408,24 @@ class _Vocab:
         size = len(ids)
         is_bos_ws = True
         types = self.types
+        vocab_size = len(types)
         decoded = self.decoded
         pieces = self.pieces
         strip_bos = self.strip_bos
         while index < size:
             piece_id = ids[index]
-            if piece_id < 0 or piece_id >= len(types):
+            if cython.compiled and not is_bos_ws and PyLong_CheckExact(piece_id):
+                # The common case only reads an ordinary piece's cached text.
+                # Keep the generic path for non-integer inputs and special pieces.
+                try:
+                    slot = PyLong_AsSsize_t(piece_id)
+                except OverflowError:
+                    raise RuntimeError(f"Invalid id: {piece_id}") from None
+                if 0 <= slot < vocab_size and types[slot] == NORMAL:
+                    out.append(decoded[slot])
+                    index += 1
+                    continue
+            if piece_id < 0 or piece_id >= vocab_size:
                 raise RuntimeError(f"Invalid id: {piece_id}")
             piece_type = types[piece_id]
             if piece_type == NORMAL and not is_bos_ws:
