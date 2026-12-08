@@ -19,11 +19,7 @@ _PIPELINE_OVERRIDES = frozenset({
 
 
 def enable_protobuf_extractor():
-    """Let Transformers run its normal per-class .model conversion without the native wheel."""
-    from transformers.utils import is_protobuf_available, is_sentencepiece_available
-
-    if is_sentencepiece_available() and is_protobuf_available():
-        return
+    """Use Tokenicer's parser for Transformers' per-class .model conversion."""
     from transformers.convert_slow_tokenizer import SentencePieceExtractor
 
     # Transformers' extractor constructor requires the wheel even though

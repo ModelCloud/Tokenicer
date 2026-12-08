@@ -1,4 +1,4 @@
-"""Compare the internal engines to native tokenizers on the bundled corpus."""
+"""Compare Tokenicer's Python and compiled engines on the bundled corpus."""
 
 import argparse
 import gzip
@@ -50,38 +50,43 @@ def model_path(name, directory):
 
 
 def codec(name, path, mode, *, batch=False):
-    native = mode == "reference"
-    options = (
-        {} if native else {"engine_config": engines.EngineConfig(jit=mode == "jit")}
-    )
-    if mode == "jit" and kernels(options["engine_config"]).__name__.endswith(
-        "._kernels"
-    ):
+    engine_config = engines.EngineConfig(jit=mode == "jit")
+    if mode == "jit" and kernels(engine_config).__name__.endswith("._kernels"):
         raise RuntimeError("JIT fell back to Python")
     if name == "qwen":
-        if native:
-            import tiktoken as module
-            from tiktoken.load import load_tiktoken_bpe
-        else:
-            module = engines
-            load_tiktoken_bpe = engines.load_tiktoken_bpe
-        ranks = load_tiktoken_bpe(path)
-        enc = module.Encoding(
+        enc = engines.Encoding(
             "qwen",
             pat_str=QWEN_PATTERN,
-            mergeable_ranks=ranks,
+            mergeable_ranks=engines.load_tiktoken_bpe(path),
             special_tokens={"<|endoftext|>": 151643},
-            **options,
+            engine_config=engine_config,
         )
         if batch:
             return partial(enc.encode_batch, allowed_special="all"), enc.decode_batch
         return partial(enc.encode, allowed_special="all"), enc.decode
-    if native:
-        import sentencepiece as module
-    else:
-        module = engines
-    sp = module.SentencePieceProcessor(model_file=path, **options)
+    sp = engines.SentencePieceProcessor(model_file=path, engine_config=engine_config)
     return sp.encode, sp.decode
+
+
+def corpus_rows():
+    with gzip.open(CORPUS, "rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != CORPUS_SHA:
+        raise ValueError("Corpus checksum mismatch")
+    return [(row["language"], row["text"]) for row in load(CORPUS, type="dataset")]
+
+
+def compare_codec(model, mode, rows, codec_pair, ids, decoded):
+    encode, decode = codec_pair
+    for i, ((language, text), expected_ids, expected_text) in enumerate(zip(rows, ids, decoded, strict=True)):
+        actual_ids = encode(text)
+        actual_text = decode(expected_ids)
+        if actual_ids != expected_ids or actual_text != expected_text:
+            raise AssertionError(
+                f"{model}/{mode} case {i} ({language}) {text!r}\n"
+                f"ids {actual_ids!r} expected {expected_ids!r}\n"
+                f"decode {actual_text!r} expected {expected_text!r}"
+            )
 
 
 def timed(fn, inputs, repeats):
@@ -145,11 +150,7 @@ def main():
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
-    with gzip.open(CORPUS, "rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if digest != CORPUS_SHA:
-        raise ValueError("Corpus checksum mismatch")
-    rows = [(row["language"], row["text"]) for row in load(CORPUS, type="dataset")]
+    rows = corpus_rows()
     texts = [text for _, text in rows]
     size = sum(len(text.encode()) for text in texts)
     for model in args.model or MODELS:
@@ -157,26 +158,15 @@ def main():
         if args.action == "threads":
             bench_threads(model, path, texts, args.repeats)
             continue
-        reference = codec(model, path, "reference")
+        reference = codec(model, path, "python")
         ids = [reference[0](text) for text in texts]
         decoded = [reference[1](tokens) for tokens in ids]
         count = sum(map(len, ids))
-        modes = (
-            ("reference", "python", "jit")
-            if args.action == "bench"
-            else ("python", "jit")
-        )
+        modes = ("python", "jit") if args.action == "bench" else ("jit",)
         for mode in modes:
-            encode, decode = (
-                reference if mode == "reference" else codec(model, path, mode)
-            )
-            for i, (language, text) in enumerate(rows):
-                if encode(text) != ids[i] or decode(ids[i]) != decoded[i]:
-                    raise AssertionError(
-                        f"{model}/{mode} case {i} ({language}) {text!r}\n"
-                        f"ids {encode(text)!r} expected {ids[i]!r}\n"
-                        f"decode {decode(ids[i])!r} expected {decoded[i]!r}"
-                    )
+            codecs = reference if mode == "python" else codec(model, path, mode)
+            compare_codec(model, mode, rows, codecs, ids, decoded)
+            encode, decode = codecs
             if args.action == "bench":
                 bench_first_pass(model, path, mode, texts, count, args.repeats)
                 for label, fn, inputs in (
@@ -189,7 +179,7 @@ def main():
                         f"{size / seconds / 1e6:.2f} source MB/s",
                         flush=True,
                     )
-            elif mode != "reference":
+            else:
                 print(
                     f"{model} {mode}: {len(rows)} cases passed ({count:,} tokens)",
                     flush=True,

@@ -213,7 +213,10 @@ def test_unsupported_sentencepiece_normalizer_is_not_changed(source, tmp_path):
 
 
 @pytest.mark.parametrize("sentencepiece_available", [False, True])
-def test_prepare_kwargs_when_transformers_exports_converter_function(tmp_path, monkeypatch, sentencepiece_available):
+@pytest.mark.parametrize("protobuf_available", [False, True])
+def test_prepare_kwargs_when_transformers_exports_converter_function(
+    tmp_path, monkeypatch, sentencepiece_available, protobuf_available,
+):
     import transformers
     from transformers.convert_slow_tokenizer import SentencePieceExtractor, convert_slow_tokenizer
 
@@ -222,8 +225,12 @@ def test_prepare_kwargs_when_transformers_exports_converter_function(tmp_path, m
     # Transformers 5.23 exposes this function under the submodule's name.
     monkeypatch.setattr(transformers, "convert_slow_tokenizer", convert_slow_tokenizer)
     monkeypatch.setattr(transformers.utils, "is_sentencepiece_available", lambda: sentencepiece_available)
-    monkeypatch.setattr(transformers.utils, "is_protobuf_available", lambda: False)
-    monkeypatch.setattr(SentencePieceExtractor, "__init__", SentencePieceExtractor.__init__)
+    monkeypatch.setattr(transformers.utils, "is_protobuf_available", lambda: protobuf_available)
+
+    def upstream_constructor(self, model):
+        pytest.fail("The checkpoint should be parsed by Tokenicer")
+
+    monkeypatch.setattr(SentencePieceExtractor, "__init__", upstream_constructor)
     model = ModelProto()
     model.pieces.add(piece="<unk>", score=0)
     path = tmp_path / "tokenizer.model"
