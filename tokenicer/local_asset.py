@@ -9,7 +9,13 @@ from pathlib import Path
 from .chat_asset import load_chat_template
 
 
-__all__ = ["load_chat_template", "load_sentencepiece", "load_serialized", "load_tiktoken"]
+__all__ = ["load_chat_template", "load_qwen_bpe", "load_sentencepiece", "load_serialized", "load_tiktoken"]
+
+_QWEN_PRETOKENIZE = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+_SPECIAL_TOKEN_FIELDS = ("bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token")
 
 
 def normalize_legacy_metaspace(metadata):
@@ -68,6 +74,65 @@ def _local_file(filename):
     if not path.is_file():
         raise ValueError(f"Tokenicer: expected an explicit local tokenizer file, got {filename!r}")
     return path
+
+
+def _named_special_tokens(config):
+    tokens = [config.get(label) for label in _SPECIAL_TOKEN_FIELDS]
+    tokens.extend(config.get("additional_special_tokens") or [])
+    return {token["content"] if isinstance(token, dict) else token for token in tokens if token is not None}
+
+
+def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
+    """Load explicit Qwen2-compatible BPE assets used by the original Dream releases."""
+    from tokenizers import AddedToken, Regex, Tokenizer, decoders, normalizers, pre_tokenizers
+    from tokenizers.models import BPE
+
+    vocab = _local_file(vocab_file)
+    merges = _local_file(merges_file)
+    config = json.loads(_local_file(tokenizer_config_file).read_bytes())
+    if (
+        not isinstance(config, dict)
+        or config.get("tokenizer_class") not in ("DreamTokenizer", "Qwen2Tokenizer", "Qwen2TokenizerFast")
+        or not isinstance(config.get("added_tokens_decoder"), dict)
+    ):
+        raise ValueError("Tokenicer: expected Qwen2-compatible BPE tokenizer settings and added token IDs")
+    dream = config["tokenizer_class"] == "DreamTokenizer"
+    prefix = config.get("add_prefix_space")
+    if prefix is None:
+        prefix = False
+    if (
+        any(config.get(field) for field in (
+            "add_bos_token", "add_eos_token", "split_special_tokens", "clean_up_tokenization_spaces",
+        ))
+        or config.get("errors", "replace") != "replace"
+        or type(prefix) is not bool or (dream and prefix)
+    ):
+        raise ValueError("Tokenicer: unsupported Qwen2-compatible BPE tokenizer settings")
+
+    backend = Tokenizer(BPE.from_file(str(vocab), str(merges)))
+    backend.normalizer = normalizers.NFC()
+    backend.pre_tokenizer = pre_tokenizers.Sequence([
+        pre_tokenizers.Split(Regex(_QWEN_PRETOKENIZE), behavior="isolated"),
+        pre_tokenizers.ByteLevel(add_prefix_space=prefix, use_regex=False),
+    ])
+    backend.decoder = decoders.ByteLevel()
+
+    named_specials = _named_special_tokens(config)
+    # The Dream reference omits only named specials during decode. Its other
+    # marked tokens still round trip literally while remaining single tokens.
+    for token_id, fields in sorted(config["added_tokens_decoder"].items(), key=lambda entry: int(entry[0])):
+        token = fields["content"]
+        special = token in named_specials or (not dream and fields.get("special", False))
+        entry = AddedToken(**(fields | {"special": special}))
+        add = backend.add_special_tokens if special else backend.add_tokens
+        add([entry])
+        if backend.token_to_id(token) != int(token_id):
+            raise ValueError(f"Tokenicer: added token {token!r} does not occupy ID {token_id}")
+    for token in sorted(named_specials - {fields["content"] for fields in config["added_tokens_decoder"].values()}):
+        if backend.token_to_id(token) is None:
+            raise ValueError(f"Tokenicer: named special token {token!r} is missing from the BPE assets")
+        backend.add_special_tokens([AddedToken(token, normalized=False, special=True)])
+    return _SerializedTokenizer(backend)
 
 
 def load_sentencepiece(model_file, *, add_bos=False, add_eos=False, engine_config=None):

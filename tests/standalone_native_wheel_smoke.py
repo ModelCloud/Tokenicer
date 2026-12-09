@@ -3,6 +3,7 @@
 
 """Exercise the standalone wheel with an isolated import path."""
 
+import json
 import sys
 from argparse import ArgumentParser
 from hashlib import sha256
@@ -47,6 +48,27 @@ def main():
         serialized = runtime.load_serialized(graph)
         assert serialized.encode("hello") == [1]
         assert serialized.decode([1]) == "hello"
+
+        vocab_file = path / "vocab.json"
+        merges_file = path / "merges.txt"
+        config_file = path / "tokenizer_config.json"
+        vocab_file.write_text(json.dumps({
+            "1": 0, "2": 1, "12": 2, "Ã": 3, "©": 4, "Ã©": 5,
+        }), encoding="utf-8")
+        merges_file.write_text("#version: 0.2\n1 2\nÃ ©\n", encoding="utf-8")
+        config_file.write_text(json.dumps({
+            "tokenizer_class": "DreamTokenizer",
+            "mask_token": "<mask>",
+            "added_tokens_decoder": {
+                "6": {"content": "<turn>", "normalized": False, "special": True},
+                "7": {"content": "<mask>", "normalized": False, "special": True},
+            },
+        }), encoding="utf-8")
+        qwen = runtime.load_qwen_bpe(vocab_file, merges_file=merges_file, tokenizer_config_file=config_file)
+        ids = qwen.encode("12<turn>e\u0301<mask>")
+        assert ids == [0, 1, 6, 5, 7]
+        assert qwen.decode(ids) == "12<turn>é<mask>"
+        assert qwen.decode(ids, skip_special_tokens=True) == "12<turn>é"
 
         sp_file = path / "spiece.model"
         proto = sentencepiece.ModelProto()
