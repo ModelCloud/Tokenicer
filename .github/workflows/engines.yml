@@ -83,3 +83,27 @@ jobs:
           wheel=$(find dist -name 'tokenicer_serialized-*.whl' -print -quit)
           python -m pip install "${wheel}[native]"
           python -I tests/standalone_native_wheel_smoke.py
+      - name: Render a structured chat without model runtime dependencies
+        run: |
+          wheel=$(find dist -name 'tokenicer_serialized-*.whl' -print -quit)
+          python -m pip install "${wheel}[chat]"
+          python -I - <<'PY'
+          from importlib.util import find_spec
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from tokenicer_serialized import load_chat_template
+
+          assert all(find_spec(name) is None for name in ("tokenicer", "transformers", "torch", "tiktoken", "sentencepiece"))
+          with TemporaryDirectory() as directory:
+              path = Path(directory) / "chat_template.jinja"
+              path.write_text(
+                  "{% for p in messages[0].content %}<{{ p.type }}>{% endfor %}"
+                  "{% if add_generation_prompt %}<assistant>{% endif %}",
+                  encoding="utf-8",
+              )
+              prompt = load_chat_template(path).render(
+                  [{"role": "user", "content": [{"type": "image"}, {"type": "video"}]}],
+                  add_generation_prompt=True,
+              )
+              assert prompt == "<image><video><assistant>"
+          PY

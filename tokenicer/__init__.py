@@ -18,7 +18,7 @@ import os
 from importlib import import_module
 from pathlib import Path
 
-from .local_asset import load_serialized
+from .local_asset import load_chat_template, load_serialized
 
 
 def _configure_hf_cache():
@@ -57,4 +57,4 @@ def __dir__():
     return sorted(set(globals()) | set(__all__))
 
 
-__all__ = [*_EXPORT_MODULES, "load_serialized"]
+__all__ = [*_EXPORT_MODULES, "load_chat_template", "load_serialized"]

@@ -29,6 +29,7 @@ def build_serialized_wheel(out_dir):
         package = stage / "tokenicer_serialized"
         package.mkdir()
         copyfile(ROOT / "tokenicer" / "local_asset.py", package / "__init__.py")
+        copyfile(ROOT / "tokenicer" / "chat_asset.py", package / "chat_asset.py")
         engine_dir = package / "engines"
         engine_dir.mkdir()
         for filename in ENGINE_SOURCES:
