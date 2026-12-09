@@ -67,6 +67,23 @@ prompt = template.render(messages, add_generation_prompt=True)
 ids = tokenizer.encode(prompt, add_special_tokens=False)
 ```
 
+### Load Dream's published BPE files
+
+Dream-v0 Base and Instruct publish separate vocabulary and merge files. Pass these files with their tokenizer config to `load_qwen_bpe`. The loader uses the Qwen2 byte-level tokenizer graph and keeps the published added token IDs and Dream's named special token behavior.
+
+```python
+from pathlib import Path
+from tokenicer_serialized import load_qwen_bpe
+
+checkpoint = Path("dream-checkpoint")
+tokenizer = load_qwen_bpe(
+    checkpoint / "vocab.json",
+    merges_file=checkpoint / "merges.txt",
+    tokenizer_config_file=checkpoint / "tokenizer_config.json",
+)
+ids = tokenizer.encode("Continue this text.", add_special_tokens=False)
+```
+
 ## Execution options
 
 Tokenicer enables JIT compilation by default. Building the extension requires a C compiler and Python development headers. Tokenicer caches the compiled extension under `~/.cache/tokenicer/jit` and falls back to Python if compilation fails. To select Python for a single engine, pass `engine_config=EngineConfig(jit=False)` to `SentencePieceProcessor`, `SentencePieceBackend`, or `Encoding`. Import `EngineConfig` from `tokenicer`.
