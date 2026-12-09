@@ -15,8 +15,19 @@ from tokenizers import Tokenizer, decoders, models, pre_tokenizers, processors
 from tokenicer import load_serialized
 
 
+@pytest.fixture(scope="module")
+def serialized_wheel(tmp_path_factory):
+    root = Path(__file__).resolve().parents[1]
+    output = tmp_path_factory.mktemp("serialized-wheel")
+    subprocess.run(
+        [sys.executable, str(root / "scripts/build_serialized_wheel.py"), "--out-dir", str(output)], check=True,
+    )
+    (wheel,) = output.glob("tokenicer_serialized-*.whl")
+    return wheel
+
+
 @pytest.mark.parametrize("package", ["tokenicer", "tokenicer_serialized"])
-def test_exact_local_asset_without_model_dependencies(tmp_path, package):
+def test_exact_local_asset_without_model_dependencies(tmp_path, package, request):
     backend = Tokenizer(models.WordLevel({"<unk>": 0, "<s>": 1, "one": 2}, unk_token="<unk>"))
     backend.pre_tokenizer = pre_tokenizers.Whitespace()
     backend.add_special_tokens(["<s>"])
@@ -29,18 +40,22 @@ def test_exact_local_asset_without_model_dependencies(tmp_path, package):
     wheel = ""
     if package == "tokenicer_serialized":
         root = Path(__file__).resolve().parents[1]
-        subprocess.run(
-            [sys.executable, str(root / "scripts/build_serialized_wheel.py"), "--out-dir", str(tmp_path)], check=True,
-        )
-        (artifact,) = tmp_path.glob("tokenicer_serialized-*.whl")
-        wheel = str(artifact)
-        with ZipFile(artifact) as archive:
+        wheel = str(request.getfixturevalue("serialized_wheel"))
+        with ZipFile(wheel) as archive:
             runtime_files = [name for name in archive.namelist() if name.endswith(".py")]
-            assert runtime_files == ["tokenicer_serialized/__init__.py"]
-            assert archive.read(runtime_files[0]) == (root / "tokenicer/local_asset.py").read_bytes()
+            assert "tokenicer_serialized/__init__.py" in runtime_files
+            assert not any(name.endswith("sentencepiece_backend.py") for name in runtime_files)
+            for name in runtime_files:
+                relative = Path(name).relative_to("tokenicer_serialized")
+                source = "local_asset.py" if relative.name == "__init__.py" else relative
+                assert archive.read(name) == (root / "tokenicer" / source).read_bytes()
             (metadata,) = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
             record = BytesParser().parsebytes(archive.read(metadata))
-            assert [Requirement(item).name for item in record.get_all("Requires-Dist")] == ["tokenizers"]
+            requirements = [Requirement(item) for item in record.get_all("Requires-Dist")]
+            assert {req.name for req in requirements if req.marker is None} == {"tokenizers"}
+            assert {req.name for req in requirements if req.marker and req.marker.evaluate({"extra": "native"})} == {
+                "pypcre", "Cython", "setuptools",
+            }
     subprocess.run([sys.executable, "-c", """
 import sys
 from importlib import import_module
@@ -49,7 +64,7 @@ package, wheel = sys.argv[2:]
 forbidden = {'gptqmodel', 'transformers', 'checkpoint'}
 if wheel:
     sys.path.insert(0, wheel)
-    forbidden.add('tokenicer')
+    forbidden.update({'tokenicer', 'cython', 'Cython', 'pcre'})
 
 class BlockModelDependencies:
     def find_spec(self, fullname, path=None, target=None):
@@ -65,6 +80,22 @@ assert tokenizer.decode([1, 2], skip_special_tokens=True) == 'one'
 """, str(asset), package, wheel], check=True)
     with pytest.raises(ValueError, match="explicit local tokenizer.json"):
         load_serialized(tmp_path)
+
+
+def test_native_local_assets_without_model_dependencies(serialized_wheel, tmp_path):
+    with ZipFile(serialized_wheel) as archive:
+        archive.extractall(tmp_path)
+    script = Path(__file__).with_name("standalone_native_wheel_smoke.py")
+    subprocess.run([sys.executable, "-I", str(script), str(tmp_path)], check=True)
+
+
+def test_native_asset_loaders_require_local_files(tmp_path):
+    from tokenicer.local_asset import load_sentencepiece, load_tiktoken
+
+    with pytest.raises(ValueError, match="explicit local tokenizer file"):
+        load_sentencepiece(tmp_path)
+    with pytest.raises(ValueError, match="explicit local tokenizer file"):
+        load_tiktoken("https://example.invalid/vocab.tiktoken", pattern=".", special_tokens={})
 
 
 def test_real_checkpoint_serialized_parity():

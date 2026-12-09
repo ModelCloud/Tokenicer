@@ -122,3 +122,5 @@ python -m pip install dist/tokenicer_serialized-*.whl
 ```
 
 The regular Tokenicer distribution includes `from tokenicer import load_serialized` and installs the dependencies for its full interface.
+
+Install the wheel with its `native` extra to encode directly from local SentencePiece models and BPE rank files. [Local assets and the CPython JIT](docs/tokenizer-engines.md#standalone-wheel)

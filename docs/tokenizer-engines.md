@@ -32,6 +32,27 @@ def load_encoding(rank_file, pattern, special_tokens):
 
 Use `encoding.encode_ordinary_batch(texts)` to treat special-token spellings as ordinary text. Use `encoding.encode_batch(texts, allowed_special={"<|endoftext|>"})` when the checkpoint defines that token and the caller wants it interpreted. Both return lists of token IDs in input order. Use `encoding.decode_batch(ids)` to decode the batch.
 
+## Standalone wheel
+
+Build the standalone wheel with `python scripts/build_serialized_wheel.py`. Install it with the `native` extra to load local SentencePiece model files or BPE rank files. Substitute the filename from your build in the command below.
+
+```sh
+python -m pip install 'dist/tokenicer_serialized-0.0.29-py3-none-any.whl[native]'
+```
+
+```python
+from tokenicer_serialized import load_sentencepiece, load_tiktoken
+
+processor = load_sentencepiece("/path/to/tokenizer.model", add_bos=True)
+ids = processor.encode("Hello")
+text = processor.decode(ids)
+
+def load_checkpoint_bpe(rank_file, pattern, special_tokens):
+    return load_tiktoken(rank_file, pattern=pattern, special_tokens=special_tokens)
+```
+
+`load_sentencepiece` reads the model's own vocabulary and normalizer and supports BPE and unigram. `add_bos` and `add_eos` select the special tokens to insert. `load_tiktoken` uses the supplied pre-tokenization pattern and the checkpoint's special-token IDs. Both functions return the raw engines with the batch APIs above. `EngineConfig` is available from `tokenicer_serialized.engines.config`. The wheel uses the same CPython JIT as the integrated distribution. The base installation continues to provide `load_serialized` for `tokenizer.json`.
+
 ## Execution options
 
 Tokenicer enables JIT compilation by default. Building the extension requires a C compiler and Python development headers. Tokenicer caches the compiled extension under `~/.cache/tokenicer/jit` and falls back to Python if compilation fails. To select Python for a single engine, pass `engine_config=EngineConfig(jit=False)` to `SentencePieceProcessor`, `SentencePieceBackend`, or `Encoding`. Import `EngineConfig` from `tokenicer`.

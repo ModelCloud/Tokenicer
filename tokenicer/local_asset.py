@@ -1,13 +1,13 @@
 # Copyright 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read one serialized tokenizer graph without loading checkpoint Python."""
+"""Load explicitly selected local tokenizer assets."""
 
 import json
 from pathlib import Path
 
 
-__all__ = ["load_serialized"]
+__all__ = ["load_sentencepiece", "load_serialized", "load_tiktoken"]
 
 
 def normalize_legacy_metaspace(metadata):
@@ -59,3 +59,39 @@ def load_serialized(tokenizer_file):
     if normalize_legacy_metaspace(graph):
         content = json.dumps(graph, ensure_ascii=False).encode("utf-8")
     return _SerializedTokenizer(Tokenizer.from_buffer(content))
+
+
+def _local_file(filename):
+    path = Path(filename)
+    if not path.is_file():
+        raise ValueError(f"Tokenicer: expected an explicit local tokenizer file, got {filename!r}")
+    return path
+
+
+def load_sentencepiece(model_file, *, add_bos=False, add_eos=False, engine_config=None):
+    """Load a local SentencePiece BPE or unigram model using the native engine."""
+    path = _local_file(model_file)
+    from .engines.config import EngineConfig
+    from .engines.sentencepiece import SentencePieceProcessor
+
+    return SentencePieceProcessor(
+        model_file=path,
+        add_bos=add_bos,
+        add_eos=add_eos,
+        engine_config=EngineConfig() if engine_config is None else engine_config,
+    )
+
+
+def load_tiktoken(rank_file, *, pattern, special_tokens, expected_hash=None, engine_config=None):
+    """Load a local BPE rank file using an explicit pattern and special-token map."""
+    path = _local_file(rank_file)
+    from .engines.config import EngineConfig
+    from .engines.tiktoken import Encoding, load_tiktoken_bpe
+
+    return Encoding(
+        path.stem,
+        pat_str=pattern,
+        mergeable_ranks=load_tiktoken_bpe(path, expected_hash),
+        special_tokens=special_tokens,
+        engine_config=EngineConfig() if engine_config is None else engine_config,
+    )
