@@ -65,3 +65,8 @@ jobs:
               assert tokenizer.encode("word") == [1]
               assert tokenizer.decode([1]) == "word"
           PY
+      - name: Compile and exercise the installed legacy engines
+        run: |
+          wheel=$(find dist -name 'tokenicer_serialized-*.whl' -print -quit)
+          python -m pip install "${wheel}[native]"
+          python -I tests/standalone_native_wheel_smoke.py

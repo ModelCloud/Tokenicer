@@ -56,7 +56,8 @@ def _native():
     digest = hashlib.sha256(builder.read_bytes())
     digest.update((root / "_kernels.py").read_bytes())
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    for value in (suffix, sys.version, platform.machine(), sysconfig.get_platform(), version("Cython"),
+    # Co-installed distributions load extensions in separate Python package namespaces.
+    for value in (__package__, suffix, sys.version, platform.machine(), sysconfig.get_platform(), version("Cython"),
                   version("setuptools"), *(os.getenv(k, "") for k in ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "ARCHFLAGS"))):
         digest.update(b"\0" + value.encode())
     cache = Path.home() / ".cache" / "tokenicer" / "jit" / digest.hexdigest()
@@ -70,7 +71,7 @@ def _native():
                 if result.returncode:
                     raise RuntimeError(result.stdout[-4000:])
                 os.replace(Path(build) / target.name, target)
-    spec = importlib.util.spec_from_file_location("tokenicer.engines._tokenicer_native", target)
+    spec = importlib.util.spec_from_file_location(f"{__package__}._tokenicer_native", target)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

@@ -14,6 +14,10 @@ from setuptools.config.pyprojecttoml import read_configuration
 
 
 ROOT = Path(__file__).resolve().parents[1]
+ENGINE_SOURCES = (
+    "_batch.py", "_build.py", "_jit.py", "_kernels.py", "config.py", "sentencepiece.py", "sentencepiece_model_pb2.py",
+    "tiktoken.py",
+)
 
 
 def build_serialized_wheel(out_dir):
@@ -25,8 +29,13 @@ def build_serialized_wheel(out_dir):
         package = stage / "tokenicer_serialized"
         package.mkdir()
         copyfile(ROOT / "tokenicer" / "local_asset.py", package / "__init__.py")
+        engine_dir = package / "engines"
+        engine_dir.mkdir()
+        for filename in ENGINE_SOURCES:
+            copyfile(ROOT / "tokenicer" / "engines" / filename, engine_dir / filename)
         copyfile(ROOT / "scripts" / "serialized-wheel.toml", stage / "pyproject.toml")
         copyfile(ROOT / "LICENSE", stage / "LICENSE")
+        copyfile(ROOT / "LICENSE-tiktoken", stage / "LICENSE-tiktoken")
         (stage / "VERSION").write_text(project["version"] + "\n", encoding="utf-8")
         subprocess.run(
             [
