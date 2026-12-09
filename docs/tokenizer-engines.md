@@ -1,6 +1,6 @@
 # Using a tokenizer vocabulary directly
 
-Use `Tokenicer.load` when you need the Transformers interface and the checkpoint’s special tokens, chat template, and padding configuration. The lower-level engines let a model integration supply its own vocabulary and tokenization settings.
+Use `Tokenicer.load` from `tokenicer[transformers]` when you need the Transformers interface and the checkpoint’s special tokens, chat template, and padding configuration. The base `tokenicer` package provides the lower-level engines so a model integration can supply its own vocabulary and tokenization settings.
 
 ## SentencePiece
 
@@ -51,7 +51,7 @@ def load_checkpoint_bpe(rank_file, pattern, special_tokens):
     return load_tiktoken(rank_file, pattern=pattern, special_tokens=special_tokens)
 ```
 
-`load_sentencepiece` reads the model's own vocabulary and normalizer and supports BPE and unigram. `add_bos` and `add_eos` select the special tokens to insert. `load_tiktoken` uses the supplied pre-tokenization pattern and the checkpoint's special-token IDs. Both functions return the raw engines with the batch APIs above. `EngineConfig` is available from `tokenicer_serialized.engines.config`. The wheel uses the same CPython JIT as the integrated distribution. The base installation continues to provide `load_serialized` for `tokenizer.json`.
+`load_sentencepiece` reads the model's own vocabulary and normalizer and supports BPE and unigram. `add_bos` and `add_eos` select the special tokens to insert. `load_tiktoken` uses the supplied pre-tokenization pattern and the checkpoint's special-token IDs. Both functions return the raw engines with the batch APIs above and are also available from `tokenicer.local_asset` in the regular distribution. `EngineConfig` is available from `tokenicer_serialized.engines.config`. Both wheels use the same CPython JIT. The serialized wheel’s base installation provides `load_serialized` for `tokenizer.json`.
 
 ## Execution options
 

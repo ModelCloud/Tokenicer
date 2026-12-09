@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install . pytest "${{ matrix.transformers }}"
+      - run: python -m pip install ".[transformers]" pytest "${{ matrix.transformers }}"
       - name: Exercise the installed package without native tokenizer wheels
         run: |
           python -I -c "from importlib.util import find_spec; assert all(find_spec(p) is None for p in ('sentencepiece', 'tiktoken'))"
@@ -33,6 +33,19 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install ".[corpus]" pytest sentencepiece==0.2.3 tiktoken==0.14.0
       - run: python -m pytest -q tests/test_engine_corpus_accuracy.py
+
+  base-wheel:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.14t']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install .
+      - run: python -I tests/standalone_native_wheel_smoke.py --package tokenicer
 
   serialized-wheel:
     runs-on: ubuntu-latest

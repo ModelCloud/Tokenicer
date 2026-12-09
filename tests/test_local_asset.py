@@ -82,11 +82,16 @@ assert tokenizer.decode([1, 2], skip_special_tokens=True) == 'one'
         load_serialized(tmp_path)
 
 
-def test_native_local_assets_without_model_dependencies(serialized_wheel, tmp_path):
-    with ZipFile(serialized_wheel) as archive:
-        archive.extractall(tmp_path)
+@pytest.mark.parametrize("package", ["tokenicer", "tokenicer_serialized"])
+def test_native_local_assets_without_model_dependencies(package, request, tmp_path):
+    if package == "tokenicer_serialized":
+        with ZipFile(request.getfixturevalue("serialized_wheel")) as archive:
+            archive.extractall(tmp_path)
+        import_path = tmp_path
+    else:
+        import_path = Path(__file__).resolve().parents[1]
     script = Path(__file__).with_name("standalone_native_wheel_smoke.py")
-    subprocess.run([sys.executable, "-I", str(script), str(tmp_path)], check=True)
+    subprocess.run([sys.executable, "-I", str(script), str(import_path), "--package", package], check=True)
 
 
 def test_native_asset_loaders_require_local_files(tmp_path):

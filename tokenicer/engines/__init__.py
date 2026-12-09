@@ -9,8 +9,21 @@ reference encoders' token ids without the native ``sentencepiece`` or
 
 from .config import EngineConfig
 from .sentencepiece import SentencePieceProcessor
-from .sentencepiece_backend import SentencePieceBackend
 from .tiktoken import Encoding, load_tiktoken_bpe
+
+
+def __getattr__(name):
+    if name != "SentencePieceBackend":
+        raise AttributeError(name)
+    # Only the Transformers adapter needs its tokenizer base classes.
+    from .sentencepiece_backend import SentencePieceBackend
+
+    globals()[name] = SentencePieceBackend
+    return SentencePieceBackend
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))
 
 
 __all__ = [
