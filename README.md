@@ -8,11 +8,13 @@ Tokenicer loads Hugging Face tokenizers for training and inference. It resolves 
 
 ## Install
 
+Install the Transformers integration for `Tokenicer.load`, `render_chat`, and `SentencePieceBackend`.
+
 ```sh
-pip install tokenicer
+pip install 'tokenicer[transformers]'
 ```
 
-For BioGPT and XLM vocabularies, install `tokenicer[moses]`. XLM also uses language-specific segmenters for Chinese, Japanese and Thai. For RoFormer Chinese word segmentation, install `tokenicer[roformer]`.
+Install `tokenicer` for serialized tokenizer graphs and the native SentencePiece and BPE engines. Add the `moses` extra for BioGPT and XLM vocabularies or `roformer` for RoFormer Chinese word segmentation. XLM also uses language-specific segmenters for Chinese, Japanese and Thai.
 
 ## Load and tokenize a batch
 
@@ -121,6 +123,6 @@ python scripts/build_serialized_wheel.py
 python -m pip install dist/tokenicer_serialized-*.whl
 ```
 
-The regular Tokenicer distribution includes `from tokenicer import load_serialized` and installs the dependencies for its full interface.
+The base Tokenicer distribution includes `from tokenicer import load_serialized` and depends directly on `tokenizers` for this API. Its local SentencePiece and BPE loaders are available from `tokenicer.local_asset`.
 
 Install the wheel with its `native` extra to encode directly from local SentencePiece models and BPE rank files. [Local assets and the CPython JIT](docs/tokenizer-engines.md#standalone-wheel)
