@@ -2,6 +2,7 @@
 
 ## 0.0.29 (unreleased)
 
+- Preserve Hugging Face cache settings when importing Tokenicer and resolving its lazy exports.
 - Read a local tokenizer.json directly with the optional tokenizers runtime via `load_serialized`.
 - Use Tokenicer's vocabulary parser even when the upstream SentencePiece package is installed. The corpus benchmark uses Tokenicer's engines, and the upstream accuracy comparisons run as unit tests.
 
