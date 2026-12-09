@@ -105,7 +105,7 @@ OpenAI, Shantanu Jain, and the tiktoken contributors developed the original toke
 
 ### Encode and decode a serialized local tokenizer
 
-`load_serialized` applies the normalizer, pre-tokenizer, vocabulary, post-processor and decoder stored in the supplied file. It also handles Tokenicer’s legacy Metaspace translation. Pass the file explicitly to select these semantics. Checkpoint Python, tokenizer class discovery, chat templates and configuration sidecars belong to the full `Tokenicer.load` interface.
+`load_serialized` applies the normalizer, pre-tokenizer, vocabulary, post-processor and decoder stored in the supplied file. It also handles Tokenicer’s legacy Metaspace translation. Pass the file explicitly to select these semantics. Use `load_chat_template` for an explicit local Jinja file. `Tokenicer.load` handles checkpoint integration and template discovery.
 
 ```python
 from tokenicer import load_serialized
@@ -122,6 +122,8 @@ python -m pip install 'setuptools>=84.2.1,<85'
 python scripts/build_serialized_wheel.py
 python -m pip install dist/tokenicer_serialized-*.whl
 ```
+
+Install the wheel with the `chat` extra to render a local chat template without Transformers. [Standalone chat rendering](docs/tokenizer-engines.md#render-a-local-chat-template)
 
 The base Tokenicer distribution includes `from tokenicer import load_serialized` and depends directly on `tokenizers` for this API. Its local SentencePiece and BPE loaders are available from `tokenicer.local_asset`.
 

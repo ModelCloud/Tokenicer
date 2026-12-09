@@ -53,6 +53,20 @@ def load_checkpoint_bpe(rank_file, pattern, special_tokens):
 
 `load_sentencepiece` reads the model's own vocabulary and normalizer and supports BPE and unigram. `add_bos` and `add_eos` select the special tokens to insert. `load_tiktoken` uses the supplied pre-tokenization pattern and the checkpoint's special-token IDs. Both functions return the raw engines with the batch APIs above and are also available from `tokenicer.local_asset` in the regular distribution. `EngineConfig` is available from `tokenicer_serialized.engines.config`. Both wheels use the same CPython JIT. The serialized wheel’s base installation provides `load_serialized` for `tokenizer.json`.
 
+### Render a local chat template
+
+Install the serialized wheel with the `chat` extra. Load the local `.jinja` file once, then render each conversation with the compiled template. The renderer uses Jinja's immutable sandbox and accepts message dictionaries and JSON-like template variables. Structured image and video blocks can produce the placeholder strings expected by a multimodal processor.
+
+```python
+from tokenicer_serialized import load_chat_template, load_serialized
+
+template = load_chat_template("checkpoint/chat_template.jinja")
+tokenizer = load_serialized("checkpoint/tokenizer.json")
+messages = [{"role": "user", "content": "Explain the result."}]
+prompt = template.render(messages, add_generation_prompt=True)
+ids = tokenizer.encode(prompt, add_special_tokens=False)
+```
+
 ## Execution options
 
 Tokenicer enables JIT compilation by default. Building the extension requires a C compiler and Python development headers. Tokenicer caches the compiled extension under `~/.cache/tokenicer/jit` and falls back to Python if compilation fails. To select Python for a single engine, pass `engine_config=EngineConfig(jit=False)` to `SentencePieceProcessor`, `SentencePieceBackend`, or `Encoding`. Import `EngineConfig` from `tokenicer`.

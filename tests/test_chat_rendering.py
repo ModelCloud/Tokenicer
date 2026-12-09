@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import pytest
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
-from tokenicer import Tokenicer, render_chat
+from tokenicer import Tokenicer, load_chat_template, render_chat
 
 
 _MESSAGES = [{"role": "user", "content": "ask"}, {"role": "assistant", "content": "answer"}]
@@ -72,3 +73,39 @@ def test_processor_override_and_multiline_use_provider():
     assert render_chat(tokenizer, _MESSAGES, compile_template=unexpected, tokenize=False) == (
         tokenizer.apply_chat_template(_MESSAGES, tokenize=False)
     )
+
+
+@pytest.mark.parametrize("add_generation_prompt", [False, True])
+def test_local_template_matches_structured_chat_rendering(tmp_path, add_generation_prompt):
+    source = """{% set media = namespace(count=0) %}
+{% for message in messages %}
+  {{ message.role }}
+  {% if message.content is string %}{% generation %}{{ message.content }}{% endgeneration %}{% else %}
+    {% for part in message.content %}
+      {% if part.type == "text" %}{{ part.text }}{% continue %}{% endif %}
+      {% set media.count = media.count + 1 %}
+      {{ part.type }} {{ media.count }}
+    {% endfor %}
+  {% endif %}
+{% endfor %}
+{% if add_generation_prompt %}assistant {% endif %}{{ {'role': '<工具>'} | tojson }}
+"""
+    messages = [
+        {"role": "user", "content": [{"type": "image"}, {"type": "video"}, {"type": "text", "text": "ask"}]},
+        {"role": "assistant", "content": "answer"},
+    ]
+    local = tmp_path / "chat_template.jinja"
+    local.write_text(source, encoding="utf-8")
+    template = load_chat_template(local)
+    tokenizer = _tokenizer(source)
+    assert template.render(messages, add_generation_prompt=add_generation_prompt) == tokenizer.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=add_generation_prompt
+    )
+
+
+def test_local_template_only_exposes_plain_data(tmp_path):
+    path = tmp_path / "chat_template.jinja"
+    path.write_text("{{ messages[0].content }}", encoding="utf-8")
+    template = load_chat_template(path)
+    with pytest.raises(TypeError, match="only JSON-like data"):
+        template.render([{"role": "user", "content": object()}])

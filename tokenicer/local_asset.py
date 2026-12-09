@@ -6,8 +6,10 @@
 import json
 from pathlib import Path
 
+from .chat_asset import load_chat_template
 
-__all__ = ["load_sentencepiece", "load_serialized", "load_tiktoken"]
+
+__all__ = ["load_chat_template", "load_sentencepiece", "load_serialized", "load_tiktoken"]
 
 
 def normalize_legacy_metaspace(metadata):
