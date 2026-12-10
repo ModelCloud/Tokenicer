@@ -168,3 +168,14 @@ def test_native_separate_merge_priority_and_token_ids():
     assert encoding.encode_ordinary("ab") == [12]
     assert encoding.encode_ordinary("a") == [10]
     assert encoding.decode([12]) == "ab"
+
+
+def test_native_decode_falls_back_for_special_tokens():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "special-decode",
+        pat_str=r"\p{L}+|\s+",
+        mergeable_ranks=ranks,
+        special_tokens={"<|end|>": 1000},
+    )
+    assert encoding.decode([ord("a"), 1000, ord("b")]) == "a<|end|>b"

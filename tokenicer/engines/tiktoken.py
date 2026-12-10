@@ -417,6 +417,11 @@ class Encoding:
         return ids
 
     def decode_bytes(self, tokens: Sequence[int]) -> bytes:
+        if self._native_encoder is not None:
+            try:
+                return self._native_encoder.decode_bytes(tokens)
+            except KeyError:
+                pass  # Special tokens live only in the Python decoder.
         self._ensure_backend()
         return self._decode_bytes(tokens, self._decoder)
 

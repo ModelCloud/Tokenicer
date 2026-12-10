@@ -45,6 +45,13 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
 int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
                            size_t length, tc_buffer *out);
 
+/*
+ * Concatenate token bytes for `ids`.  Allocates `*out` (free with free()).
+ * Returns 0, or -2 when an id is not in the mergeable vocabulary.
+ */
+int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
+                      size_t count, uint8_t **out, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

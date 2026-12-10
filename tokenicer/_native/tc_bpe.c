@@ -175,6 +175,10 @@ void tc_bpe_free(tc_bpe *table) {
     free(table);
 }
 
+const uint8_t *tc_bpe_blob(const tc_bpe *table) {
+    return table == NULL ? NULL : table->blob;
+}
+
 static int tc_bpe_find(const tc_bpe *table, const uint8_t *key, size_t length,
                        uint32_t *index_out) {
     uint64_t hash;

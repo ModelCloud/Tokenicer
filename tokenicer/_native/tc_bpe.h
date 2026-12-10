@@ -52,6 +52,9 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
 /* Span that caused the most recent -2 result on this thread. */
 const uint8_t *tc_bpe_last_missing(size_t *length);
 
+/* Immutable token-byte storage; valid for the lifetime of the table. */
+const uint8_t *tc_bpe_blob(const tc_bpe *table);
+
 #ifdef __cplusplus
 }
 #endif

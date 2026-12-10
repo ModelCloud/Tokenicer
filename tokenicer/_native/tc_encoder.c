@@ -17,6 +17,10 @@
 struct tc_encoder {
     tc_regex *regex;
     tc_bpe *bpe;
+    uint32_t *dec_offsets;
+    uint32_t *dec_lengths;
+    uint32_t max_id;
+    const uint8_t *dec_blob;
     uint64_t id;
 };
 
@@ -102,6 +106,28 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
         free(encoder);
         return NULL;
     }
+    encoder->max_id = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (token_ids[i] > encoder->max_id) {
+            encoder->max_id = token_ids[i];
+        }
+    }
+    encoder->dec_offsets = (uint32_t *)malloc(
+        (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
+    encoder->dec_lengths = (uint32_t *)malloc(
+        (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
+    if (encoder->dec_offsets == NULL || encoder->dec_lengths == NULL) {
+        tc_encoder_free(encoder);
+        return NULL;
+    }
+    memset(encoder->dec_offsets, 0xff,
+           (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t token_id = token_ids[i];
+        encoder->dec_offsets[token_id] = offsets[i];
+        encoder->dec_lengths[token_id] = offsets[i + 1] - offsets[i];
+    }
+    encoder->dec_blob = tc_bpe_blob(encoder->bpe);
     return encoder;
 }
 
@@ -110,8 +136,47 @@ void tc_encoder_free(tc_encoder *encoder) {
         return;
     }
     tc_bpe_free(encoder->bpe);
+    free(encoder->dec_offsets);
+    free(encoder->dec_lengths);
     tc_regex_free(encoder->regex);
     free(encoder);
+}
+
+int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
+                      size_t count, uint8_t **out, size_t *out_len) {
+    size_t total = 0;
+    size_t index;
+    uint8_t *buffer;
+    size_t position = 0;
+
+    if (encoder == NULL || out == NULL || out_len == NULL ||
+        (count && ids == NULL)) {
+        return -1;
+    }
+    *out = NULL;
+    *out_len = 0;
+    for (index = 0; index < count; index++) {
+        uint32_t token_id = ids[index];
+        if (token_id > encoder->max_id ||
+            encoder->dec_offsets[token_id] == 0xffffffffu) {
+            return -2;
+        }
+        total += encoder->dec_lengths[token_id];
+    }
+    buffer = (uint8_t *)malloc(total ? total : 1);
+    if (buffer == NULL) {
+        return -1;
+    }
+    for (index = 0; index < count; index++) {
+        uint32_t token_id = ids[index];
+        uint32_t length = encoder->dec_lengths[token_id];
+        memcpy(buffer + position,
+               encoder->dec_blob + encoder->dec_offsets[token_id], length);
+        position += length;
+    }
+    *out = buffer;
+    *out_len = total;
+    return 0;
 }
 
 int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,

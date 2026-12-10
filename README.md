@@ -68,8 +68,9 @@ nothing is compiled during `pip install`.
 - Validated against `tiktoken` and the Tokenicer corpus, including adversarial
   Unicode, long pieces, and missing-byte `KeyError` behavior.
 - On the Tokenicer corpus with a Qwen vocabulary the native engine is roughly
-  3.5x faster than `tiktoken` on one core and scales across cores in batch
-  mode.
+  6x faster than `tiktoken` and 1.3x faster than Rust `tokenizers` 1.0rc at
+  1M-character encode, and roughly 2x faster than Rust `tokenizers` 1.0rc at
+  1M-token decode. It scales across cores in batch mode.
 
 See [the native engine design, memory-safety notes, and algorithm credits](docs/native-engine.md).
 

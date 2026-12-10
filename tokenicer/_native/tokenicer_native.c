@@ -369,6 +369,65 @@ done:
     return result;
 }
 
+static PyObject *TcEncoder_decode_bytes(TcEncoderObject *self, PyObject *args) {
+    PyObject *tokens_obj;
+    PyObject *sequence;
+    Py_ssize_t count;
+    Py_ssize_t index;
+    uint32_t *ids = NULL;
+    uint8_t *bytes = NULL;
+    size_t length = 0;
+    int result;
+    PyObject *output;
+
+    if (!PyArg_ParseTuple(args, "O", &tokens_obj)) {
+        return NULL;
+    }
+    if (self->encoder == NULL) {
+        PyErr_SetString(PyExc_RuntimeError, "encoder is not initialized");
+        return NULL;
+    }
+    sequence = PySequence_Fast(tokens_obj, "tokens must be a sequence of int");
+    if (sequence == NULL) {
+        return NULL;
+    }
+    count = PySequence_Fast_GET_SIZE(sequence);
+    ids = (uint32_t *)malloc((size_t)(count ? count : 1) * sizeof(uint32_t));
+    if (ids == NULL) {
+        Py_DECREF(sequence);
+        return PyErr_NoMemory();
+    }
+    for (index = 0; index < count; index++) {
+        unsigned long value = PyLong_AsUnsignedLong(
+            PySequence_Fast_GET_ITEM(sequence, index));
+        if (value == (unsigned long)-1 && PyErr_Occurred()) {
+            free(ids);
+            Py_DECREF(sequence);
+            return NULL;
+        }
+        if (value > 0xfffffffful) {
+            free(ids);
+            Py_DECREF(sequence);
+            PyErr_SetString(PyExc_OverflowError, "token id does not fit uint32");
+            return NULL;
+        }
+        ids[index] = (uint32_t)value;
+    }
+    Py_DECREF(sequence);
+    Py_BEGIN_ALLOW_THREADS
+    result = tc_encoder_decode(self->encoder, ids, (size_t)count, &bytes,
+                               &length);
+    Py_END_ALLOW_THREADS
+    free(ids);
+    if (result != 0) {
+        free(bytes);
+        return tc_error_from_code(result);
+    }
+    output = PyBytes_FromStringAndSize((const char *)bytes, (Py_ssize_t)length);
+    free(bytes);
+    return output;
+}
+
 static PyMethodDef TcEncoder_methods[] = {
     {"encode_ordinary", (PyCFunction)TcEncoder_encode_ordinary, METH_VARARGS,
      "Encode ordinary text, treating special-token spellings as text."},
@@ -376,6 +435,8 @@ static PyMethodDef TcEncoder_methods[] = {
      METH_VARARGS, "Merge one already-split UTF-8 piece."},
     {"encode_batch", (PyCFunction)TcEncoder_encode_batch, METH_VARARGS,
      "Encode a sequence of strings, optionally across worker threads."},
+    {"decode_bytes", (PyCFunction)TcEncoder_decode_bytes, METH_VARARGS,
+     "Concatenate the byte strings for a sequence of token ids."},
     {NULL, NULL, 0, NULL},
 };
 

@@ -70,6 +70,32 @@ corpus encodes in ~17-21 ms. The remaining gap to GB/s engines is dominated by
 the general PCRE2 pre-tokenizer; the roadmap below lists the specialized
 pre-tokenizers and wider caches that close it.
 
+### Long-context benchmark
+
+Qwen1.5 vocabulary and pre-tokenizer, one core, NFC-normalized corpus text.
+`tokenizers` is the Rust 1.0.0rc5 release; the tiktoken reference maps the
+checkpoint's merge priorities back to its token ids.
+
+| Input | Tokenicer encode | tiktoken encode | HF Rust 1.0rc encode |
+| --- | ---: | ---: | ---: |
+| 32 B | 0.0008 ms | 0.0032 ms | 0.0010 ms |
+| 4 KiB | 0.070 ms | 0.394 ms | 0.047 ms |
+| 128K chars | 2.56 ms (51 MB/s) | 15.07 ms | 3.41 ms |
+| 512K chars | 11.05 ms (47 MB/s) | 73.84 ms | 14.72 ms |
+| 1M chars | 23.04 ms (46 MB/s) | 153.13 ms | 30.63 ms |
+
+| Output | Tokenicer decode | tiktoken decode | HF Rust 1.0rc decode |
+| --- | ---: | ---: | ---: |
+| 8 tokens | 0.0003 ms | 0.0009 ms | 0.0003 ms |
+| 1K tokens | 0.0105 ms (451 MB/s) | 0.0667 ms | 0.0229 ms |
+| 128K tokens | 1.95 ms (246 MB/s) | 10.92 ms | 4.05 ms |
+| 512K tokens | 8.08 ms (240 MB/s) | 53.50 ms | 17.18 ms |
+| 1M tokens | 16.68 ms (232 MB/s) | 103.22 ms | 34.14 ms |
+
+The native decoder is a straight byte-concatenation pass with the GIL
+released; it is roughly 2x faster than the Rust 1.0rc decoder at every
+long-context size.
+
 ## Algorithm credits
 
 Tokenicer's engine is an independent implementation. The following work
