@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
+# SPDX-License-Identifier: Apache-2.0
 """Compare Tokenicer's Python and compiled engines on the bundled corpus."""
 
 import argparse

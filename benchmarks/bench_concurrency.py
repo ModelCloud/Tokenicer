@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 """Sweep concurrent batch encode/decode requests from 1 to 1024.
 

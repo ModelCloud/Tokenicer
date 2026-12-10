@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2026 ModelCloud.ai
+ * SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
  * SPDX-License-Identifier: Apache-2.0
  *
  * Small, dependency-free fan-out helper.  A persistent POSIX worker pool

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 
 """Render a chat template through any tokenizer that exposes one."""

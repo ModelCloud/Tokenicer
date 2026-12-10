@@ -58,9 +58,9 @@ compiler.
 ### Threads and `RuntimeConfig`
 
 `encode_ordinary_batch`, `encode_batch`, and `decode_batch` accept a `threads`
-keyword. `RuntimeConfig(threads=N)` sets the default for an `Encoding`,
-`SentencePieceProcessor`, or `tokenicer.load(...)` instance; the per-call
-keyword overrides it. There is no environment-variable switch.
+keyword. Pass `runtime=RuntimeConfig(threads=N)` to an `Encoding`,
+`SentencePieceProcessor`, or `tokenicer.load(...)` to set the instance default;
+the per-call keyword overrides it. There is no environment-variable switch.
 
 `threads=0` (the default) selects the optimal count: the number of physical
 cores touched by the process' CPU affinity mask, capped at 8. SMT siblings are

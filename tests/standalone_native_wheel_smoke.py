@@ -1,4 +1,4 @@
-# Copyright 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 
 """Exercise the standalone wheel with an isolated import path."""
@@ -16,11 +16,9 @@ from tempfile import TemporaryDirectory
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("import_path", nargs="?")
-    parser.add_argument("--package", choices=("tokenicer", "tokenicer_serialized"), default="tokenicer_serialized")
     options = parser.parse_args()
-    package = options.package
-    other = "tokenicer" if package == "tokenicer_serialized" else "tokenicer_serialized"
-    forbidden = {"gptqmodel", other, "torch", "transformers", "sentencepiece", "tiktoken"}
+    package = "tokenicer"
+    forbidden = {"gptqmodel", "torch", "transformers", "sentencepiece", "tiktoken"}
     if options.import_path:
         sys.path.insert(0, options.import_path)
     else:
@@ -36,7 +34,7 @@ def main():
     from tokenizers.models import WordLevel
 
     runtime = import_module(package)
-    assets = import_module("tokenicer.local_asset") if package == "tokenicer" else runtime
+    assets = import_module("tokenicer.local_asset")
     kernels = import_module(f"{package}.engines._jit").kernels
     config = import_module(f"{package}.engines.config").EngineConfig
     sentencepiece = import_module(f"{package}.engines.sentencepiece_model_pb2")
@@ -45,8 +43,7 @@ def main():
         path = Path(directory)
         graph = path / "tokenizer.json"
         Tokenizer(WordLevel({"<unk>": 0, "hello": 1}, unk_token="<unk>")).save(str(graph))
-        loader = getattr(runtime, "load_serialized", None) or runtime.load
-        serialized = loader(graph)
+        serialized = runtime.load(graph)
         assert serialized.encode("hello") == [1]
         assert serialized.decode([1]) == "hello"
 

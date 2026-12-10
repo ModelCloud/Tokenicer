@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 """Dependency-free SentencePiece engine for tokenizer ports.
 
@@ -60,7 +60,7 @@ class SentencePieceProcessor:
         return_type=None,
         *,
         engine_config: EngineConfig = EngineConfig(),
-        runtime_config: RuntimeConfig = RuntimeConfig(),
+        runtime: RuntimeConfig = RuntimeConfig(),
         **kwargs,
     ):
         self._model = _Model()
@@ -72,8 +72,8 @@ class SentencePieceProcessor:
         self._enable_sampling = enable_sampling
         self._nbest_size = nbest_size
         self._alpha = alpha
-        self._runtime_config = runtime_config
-        self._threads = threads if threads else runtime_config.threads
+        self._runtime = runtime
+        self._threads = threads if threads else runtime.threads
         self._return_type = (
             return_type
             if return_type is not None
@@ -347,7 +347,7 @@ class SentencePieceProcessor:
             alpha=self._alpha,
             threads=self._threads,
             engine_config=self._engine_config,
-            runtime_config=self._runtime_config,
+            runtime=self._runtime,
         )
 
     def __setstate__(self, state):

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 """Correctness, concurrency and lifecycle tests for the native BPE engine."""
 
@@ -159,7 +159,7 @@ def test_native_reports_missing_byte():
     assert error.value.args == (b"b",)
 
 
-def test_runtime_config_defaults_and_validation():
+def test_runtime_defaults_and_validation():
     assert RuntimeConfig().threads == 0
     assert RuntimeConfig(threads=4).threads == 4
     with pytest.raises(ValueError):
@@ -177,14 +177,14 @@ def test_default_threads_uses_physical_cores_with_cap():
     assert default <= backend.cpu_count()
 
 
-def test_runtime_config_selects_batch_workers():
+def test_runtime_selects_batch_workers():
     ranks = {bytes([value]): value for value in range(256)}
     encoding = Encoding(
         "runtime",
         pat_str=r"\p{L}+|\s+",
         mergeable_ranks=ranks,
         special_tokens={},
-        runtime_config=RuntimeConfig(threads=2),
+        runtime=RuntimeConfig(threads=2),
     )
     texts = [f"runtime {index} " * (index % 5) for index in range(200)]
     expected = [encoding.encode_ordinary(text) for text in texts]
@@ -217,7 +217,7 @@ def test_concurrent_batch_calls_are_thread_safe():
         pat_str=r"\p{L}+|\s+",
         mergeable_ranks=ranks,
         special_tokens={},
-        runtime_config=RuntimeConfig(threads=4),
+        runtime=RuntimeConfig(threads=4),
     )
     texts = [f"batch {index} café 你好 😀 " * (index % 5) for index in range(200)]
     expected = [encoding.encode_ordinary(text) for text in texts]

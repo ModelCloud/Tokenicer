@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2026 ModelCloud.ai
+ * SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
  * SPDX-License-Identifier: Apache-2.0
  *
  * Stable C ABI for calling Tokenicer's native BPE engine from another

@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 """Lazy, ABI-specific JIT cache for the CPU tokenizer kernels."""
 

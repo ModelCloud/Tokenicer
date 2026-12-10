@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 """Dependency-free tiktoken BPE engine for tokenizer ports.
 
@@ -202,7 +202,7 @@ class Encoding:
         special_tokens: dict[str, int],
         explicit_n_vocab: int | None = None,
         engine_config: EngineConfig = EngineConfig(),
-        runtime_config: RuntimeConfig = RuntimeConfig(),
+        runtime: RuntimeConfig = RuntimeConfig(),
         token_ids: dict[bytes, int] | None = None,
     ):
         mergeable_ranks = dict(mergeable_ranks)
@@ -216,7 +216,7 @@ class Encoding:
                 rank: self._token_ids[token] for token, rank in mergeable_ranks.items()
             }
         self._engine_config = engine_config
-        self._runtime_config = runtime_config
+        self._runtime = runtime
         self._mergeable_ranks = mergeable_ranks
         translated = _translate_rust_class_intersection(pat_str)
         self._native_encoder = None
@@ -343,7 +343,7 @@ class Encoding:
 
     def _threads(self, threads: int | None) -> int:
         if threads is None:
-            return self._runtime_config.threads
+            return self._runtime.threads
         if isinstance(threads, bool) or not isinstance(threads, int):
             raise TypeError("threads must be an int")
         if threads < 0:
@@ -543,7 +543,7 @@ class Encoding:
             "name": self.name,
             "pat_str": self._pat_str,
             "engine_config": self._engine_config,
-            "runtime_config": self._runtime_config,
+            "runtime": self._runtime,
             "mergeable_ranks": self._mergeable_ranks.copy(),
             "special_tokens": self._special_tokens.copy(),
         }

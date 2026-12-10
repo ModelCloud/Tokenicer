@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 """Lean tokenizer loading from Hugging Face model files.
 
@@ -145,7 +145,7 @@ def _bpe_encoding(
     graph: dict[str, Any],
     config: dict[str, Any],
     name: str,
-    runtime_config: RuntimeConfig,
+    runtime: RuntimeConfig,
 ) -> Encoding:
     model = graph.get("model") or {}
     vocab: dict[str, int] = model.get("vocab") or {}
@@ -182,7 +182,7 @@ def _bpe_encoding(
         mergeable_ranks=merge_ranks,
         token_ids=token_ids,
         special_tokens=_special_tokens(graph, config),
-        runtime_config=runtime_config,
+        runtime=runtime,
     )
 
 
@@ -362,7 +362,7 @@ class LeanTokenizer:
         backend,
         config: dict[str, Any],
         normalizer: Any = None,
-        runtime_config: RuntimeConfig = RuntimeConfig(),
+        runtime: RuntimeConfig = RuntimeConfig(),
         post_processor=None,
         special_ids: Iterable[int] | None = None,
     ):
@@ -371,7 +371,7 @@ class LeanTokenizer:
         self._normalizer = normalizer
         self._post_processor = post_processor
         self._special_ids = set(special_ids or ())
-        self.runtime_config = runtime_config
+        self.runtime = runtime
         self._bos = self._token_id(config.get("bos_token"))
         self._eos = self._token_id(config.get("eos_token"))
         self._pad = self._token_id(config.get("pad_token"))
@@ -479,7 +479,7 @@ def load(
     path: str | os.PathLike[str],
     *,
     name: str | None = None,
-    runtime_config: RuntimeConfig = RuntimeConfig(),
+    runtime: RuntimeConfig = RuntimeConfig(),
 ) -> Any:
     """Load a tokenizer from a checkpoint directory or a ``tokenizer.json`` file.
 
@@ -538,13 +538,13 @@ def load(
         and (model_type != "BPE" or pattern is None)
     ):
         backend = SentencePieceProcessor(
-            model_file=model_file, runtime_config=runtime_config
+            model_file=model_file, runtime=runtime
         )
         if json_vocab:
             backend = _RemappedSentencePiece(backend, json_vocab)
         normalizer = None
     elif model_type == "BPE":
-        backend = _bpe_encoding(graph, config, label, runtime_config)
+        backend = _bpe_encoding(graph, config, label, runtime)
         normalizer = graph.get("normalizer")
     elif model_type == "WordPiece":
         backend = _wordpiece_encoding(graph, config, label)
@@ -555,7 +555,7 @@ def load(
                 "Tokenicer: Unigram tokenizer.json requires tokenizer.model"
             )
         backend = SentencePieceProcessor(
-            model_file=model_file, runtime_config=runtime_config
+            model_file=model_file, runtime=runtime
         )
         if json_vocab:
             backend = _RemappedSentencePiece(backend, json_vocab)
@@ -574,7 +574,7 @@ def load(
         backend,
         config,
         normalizer,
-        runtime_config,
+        runtime,
         post_processor=(
             None if model_type == "WordPiece" else _post_processor(graph, json_vocab)
         ),

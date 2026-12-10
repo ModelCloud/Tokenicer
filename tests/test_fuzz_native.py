@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 """Deterministic fuzz coverage for the native engine's memory-safety edges.
 
@@ -42,7 +42,7 @@ def _encoding() -> Encoding:
         pat_str=r"\p{L}+|\p{N}+|\s+|[^\s\p{L}\p{N}]+",
         mergeable_ranks=ranks,
         special_tokens={"<|endoftext|>": 259},
-        runtime_config=RuntimeConfig(threads=1),
+        runtime=RuntimeConfig(threads=1),
     )
 
 
@@ -122,7 +122,7 @@ def test_fuzz_adversarial_regex_subject():
         pat_str=r"(a+)+b|\p{L}+",
         mergeable_ranks={bytes([value]): value for value in range(256)},
         special_tokens={},
-        runtime_config=RuntimeConfig(threads=1),
+        runtime=RuntimeConfig(threads=1),
     )
     text = "a" * 20000
     try:
