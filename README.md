@@ -73,10 +73,30 @@ nothing is compiled during `pip install`.
 
 See [the native engine design, memory-safety notes, and algorithm credits](docs/native-engine.md).
 
+## Lean loading (no Transformers tokenizer APIs)
+
+`tokenicer.load()` reads a checkpoint's own `tokenizer.json`,
+`tokenizer.model`, and `tokenizer_config.json` and builds a Tokenicer engine.
+It does not import `transformers` or the Hugging Face `tokenizers` runtime and
+does not call `from_pretrained`.
+
+```python
+from tokenicer import load
+
+tokenizer = load("/path/to/checkpoint")
+ids = tokenizer.encode("Hello world", add_special_tokens=False)
+batch = tokenizer(["Hello", "How are you?"], padding=True)
+```
+
+Byte-level BPE (Qwen, Llama-3, DeepSeek, GPT-2) and SentencePiece BPE/unigram
+models are supported, with special tokens, padding, truncation, and chat
+templates. See [lean loading](docs/lean-loading.md).
+
 ## Documentation
 
 - [Tokenizer engines, configuration, and batch processing](docs/tokenizer-engines.md)
 - [Native GIL-free BPE engine](docs/native-engine.md)
+- [Lean loading without Transformers tokenizer APIs](docs/lean-loading.md)
 - [Checkpoint trust and custom tokenizer classes](docs/tokenizer-trust-policy.md)
 - [Preparing tokenizer metadata for a custom loader](docs/tokenizer-preload-metadata.md)
 - [Legacy Metaspace](docs/legacy-metaspace.md), [historical SentencePiece checkpoints](docs/historical-sentencepiece.md), [Mistral regex selection](docs/config-selected-mistral-regex.md), and [ERNIE 4.5 VL](docs/ernie-vl-tokenizer-loading.md)

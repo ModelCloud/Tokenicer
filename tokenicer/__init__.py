@@ -28,6 +28,8 @@ _EXPORT_MODULES = {
     "register_transformers_equivalent": ".equivalence",
     "render_chat": ".chat",
     "Tokenicer": ".tokenicer",
+    "load": ".lean",
+    "LeanTokenizer": ".lean",
 }
 
 
