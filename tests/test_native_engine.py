@@ -238,10 +238,7 @@ def test_segmented_large_batch_matches_sequential():
         mergeable_ranks=ranks,
         special_tokens={},
     )
-    texts = [
-        ("hello world 12345, café 你好! " * 9000)[: 256 * 1024]
-        for _ in range(4)
-    ]
+    texts = [("hello world 12345, café 你好! " * 9000)[: 256 * 1024] for _ in range(4)]
     expected = [encoding.encode_ordinary(text) for text in texts]
     assert encoding.encode_ordinary_batch(texts) == expected
 
@@ -286,3 +283,51 @@ def test_native_decode_falls_back_for_special_tokens():
         special_tokens={"<|end|>": 1000},
     )
     assert encoding.decode([ord("a"), 1000, ord("b")]) == "a<|end|>b"
+
+
+QWEN_PATTERN = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+LLAMA3_PATTERN = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
+
+@pytest.mark.parametrize("pattern", [QWEN_PATTERN, LLAMA3_PATTERN])
+def test_fast_pretokenizer_matches_pcre(pattern):
+    ranks = {bytes([value]): value for value in range(256)}
+    ranks[b"ab"] = 300
+    ranks[b"the"] = 301
+    encoding = Encoding(
+        "fast-split",
+        pat_str=pattern,
+        mergeable_ranks=ranks,
+        special_tokens={},
+    )
+    random.seed(11)
+    alphabet = (
+        "abZ09 '.,!?\n\r\t\"-_()[]{}"
+        "\u00e9\u4f60\u017f\u00a0\u3000\U0001d56c\U0001f600\u0648\u0301"
+    )
+    texts = [
+        "",
+        "a",
+        "a  b",
+        "a   b",
+        "a  (",
+        "  ",
+        "   \n  ",
+        "\n\n  x",
+        "!!\n\n",
+        "1234",
+        "'s 'S '\u017f 're 'll",
+        "\u4f60\u597d world",
+    ]
+    for _ in range(400):
+        length = random.randint(0, 40)
+        texts.append("".join(random.choice(alphabet) for _ in range(length)))
+    for text in texts:
+        expected = _reference_encode(text, pattern, ranks)
+        assert encoding.encode_ordinary(text) == expected, text

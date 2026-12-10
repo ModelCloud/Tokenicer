@@ -56,21 +56,27 @@ def percentile(values: list[float], fraction: float) -> float:
     return ordered[index]
 
 
-def run_level(function, concurrency: int, requests: int) -> tuple[float, list[float]]:
+def run_level(
+    function, concurrency: int, requests: int, repeats: int = 3
+) -> tuple[float, list[float]]:
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         list(pool.map(lambda _: function(), range(concurrency)))
-        latencies: list[float] = []
+        best_wall = float("inf")
+        best_latencies: list[float] = []
 
         def task(_):
             start = time.perf_counter()
             function()
             return (time.perf_counter() - start) * 1000.0
 
-        start = time.perf_counter()
-        for latency in pool.map(task, range(requests)):
-            latencies.append(latency)
-        wall = time.perf_counter() - start
-    return wall, latencies
+        for _ in range(repeats):
+            start = time.perf_counter()
+            latencies = list(pool.map(task, range(requests)))
+            wall = time.perf_counter() - start
+            if wall < best_wall:
+                best_wall = wall
+                best_latencies = latencies
+    return best_wall, best_latencies
 
 
 def main(argv: list[str]) -> int:
@@ -96,7 +102,6 @@ def main(argv: list[str]) -> int:
         return [hf_engine.encode(text, add_special_tokens=False).ids for text in texts]
 
     ids = tokenicer_encode()
-    expected = [ours.decode(row) for row in ids]
 
     def tokenicer_decode():
         return ours.decode_batch(ids, threads=1)
