@@ -19,20 +19,88 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
 #include "tc_encoder.h"
 #include "tc_bpe.h"
+#include "tc_cache.h"
 #include "tc_parallel.h"
 #include "tc_regex.h"
 #include "pypcre_abi.h"
 
 #define TC_ABI_VERSION 1
 
+/*
+ * Shared, immortal PyLong objects for token ids.
+ *
+ * Building a Python list of token ids is otherwise one allocation per token,
+ * which is the dominant cost at high request concurrency.  CPython 3.12+
+ * supports immortal objects: their refcount never changes, so any number of
+ * threads can share one object without touching a cache line.  We create each
+ * id once, publish it atomically, and reuse it forever.
+ *
+ * When the runtime does not export _Py_SetImmortal (older CPython, non-CPython
+ * hosts) the cache stays disabled and the encoder falls back to plain PyLong
+ * allocation, which is still correct.
+ */
+#if PY_VERSION_HEX >= 0x030C0000 && !defined(_MSC_VER) && !defined(Py_LIMITED_API)
+extern void _Py_SetImmortal(PyObject *) __attribute__((weak));
+#define TC_CAN_IMMORTALIZE 1
+#endif
+
+static int tc_immortal_available(void) {
+#if defined(TC_CAN_IMMORTALIZE)
+    return _Py_SetImmortal != NULL;
+#else
+    return 0;
+#endif
+}
+
 typedef struct {
     PyObject_HEAD
     tc_encoder *encoder;
+    _Atomic(PyObject *) *shared_ids;
+    uint32_t shared_count;
 } TcEncoderObject;
 
-static PyObject *tc_ids_to_list(const uint32_t *ids, size_t length) {
+static void tc_shared_ids_clear(TcEncoderObject *self) {
+    free(self->shared_ids);
+    self->shared_ids = NULL;
+    self->shared_count = 0;
+}
+
+static void tc_shared_ids_build(TcEncoderObject *self) {
+    uint32_t max_id;
+    uint32_t size;
+    uint32_t index;
+    _Atomic(PyObject *) *slots;
+
+    tc_shared_ids_clear(self);
+    if (self->encoder == NULL || !tc_immortal_available()) {
+        return;
+    }
+    max_id = tc_encoder_max_id(self->encoder);
+    if (max_id == 0 || max_id >= (1u << 20)) {
+        return;
+    }
+    size = max_id + 1u;
+    slots = (_Atomic(PyObject *) *)calloc(size, sizeof(*slots));
+    if (slots == NULL) {
+        return;
+    }
+    for (index = 0; index < size; index++) {
+        atomic_init(&slots[index], NULL);
+    }
+    self->shared_ids = slots;
+    self->shared_count = size;
+}
+
+static PyObject *tc_ids_to_list(TcEncoderObject *self, const uint32_t *ids,
+                                size_t length) {
     PyObject *list;
     size_t index;
 
@@ -41,10 +109,40 @@ static PyObject *tc_ids_to_list(const uint32_t *ids, size_t length) {
         return NULL;
     }
     for (index = 0; index < length; index++) {
-        PyObject *item = PyLong_FromUnsignedLong((unsigned long)ids[index]);
-        if (item == NULL) {
-            Py_DECREF(list);
-            return NULL;
+        uint32_t id = ids[index];
+        PyObject *item = NULL;
+        if (self->shared_ids != NULL && id < self->shared_count) {
+            item = atomic_load_explicit(&self->shared_ids[id],
+                                        memory_order_acquire);
+            if (item == NULL) {
+                PyObject *fresh = PyLong_FromUnsignedLong((unsigned long)id);
+                if (fresh == NULL) {
+                    Py_DECREF(list);
+                    return NULL;
+                }
+#if defined(TC_CAN_IMMORTALIZE)
+                _Py_SetImmortal(fresh);
+#endif
+                {
+                    PyObject *expected = NULL;
+                    if (!atomic_compare_exchange_strong_explicit(
+                            &self->shared_ids[id], &expected, fresh,
+                            memory_order_acq_rel, memory_order_acquire)) {
+                        /* Another thread published first; `fresh` stays
+                         * immortal and is intentionally never freed. */
+                        item = expected;
+                    } else {
+                        item = fresh;
+                    }
+                }
+            }
+            Py_INCREF(item);
+        } else {
+            item = PyLong_FromUnsignedLong((unsigned long)id);
+            if (item == NULL) {
+                Py_DECREF(list);
+                return NULL;
+            }
         }
         PyList_SET_ITEM(list, (Py_ssize_t)index, item);
     }
@@ -158,6 +256,7 @@ static int TcEncoder_init(TcEncoderObject *self, PyObject *args,
     }
     tc_encoder_free(self->encoder);
     self->encoder = encoder;
+    tc_shared_ids_build(self);
     return 0;
 
 fail:
@@ -171,6 +270,7 @@ fail:
 }
 
 static void TcEncoder_dealloc(TcEncoderObject *self) {
+    tc_shared_ids_clear(self);
     tc_encoder_free(self->encoder);
     self->encoder = NULL;
     Py_TYPE(self)->tp_free((PyObject *)self);
@@ -209,7 +309,7 @@ static PyObject *TcEncoder_encode_ordinary(TcEncoderObject *self,
         tc_buffer_free(&buffer);
         return tc_error_from_code(result);
     }
-    list = tc_ids_to_list(buffer.ids, buffer.length);
+    list = tc_ids_to_list(self, buffer.ids, buffer.length);
     tc_buffer_free(&buffer);
     return list;
 }
@@ -240,7 +340,7 @@ static PyObject *TcEncoder_encode_single_piece(TcEncoderObject *self,
         tc_buffer_free(&buffer);
         return tc_error_from_code(result);
     }
-    list = tc_ids_to_list(buffer.ids, buffer.length);
+    list = tc_ids_to_list(self, buffer.ids, buffer.length);
     tc_buffer_free(&buffer);
     return list;
 }
@@ -281,6 +381,7 @@ typedef struct {
 typedef struct {
     const tc_encoder *encoder;
     const uint8_t *const *texts;
+    const size_t *lengths;
     const tc_segment *pieces;
     const size_t *piece_offsets;
     const TcRunTask *tasks;
@@ -323,6 +424,8 @@ static void tc_run_worker(void *raw, size_t index) {
     if (atomic_load_explicit(context->status, memory_order_relaxed)) {
         return;
     }
+    tc_cache_hint(tc_encoder_identity(context->encoder),
+                  context->lengths[task->doc]);
     for (piece = task->first_piece; piece < task->last_piece; piece++) {
         const tc_segment *range = &context->pieces[offset + piece];
         int result = tc_encode_single_piece(
@@ -473,6 +576,7 @@ static PyObject *tc_encode_batch_segmented(TcEncoderObject *self,
         TcRunContext context;
         context.encoder = self->encoder;
         context.texts = texts;
+        context.lengths = lengths;
         context.pieces = pieces;
         context.piece_offsets = piece_offsets;
         context.tasks = tasks;
@@ -518,7 +622,7 @@ static PyObject *tc_encode_batch_segmented(TcEncoderObject *self,
             first += pieces_per_run;
         }
         {
-            PyObject *ids = tc_ids_to_list(output.ids, output.length);
+            PyObject *ids = tc_ids_to_list(self, output.ids, output.length);
             if (ids == NULL) {
                 Py_CLEAR(result);
                 goto done;
@@ -679,7 +783,7 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     }
     for (index = 0; index < count; index++) {
         PyObject *ids =
-            tc_ids_to_list(buffers[index].ids, buffers[index].length);
+            tc_ids_to_list(self, buffers[index].ids, buffers[index].length);
         if (ids == NULL) {
             Py_CLEAR(result);
             goto done;
@@ -702,33 +806,25 @@ done:
     return result;
 }
 
-static PyObject *TcEncoder_decode_bytes(TcEncoderObject *self, PyObject *args) {
-    PyObject *tokens_obj;
+static int tc_parse_ids(PyObject *tokens_obj, uint32_t **ids_out,
+                        Py_ssize_t *count_out) {
     PyObject *sequence;
     Py_ssize_t count;
     Py_ssize_t index;
-    uint32_t *ids = NULL;
-    uint8_t *bytes = NULL;
-    size_t length = 0;
-    int result;
-    PyObject *output;
+    uint32_t *ids;
 
-    if (!PyArg_ParseTuple(args, "O", &tokens_obj)) {
-        return NULL;
-    }
-    if (self->encoder == NULL) {
-        PyErr_SetString(PyExc_RuntimeError, "encoder is not initialized");
-        return NULL;
-    }
+    *ids_out = NULL;
+    *count_out = 0;
     sequence = PySequence_Fast(tokens_obj, "tokens must be a sequence of int");
     if (sequence == NULL) {
-        return NULL;
+        return -1;
     }
     count = PySequence_Fast_GET_SIZE(sequence);
     ids = (uint32_t *)malloc((size_t)(count ? count : 1) * sizeof(uint32_t));
     if (ids == NULL) {
         Py_DECREF(sequence);
-        return PyErr_NoMemory();
+        PyErr_NoMemory();
+        return -1;
     }
     for (index = 0; index < count; index++) {
         unsigned long value = PyLong_AsUnsignedLong(
@@ -736,27 +832,83 @@ static PyObject *TcEncoder_decode_bytes(TcEncoderObject *self, PyObject *args) {
         if (value == (unsigned long)-1 && PyErr_Occurred()) {
             free(ids);
             Py_DECREF(sequence);
-            return NULL;
+            return -1;
         }
         if (value > 0xfffffffful) {
             free(ids);
             Py_DECREF(sequence);
             PyErr_SetString(PyExc_OverflowError, "token id does not fit uint32");
-            return NULL;
+            return -1;
         }
         ids[index] = (uint32_t)value;
     }
     Py_DECREF(sequence);
+    *ids_out = ids;
+    *count_out = count;
+    return 0;
+}
+
+static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
+                              size_t *length) {
+    uint32_t *ids = NULL;
+    Py_ssize_t count = 0;
+    uint8_t *bytes = NULL;
+    int result;
+
+    if (self->encoder == NULL) {
+        PyErr_SetString(PyExc_RuntimeError, "encoder is not initialized");
+        return NULL;
+    }
+    if (tc_parse_ids(tokens_obj, &ids, &count) != 0) {
+        return NULL;
+    }
     Py_BEGIN_ALLOW_THREADS
     result = tc_encoder_decode(self->encoder, ids, (size_t)count, &bytes,
-                               &length);
+                               length);
     Py_END_ALLOW_THREADS
     free(ids);
     if (result != 0) {
         free(bytes);
-        return tc_error_from_code(result);
+        tc_error_from_code(result);
+        return NULL;
+    }
+    return bytes;
+}
+
+static PyObject *TcEncoder_decode_bytes(TcEncoderObject *self, PyObject *args) {
+    PyObject *tokens_obj;
+    uint8_t *bytes;
+    size_t length = 0;
+    PyObject *output;
+
+    if (!PyArg_ParseTuple(args, "O", &tokens_obj)) {
+        return NULL;
+    }
+    bytes = tc_decode_ids(self, tokens_obj, &length);
+    if (bytes == NULL) {
+        return NULL;
     }
     output = PyBytes_FromStringAndSize((const char *)bytes, (Py_ssize_t)length);
+    free(bytes);
+    return output;
+}
+
+static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
+    PyObject *tokens_obj;
+    const char *errors = "replace";
+    uint8_t *bytes;
+    size_t length = 0;
+    PyObject *output;
+
+    if (!PyArg_ParseTuple(args, "O|s", &tokens_obj, &errors)) {
+        return NULL;
+    }
+    bytes = tc_decode_ids(self, tokens_obj, &length);
+    if (bytes == NULL) {
+        return NULL;
+    }
+    output = PyUnicode_DecodeUTF8((const char *)bytes, (Py_ssize_t)length,
+                                  errors);
     free(bytes);
     return output;
 }
@@ -770,6 +922,8 @@ static PyMethodDef TcEncoder_methods[] = {
      "Encode a sequence of strings, optionally across worker threads."},
     {"decode_bytes", (PyCFunction)TcEncoder_decode_bytes, METH_VARARGS,
      "Concatenate the byte strings for a sequence of token ids."},
+    {"decode_str", (PyCFunction)TcEncoder_decode_str, METH_VARARGS,
+     "Decode token ids straight to str, avoiding an intermediate bytes copy."},
     {NULL, NULL, 0, NULL},
 };
 

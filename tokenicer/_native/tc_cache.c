@@ -1,6 +1,13 @@
 /*
  * SPDX-FileCopyrightText: 2026 ModelCloud.ai
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Thread-local, bounded piece cache for the BPE encoder.
+ *
+ * The cache starts small so a process with many short-lived request threads
+ * does not pay megabytes per thread.  A thread that sees a large document
+ * grows its own cache once; large-document encoding is normally a single
+ * thread, so the extra memory is not multiplied by request concurrency.
  */
 
 #include "tc_cache.h"
@@ -14,11 +21,13 @@
 #include <pthread.h>
 #endif
 
-#define TC_CACHE_SLOTS 131072u
-#define TC_CACHE_KEY_BYTES (2u * 1024u * 1024u)
-#define TC_CACHE_ID_BYTES (2u * 1024u * 1024u)
 #define TC_CACHE_MAX_KEY 255u
 #define TC_CACHE_MAX_IDS 255u
+
+/* Tier 0 is the per-request default; tiers 1/2 serve large documents. */
+#define TC_CACHE_TIER0_SLOTS 16384u
+#define TC_CACHE_TIER1_SLOTS 32768u
+#define TC_CACHE_TIER2_SLOTS 131072u
 
 typedef struct {
     uint64_t hash;
@@ -33,6 +42,9 @@ typedef struct {
     tc_cache_entry *entries;
     uint8_t *keys;
     uint32_t *ids;
+    uint32_t slots;
+    uint32_t key_bytes;
+    uint32_t id_bytes;
     uint32_t key_used;
     uint32_t id_used;
     uint32_t count;
@@ -67,7 +79,7 @@ static uint64_t tc_cache_hash(const uint8_t *data, size_t length) {
 }
 
 static void tc_cache_reset(tc_cache *cache, uint64_t owner) {
-    memset(cache->entries, 0, TC_CACHE_SLOTS * sizeof(tc_cache_entry));
+    memset(cache->entries, 0, (size_t)cache->slots * sizeof(tc_cache_entry));
     cache->key_used = 0;
     cache->id_used = 0;
     cache->count = 0;
@@ -121,6 +133,37 @@ static void tc_cache_thread_set(tc_cache *cache) {
 #endif
 }
 
+static int tc_cache_allocate(tc_cache *cache, uint32_t slots) {
+    tc_cache_entry *entries;
+    uint8_t *keys;
+    uint32_t *ids;
+    uint32_t key_bytes = slots * 8u;
+    uint32_t id_bytes = slots * 8u;
+
+    entries = (tc_cache_entry *)calloc(slots, sizeof(tc_cache_entry));
+    keys = (uint8_t *)malloc(key_bytes);
+    ids = (uint32_t *)malloc(id_bytes);
+    if (entries == NULL || keys == NULL || ids == NULL) {
+        free(entries);
+        free(keys);
+        free(ids);
+        return -1;
+    }
+    free(cache->entries);
+    free(cache->keys);
+    free(cache->ids);
+    cache->entries = entries;
+    cache->keys = keys;
+    cache->ids = ids;
+    cache->slots = slots;
+    cache->key_bytes = key_bytes;
+    cache->id_bytes = id_bytes;
+    cache->key_used = 0;
+    cache->id_used = 0;
+    cache->count = 0;
+    return 0;
+}
+
 static tc_cache *tc_cache_acquire(uint64_t owner) {
     tc_cache *cache = tc_cache_thread_get();
 
@@ -129,15 +172,7 @@ static tc_cache *tc_cache_acquire(uint64_t owner) {
         if (cache == NULL) {
             return NULL;
         }
-        cache->entries =
-            (tc_cache_entry *)calloc(TC_CACHE_SLOTS, sizeof(tc_cache_entry));
-        cache->keys = (uint8_t *)malloc(TC_CACHE_KEY_BYTES);
-        cache->ids = (uint32_t *)malloc(TC_CACHE_ID_BYTES);
-        if (cache->entries == NULL || cache->keys == NULL ||
-            cache->ids == NULL) {
-            free(cache->entries);
-            free(cache->keys);
-            free(cache->ids);
+        if (tc_cache_allocate(cache, TC_CACHE_TIER0_SLOTS) != 0) {
             free(cache);
             return NULL;
         }
@@ -149,6 +184,26 @@ static tc_cache *tc_cache_acquire(uint64_t owner) {
         tc_cache_reset(cache, owner);
     }
     return cache;
+}
+
+void tc_cache_hint(uint64_t owner, size_t text_length) {
+    tc_cache *cache;
+    uint32_t wanted;
+
+    if (text_length >= (512u << 10)) {
+        wanted = TC_CACHE_TIER2_SLOTS;
+    } else if (text_length >= (128u << 10)) {
+        wanted = TC_CACHE_TIER1_SLOTS;
+    } else {
+        return;
+    }
+    cache = tc_cache_acquire(owner);
+    if (cache == NULL || cache->slots >= wanted) {
+        return;
+    }
+    if (tc_cache_allocate(cache, wanted) == 0) {
+        cache->owner = owner;
+    }
 }
 
 int tc_cache_get(uint64_t owner, const uint8_t *key, size_t length,
@@ -166,8 +221,8 @@ int tc_cache_get(uint64_t owner, const uint8_t *key, size_t length,
         return 0;
     }
     hash = tc_cache_hash(key, length);
-    slot = (uint32_t)hash & (TC_CACHE_SLOTS - 1);
-    for (uint32_t probe = 0; probe < TC_CACHE_SLOTS; probe++) {
+    slot = (uint32_t)hash & (cache->slots - 1);
+    for (uint32_t probe = 0; probe < cache->slots; probe++) {
         tc_cache_entry *entry = &cache->entries[slot];
         if (entry->key_length == 0) {
             return 0;
@@ -182,7 +237,7 @@ int tc_cache_get(uint64_t owner, const uint8_t *key, size_t length,
             *out_len = entry->ids_length;
             return 1;
         }
-        slot = (slot + 1) & (TC_CACHE_SLOTS - 1);
+        slot = (slot + 1) & (cache->slots - 1);
     }
     return 0;
 }
@@ -202,13 +257,13 @@ void tc_cache_put(uint64_t owner, const uint8_t *key, size_t length,
         return;
     }
     hash = tc_cache_hash(key, length);
-    slot = (uint32_t)hash & (TC_CACHE_SLOTS - 1);
-    if (cache->count * 4 >= TC_CACHE_SLOTS * 3 ||
-        cache->key_used + length > TC_CACHE_KEY_BYTES ||
-        cache->id_used + count > TC_CACHE_ID_BYTES) {
+    slot = (uint32_t)hash & (cache->slots - 1);
+    if (cache->count * 4 >= cache->slots * 3 ||
+        cache->key_used + length > cache->key_bytes ||
+        cache->id_used + count > cache->id_bytes / sizeof(uint32_t)) {
         tc_cache_reset(cache, owner);
     }
-    for (uint32_t probe = 0; probe < TC_CACHE_SLOTS; probe++) {
+    for (uint32_t probe = 0; probe < cache->slots; probe++) {
         tc_cache_entry *entry = &cache->entries[slot];
         if (entry->key_length == 0) {
             entry->hash = hash;
@@ -228,6 +283,6 @@ void tc_cache_put(uint64_t owner, const uint8_t *key, size_t length,
             memcmp(cache->keys + entry->key_offset, key, length) == 0) {
             return;
         }
-        slot = (slot + 1) & (TC_CACHE_SLOTS - 1);
+        slot = (slot + 1) & (cache->slots - 1);
     }
 }

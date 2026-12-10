@@ -20,8 +20,10 @@ _SOURCE_DIR = Path(__file__).resolve().parent.parent / "_native"
 _SOURCES = (
     "tc_bpe.c",
     "tc_cache.c",
+    "tc_fast_split.c",
     "tc_regex.c",
     "tc_parallel.c",
+    "tc_unicode.c",
     "tc_encoder.c",
     "tokenicer_native.c",
 )
@@ -69,6 +71,7 @@ def build(output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(
         _command(output),
+        check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,

@@ -35,6 +35,12 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
                               size_t errcap);
 void tc_encoder_free(tc_encoder *encoder);
 
+/* Largest token id the vocabulary can emit (0 when the table is empty). */
+uint32_t tc_encoder_max_id(const tc_encoder *encoder);
+
+/* Process-unique identity, stable for the lifetime of the encoder. */
+uint64_t tc_encoder_identity(const tc_encoder *encoder);
+
 /*
  * Encode ordinary text (special-token spellings are ordinary text here).
  * Returns 0, or -1 when the vocabulary cannot represent a byte span.
