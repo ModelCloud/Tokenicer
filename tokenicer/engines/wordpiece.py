@@ -1,0 +1,236 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Lean WordPiece tokenizer for BERT-family checkpoints.
+
+This is the encoder used by :func:`tokenicer.load` when a checkpoint's
+``tokenizer.json`` describes a WordPiece model (BERT, ELECTRA, CamemBERT,
+ERNIE, BigBird, ...).  It implements the BERT normalizer, the BERT
+pre-tokenizer, greedy longest-match WordPiece, and the ``##`` continuation
+prefix.  It does not import ``transformers`` or the Hugging Face
+``tokenizers`` runtime.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Iterable, Sequence
+
+
+def _is_control(char: str) -> bool:
+    if char in ("\t", "\n", "\r"):
+        return False
+    return unicodedata.category(char).startswith("C")
+
+
+def _is_whitespace(char: str) -> bool:
+    if char in (" ", "\t", "\n", "\r"):
+        return True
+    return unicodedata.category(char) == "Zs"
+
+
+def _is_punctuation(char: str) -> bool:
+    code = ord(char)
+    if 33 <= code <= 47 or 58 <= code <= 64 or 91 <= code <= 96 or 123 <= code <= 126:
+        return True
+    return unicodedata.category(char).startswith("P")
+
+
+def _is_chinese_char(code: int) -> bool:
+    return (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3400 <= code <= 0x4DBF
+        or 0x20000 <= code <= 0x2A6DF
+        or 0x2A700 <= code <= 0x2B73F
+        or 0x2B740 <= code <= 0x2B81F
+        or 0x2B820 <= code <= 0x2CEAF
+        or 0xF900 <= code <= 0xFAFF
+        or 0x2F800 <= code <= 0x2FA1F
+    )
+
+
+def _clean_text(text: str) -> str:
+    output: list[str] = []
+    for char in text:
+        if char == "\ufffd" or _is_control(char):
+            continue
+        output.append(" " if _is_whitespace(char) else char)
+    return "".join(output)
+
+
+def _tokenize_chinese_chars(text: str) -> str:
+    output: list[str] = []
+    for char in text:
+        if _is_chinese_char(ord(char)):
+            output.append(" ")
+            output.append(char)
+            output.append(" ")
+        else:
+            output.append(char)
+    return "".join(output)
+
+
+def _strip_accents(text: str) -> str:
+    decomposed = unicodedata.normalize("NFD", text)
+    return "".join(char for char in decomposed if unicodedata.category(char) != "Mn")
+
+
+class WordPieceProcessor:
+    """A small, exact WordPiece encoder."""
+
+    handles_special_tokens = True
+
+    def __init__(
+        self,
+        vocab: dict[str, int],
+        *,
+        unk_token: str = "[UNK]",
+        continuing_subword_prefix: str = "##",
+        max_input_chars_per_word: int = 100,
+        lowercase: bool = True,
+        strip_accents: bool | None = None,
+        clean_text: bool = True,
+        handle_chinese_chars: bool = True,
+        special_tokens: dict[str, int] | None = None,
+        post_processor=None,
+        cleanup: bool = True,
+    ):
+        self.vocab = {token: int(index) for token, index in vocab.items()}
+        self.unk_token = unk_token
+        self.unk_id = self.vocab.get(unk_token)
+        self.prefix = continuing_subword_prefix
+        self.max_input_chars_per_word = max_input_chars_per_word
+        self.lowercase = lowercase
+        self.strip_accents = lowercase if strip_accents is None else strip_accents
+        self.clean_text = clean_text
+        self.handle_chinese_chars = handle_chinese_chars
+        self.special_tokens = dict(special_tokens or {})
+        self.special_tokens_set = set(self.special_tokens)
+        self._post_processor = post_processor
+        self.cleanup = cleanup
+        self._max_token = max((len(token) for token in self.vocab), default=1)
+
+    def _normalize(self, text: str) -> str:
+        if self.clean_text:
+            text = _clean_text(text)
+        if self.handle_chinese_chars:
+            text = _tokenize_chinese_chars(text)
+        if self.strip_accents:
+            text = _strip_accents(text)
+        if self.lowercase:
+            text = text.lower()
+        return text
+
+    def _pre_tokenize(self, text: str) -> list[str]:
+        tokens: list[str] = []
+        current: list[str] = []
+        for char in text:
+            if _is_whitespace(char):
+                if current:
+                    tokens.append("".join(current))
+                    current = []
+            elif _is_punctuation(char) or _is_chinese_char(ord(char)):
+                if current:
+                    tokens.append("".join(current))
+                    current = []
+                tokens.append(char)
+            else:
+                current.append(char)
+        if current:
+            tokens.append("".join(current))
+        return tokens
+
+    def _wordpiece(self, word: str) -> list[str]:
+        if len(word) > self.max_input_chars_per_word:
+            return [self.unk_token]
+        output: list[str] = []
+        start = 0
+        length = len(word)
+        while start < length:
+            end = length
+            found: str | None = None
+            while start < end:
+                piece = word[start:end]
+                if start > 0:
+                    piece = self.prefix + piece
+                if piece in self.vocab:
+                    found = piece
+                    break
+                end -= 1
+            if found is None:
+                return [self.unk_token]
+            output.append(found)
+            start = end
+        return output
+
+    def encode_ordinary(self, text: str) -> list[int]:
+        ids: list[int] = []
+        for word in self._pre_tokenize(self._normalize(text)):
+            for piece in self._wordpiece(word):
+                token_id = self.vocab.get(piece)
+                if token_id is None:
+                    if self.unk_id is None:
+                        continue
+                    token_id = self.unk_id
+                ids.append(token_id)
+        return ids
+
+    def encode(
+        self,
+        text: str,
+        *,
+        allowed_special: Iterable[str] | None = None,
+        add_special_tokens: bool = True,
+    ) -> list[int]:
+        allowed = (
+            set(allowed_special)
+            if allowed_special is not None
+            else set(self.special_tokens_set)
+        )
+        pattern = "|".join(
+            re.escape(token)
+            for token in sorted(allowed, key=len, reverse=True)
+            if token
+        )
+        ids: list[int] = []
+        if pattern:
+            position = 0
+            for match in re.finditer(pattern, text):
+                if match.start() > position:
+                    ids.extend(self.encode_ordinary(text[position : match.start()]))
+                token_id = self.special_tokens.get(match.group(0))
+                if token_id is not None:
+                    ids.append(token_id)
+                position = match.end()
+            if position < len(text):
+                ids.extend(self.encode_ordinary(text[position:]))
+        else:
+            ids = self.encode_ordinary(text)
+        if add_special_tokens and self._post_processor is not None:
+            ids = self._post_processor(ids)
+        return ids
+
+    def decode(self, ids: Sequence[int]) -> str:
+        inverse = {index: token for token, index in self.vocab.items()}
+        pieces: list[str] = []
+        for token_id in ids:
+            token = inverse.get(int(token_id))
+            if token is None or token in self.special_tokens_set:
+                continue
+            if token.startswith(self.prefix):
+                pieces.append(token[len(self.prefix) :])
+            else:
+                if pieces:
+                    pieces.append(" ")
+                pieces.append(token)
+        text = "".join(pieces)
+        if self.cleanup:
+            text = (
+                text.replace(" .", ".")
+                .replace(" ?", "?")
+                .replace(" !", "!")
+                .replace(" ,", ",")
+            )
+        return text
+
+
+__all__ = ["WordPieceProcessor"]
