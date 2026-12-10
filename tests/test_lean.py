@@ -21,7 +21,7 @@ def _write_checkpoint(root):
             "pattern": {"Regex": r"\S+|\s+"},
             "behavior": "Isolated",
         },
-        "added_tokens": [],
+        "added_tokens": [{"id": 5, "content": "<|end|>", "special": True}],
     }
     (root / "tokenizer.json").write_text(json.dumps(graph))
     (root / "tokenizer_config.json").write_text(json.dumps({"add_bos_token": False, "add_eos_token": False}))
@@ -33,6 +33,7 @@ def test_lean_load_reads_hf_format_without_hf_apis(tmp_path):
     assert tokenizer.encode("ab", add_special_tokens=False) == [2]
     assert tokenizer.encode("a b", add_special_tokens=False) == [0, 3, 1]
     assert tokenizer.decode([2, 3, 0, 1]) == "ab ab"
+    assert tokenizer.encode("a<|end|>b", add_special_tokens=False) == [0, 5, 1]
     batch = tokenizer(["ab", "a b"], padding=True)
     assert batch["input_ids"] == [[2, 0, 0], [0, 3, 1]]
     assert batch["attention_mask"] == [[1, 0, 0], [1, 1, 1]]

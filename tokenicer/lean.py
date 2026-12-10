@@ -194,7 +194,11 @@ class LeanTokenizer:
         return self._backend.encode(text)
 
     def encode(self, text: str, *, add_special_tokens: bool = True) -> list[int]:
-        ids = self._encode_ordinary(self._normalize(text))
+        normalized = self._normalize(text)
+        if hasattr(self._backend, "special_tokens_set"):
+            ids = self._backend.encode(normalized, allowed_special=self._special)
+        else:
+            ids = self._encode_ordinary(normalized)
         if add_special_tokens:
             if self._add_bos and self._bos is not None:
                 ids = [self._bos] + ids
