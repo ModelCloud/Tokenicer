@@ -179,52 +179,68 @@ int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
     return 0;
 }
 
+typedef struct {
+    const tc_encoder *encoder;
+    const uint8_t *text;
+    tc_buffer *out;
+    int error;
+} tc_encode_context;
+
+static int tc_encode_piece(void *raw, size_t start, size_t end) {
+    tc_encode_context *context = (tc_encode_context *)raw;
+    size_t piece_length;
+    size_t produced = 0;
+
+    if (end <= start) {
+        return 0;
+    }
+    piece_length = end - start;
+    if (tc_buffer_reserve(context->out,
+                          context->out->length + piece_length) != 0) {
+        context->error = -1;
+        return 1;
+    }
+    if (tc_cache_get(context->encoder->id, context->text + start, piece_length,
+                     context->out->ids + context->out->length,
+                     context->out->capacity - context->out->length,
+                     &produced)) {
+        context->out->length += produced;
+        return 0;
+    }
+    {
+        int result = tc_bpe_encode(
+            context->encoder->bpe, context->text + start, piece_length,
+            context->out->ids + context->out->length,
+            context->out->capacity - context->out->length, &produced);
+        if (result != 0) {
+            context->error = result;
+            return 1;
+        }
+    }
+    tc_cache_put(context->encoder->id, context->text + start, piece_length,
+                 context->out->ids + context->out->length, produced);
+    context->out->length += produced;
+    return 0;
+}
+
 int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
                        size_t length, tc_buffer *out) {
-    size_t offset = 0;
+    tc_encode_context context;
+    int result;
 
     if (encoder == NULL || out == NULL || (length && text == NULL)) {
         return -1;
     }
-    while (offset <= length) {
-        size_t start = 0;
-        size_t end = 0;
-        size_t piece_length;
-        size_t produced = 0;
-        int found = tc_regex_next(encoder->regex, text, length, &offset, &start,
-                                  &end);
-        if (found < 0) {
-            return -1;
-        }
-        if (found == 0) {
-            break;
-        }
-        if (end <= start) {
-            continue;
-        }
-        piece_length = end - start;
-        if (tc_buffer_reserve(out, out->length + piece_length) != 0) {
-            return -1;
-        }
-        if (tc_cache_get(encoder->id, text + start, piece_length,
-                         out->ids + out->length,
-                         out->capacity - out->length, &produced)) {
-            out->length += produced;
-            continue;
-        }
-        {
-            int result = tc_bpe_encode(
-                encoder->bpe, text + start, piece_length,
-                out->ids + out->length, out->capacity - out->length, &produced);
-            if (result != 0) {
-                return result;
-            }
-        }
-        tc_cache_put(encoder->id, text + start, piece_length,
-                     out->ids + out->length, produced);
-        out->length += produced;
+    context.encoder = encoder;
+    context.text = text;
+    context.out = out;
+    context.error = 0;
+    result = tc_regex_for_each(encoder->regex, text, length, tc_encode_piece,
+                               &context);
+    if (result != 0) {
+        return result;
     }
-    return 0;
+    return context.error;
 }
 
 int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,

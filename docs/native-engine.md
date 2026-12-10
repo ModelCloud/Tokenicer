@@ -141,11 +141,11 @@ Encode (ms):
 
 | Batch | Tokenicer | Tokenicer 1 thread | tiktoken | HF Rust 1.0rc |
 | --- | ---: | ---: | ---: | ---: |
-| 256 x 4 KiB | 12.0 | 17.9 | 59.4 | **5.8** |
-| 64 x 16 KiB | 10.5 | 18.7 | 60.8 | **5.5** |
-| 16 x 64 KiB | 11.0 | 19.4 | 65.8 | **7.4** |
-| 4 x 256 KiB | 19.3 | 18.9 | 63.3 | **9.6** |
-| 1 x 1 MiB | **21.5** | 21.5 | 123.7 | 31.1 |
+| 256 x 4 KiB | 6.1 | 16.0 | 42.5 | **5.5** |
+| 64 x 16 KiB | 8.7 | 16.9 | 55.2 | **5.7** |
+| 16 x 64 KiB | 9.7 | 17.6 | 61.6 | **7.8** |
+| 4 x 256 KiB | 17.2 | 17.1 | 65.4 | **9.9** |
+| 1 x 1 MiB | **19.8** | 19.7 | 127.2 | 30.6 |
 
 Decode (ms):
 
@@ -157,11 +157,13 @@ Decode (ms):
 | 4 x 256 KiB | **4.55** | 4.59 | 26.7 | 9.27 |
 | 1 x 1 MiB | **6.20** | 6.19 | 40.4 | 13.0 |
 
-HF's Rayon batch path is faster for many small documents; Tokenicer wins when
+HF's batch path is still faster for many small documents; Tokenicer wins when
 the batch is one long document and on every decode case. That is the expected
-tradeoff: HF amortizes per-document work across a mature work-stealing pool,
-while Tokenicer has higher per-document throughput and a flat byte-
-concatenation decoder.
+tradeoff: HF amortizes per-document work across a mature batch pipeline, while
+Tokenicer has higher per-document throughput and a flat byte-concatenation
+decoder. The atomic range-claim pool, one-arena batch output, and streaming
+PyPcre match callback closed most of the small-document gap (12.0 ms to
+6.1 ms for 256 x 4 KiB) without changing token ids.
 
 ## Algorithm credits
 

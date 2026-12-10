@@ -9,6 +9,8 @@
 - Add `tokenicer.load()`, a lean loader that reads Hugging Face-format `tokenizer.json`, `tokenizer.model`, and `tokenizer_config.json` without importing `transformers` or the Hugging Face `tokenizers` runtime. It supports byte-level BPE, SentencePiece BPE/unigram, special tokens, padding, truncation, and chat templates.
 - Add `RuntimeConfig(threads=...)` for batch parallelism and rename the batch keyword from `num_threads` to `threads`. The default (`threads=0`) picks the optimal count from physical cores, capped at 8, instead of using every logical CPU. No environment variable selects behavior.
 - Replace per-batch thread creation with a persistent C worker pool. Threads are created lazily once and reused; the calling thread also claims items. Concurrent batch calls are safe, and repeated batches do not grow the process' thread set.
+- Speed up batch encode with atomic range claims in the worker pool, one shared output arena per batch, a byte-aware inline threshold, and an adaptive fan-out for large documents. The 1 MiB / 256-document batch drops from ~12 ms to ~6 ms.
+- Consume PyPcre's streaming match callback (`for_each_match`, ABI 2) when available, removing one ABI call per pre-tokenized piece. PyPcre 0.7.0 (ABI 1) keeps the existing per-match fallback.
 
 ## 0.0.29 (unreleased)
 

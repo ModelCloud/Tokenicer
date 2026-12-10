@@ -39,6 +39,17 @@ void tc_regex_free(tc_regex *regex);
 int tc_regex_next(const tc_regex *regex, const uint8_t *subject, size_t length,
                   size_t *offset, size_t *start, size_t *end);
 
+typedef int (*tc_regex_match_fn)(void *context, size_t start, size_t end);
+
+/*
+ * Visit every non-empty match.  Uses PyPcre's streaming ABI when available,
+ * otherwise falls back to repeated next_match calls.  The callback returns
+ * non-zero to stop early.  Returns 0 on success, -1 on error.
+ */
+int tc_regex_for_each(const tc_regex *regex, const uint8_t *subject,
+                      size_t length, tc_regex_match_fn callback,
+                      void *context);
+
 #ifdef __cplusplus
 }
 #endif

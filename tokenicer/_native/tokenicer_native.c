@@ -281,6 +281,7 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     const uint8_t **texts = NULL;
     size_t *lengths = NULL;
     tc_buffer *buffers = NULL;
+    uint32_t *arena = NULL;
     PyObject *result = NULL;
     TcBatchContext context;
     _Atomic int status;
@@ -325,15 +326,49 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
         total_bytes += (size_t)length;
         tc_buffer_init(&buffers[index]);
     } 
+    /*
+     * One token is at least one byte, so total_bytes is a safe upper bound.
+     * Give every item a slice of one arena instead of allocating a buffer per
+     * item; this removes per-item malloc/realloc from the batch hot path.
+     */
+    arena = (uint32_t *)malloc((total_bytes ? total_bytes : 1) *
+                               sizeof(*arena));
+    if (arena == NULL) {
+        PyErr_NoMemory();
+        goto done;
+    }
+    {
+        size_t arena_offset = 0;
+        for (index = 0; index < count; index++) {
+            buffers[index].ids = arena + arena_offset;
+            buffers[index].capacity = lengths[index];
+            buffers[index].length = 0;
+            arena_offset += lengths[index];
+        }
+    }
     if (threads <= 0) {
         /*
          * Auto mode: a few small items are faster inline than paying for
          * worker wake-up and cache traffic, but a few large items still
-         * benefit from parallel work.
+         * benefit from parallel work.  Batches of large documents also
+         * benefit from a wider fan-out than the small-document default.
          */
-        threads = (count < 2 || (count < 8 && total_bytes < 65536))
-                      ? 1
-                      : tc_default_threads();
+        if (count < 2 || (count < 8 && total_bytes < 65536)) {
+            threads = 1;
+        } else {
+            size_t average = total_bytes / (size_t)count;
+            int optimal = tc_default_threads();
+            if (average >= 8192) {
+                int wide = tc_cpu_count();
+                if (wide > 24) {
+                    wide = 24;
+                }
+                if (wide > optimal) {
+                    optimal = wide;
+                }
+            }
+            threads = optimal;
+        }
     }
     if (threads > (int)count) {
         threads = (int)count;
@@ -367,7 +402,9 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     } 
 
 done:
-    if (buffers != NULL) {
+    if (arena != NULL) {
+        free(arena);
+    } else if (buffers != NULL) {
         for (index = 0; index < count; index++) {
             tc_buffer_free(&buffers[index]);
         } 

@@ -19,7 +19,8 @@ static const PyPcreApi *tc_api;
 int tc_regex_bind_api(const void *api) {
     const PyPcreApi *candidate = (const PyPcreApi *)api;
 
-    if (candidate == NULL || candidate->version != PYPCRE_ABI_VERSION ||
+    if (candidate == NULL || candidate->version < 1 ||
+        candidate->version > PYPCRE_ABI_VERSION ||
         candidate->compile == NULL || candidate->free == NULL ||
         candidate->next_match == NULL) {
         return -1;
@@ -70,4 +71,40 @@ int tc_regex_next(const tc_regex *regex, const uint8_t *subject, size_t length,
     }
     return tc_api->next_match(regex->pattern, subject, length, offset, start,
                               end);
+}
+
+int tc_regex_for_each(const tc_regex *regex, const uint8_t *subject,
+                      size_t length, tc_regex_match_fn callback,
+                      void *context) {
+    if (regex == NULL || tc_api == NULL || callback == NULL) {
+        return -1;
+    }
+#if PYPCRE_ABI_VERSION >= 2
+    if (tc_api->version >= 2 && tc_api->for_each_match != NULL) {
+        return tc_api->for_each_match(regex->pattern, subject, length, callback,
+                                      context);
+    }
+#endif
+    {
+        size_t offset = 0;
+        for (;;) {
+            size_t start = 0;
+            size_t end = 0;
+            int found = tc_api->next_match(regex->pattern, subject, length,
+                                           &offset, &start, &end);
+            if (found < 0) {
+                return -1;
+            }
+            if (found == 0) {
+                break;
+            }
+            if (end <= start) {
+                continue;
+            }
+            if (callback(context, start, end) != 0) {
+                break;
+            }
+        }
+    }
+    return 0;
 }
