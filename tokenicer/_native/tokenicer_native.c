@@ -277,6 +277,7 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     PyObject *sequence;
     Py_ssize_t count;
     Py_ssize_t index;
+    size_t total_bytes = 0;
     const uint8_t **texts = NULL;
     size_t *lengths = NULL;
     tc_buffer *buffers = NULL;
@@ -321,14 +322,18 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
         } 
         texts[index] = (const uint8_t *)text;
         lengths[index] = (size_t)length;
+        total_bytes += (size_t)length;
         tc_buffer_init(&buffers[index]);
     } 
     if (threads <= 0) {
         /*
-         * Auto mode: a handful of items is faster inline than paying for
-         * worker wake-up and cache traffic.
+         * Auto mode: a few small items are faster inline than paying for
+         * worker wake-up and cache traffic, but a few large items still
+         * benefit from parallel work.
          */
-        threads = count < 8 ? 1 : tc_default_threads();
+        threads = (count < 2 || (count < 8 && total_bytes < 65536))
+                      ? 1
+                      : tc_default_threads();
     }
     if (threads > (int)count) {
         threads = (int)count;

@@ -209,9 +209,16 @@ int tc_physical_core_count(void) {
 }
 
 int tc_default_threads(void) {
-    int physical = tc_physical_core_count();
-    int logical = tc_cpu_count();
+    static _Atomic int cached = 0;
+    int value = atomic_load_explicit(&cached, memory_order_acquire);
+    int physical;
+    int logical;
 
+    if (value > 0) {
+        return value;
+    }
+    physical = tc_physical_core_count();
+    logical = tc_cpu_count();
     if (logical < 1) {
         logical = 1;
     }
@@ -224,6 +231,7 @@ int tc_default_threads(void) {
     if (physical > TC_DEFAULT_THREAD_CAP) {
         physical = TC_DEFAULT_THREAD_CAP;
     }
+    atomic_store_explicit(&cached, physical, memory_order_release);
     return physical;
 }
 
