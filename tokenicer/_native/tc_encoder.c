@@ -243,6 +243,80 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
     return context.error;
 }
 
+typedef struct {
+    size_t pieces_per_segment;
+    size_t seen;
+    size_t segment_start;
+    size_t segment_end;
+    tc_segment *segments;
+    size_t max_segments;
+    size_t count;
+    int overflow;
+} tc_split_context;
+
+static int tc_split_piece(void *raw, size_t start, size_t end) {
+    tc_split_context *context = (tc_split_context *)raw;
+
+    if (context->seen == 0) {
+        context->segment_start = start;
+    }
+    context->seen++;
+    context->segment_end = end;
+    if (context->seen >= context->pieces_per_segment) {
+        if (context->count >= context->max_segments) {
+            context->overflow = 1;
+            return 1;
+        }
+        context->segments[context->count].start = context->segment_start;
+        context->segments[context->count].end = context->segment_end;
+        context->count++;
+        context->seen = 0;
+    }
+    return 0;
+}
+
+int tc_encode_segments(const tc_encoder *encoder, const uint8_t *text,
+                       size_t length, size_t pieces_per_segment,
+                       tc_segment *segments, size_t max_segments,
+                       size_t *segment_count) {
+    tc_split_context context;
+    int result;
+
+    if (encoder == NULL || segments == NULL || segment_count == NULL ||
+        (length && text == NULL)) {
+        return -1;
+    }
+    if (pieces_per_segment == 0) {
+        pieces_per_segment = 1;
+    }
+    context.pieces_per_segment = pieces_per_segment;
+    context.seen = 0;
+    context.segment_start = 0;
+    context.segment_end = 0;
+    context.segments = segments;
+    context.max_segments = max_segments;
+    context.count = 0;
+    context.overflow = 0;
+    result = tc_regex_for_each(encoder->regex, text, length, tc_split_piece,
+                               &context);
+    if (result != 0) {
+        return result;
+    }
+    if (context.overflow) {
+        return -1;
+    }
+    if (context.seen > 0) {
+        if (context.count >= max_segments) {
+            return -1;
+        }
+        context.segments[context.count].start = context.segment_start;
+        context.segments[context.count].end = context.segment_end;
+        context.count++;
+    }
+    *segment_count = context.count;
+    return 0;
+}
+
 int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
                            size_t length, tc_buffer *out) {
     size_t produced = 0;

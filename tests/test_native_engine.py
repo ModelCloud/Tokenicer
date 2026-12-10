@@ -230,6 +230,22 @@ def test_concurrent_batch_calls_are_thread_safe():
             assert rows == expected
 
 
+def test_segmented_large_batch_matches_sequential():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "segmented",
+        pat_str=r"\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+|\s+",
+        mergeable_ranks=ranks,
+        special_tokens={},
+    )
+    texts = [
+        ("hello world 12345, café 你好! " * 9000)[: 256 * 1024]
+        for _ in range(4)
+    ]
+    expected = [encoding.encode_ordinary(text) for text in texts]
+    assert encoding.encode_ordinary_batch(texts) == expected
+
+
 def test_native_special_tokens_round_trip():
     ranks = {bytes([value]): value for value in range(256)}
     encoding = Encoding(

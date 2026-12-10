@@ -11,6 +11,7 @@
 - Replace per-batch thread creation with a persistent C worker pool. Threads are created lazily once and reused; the calling thread also claims items. Concurrent batch calls are safe, and repeated batches do not grow the process' thread set.
 - Speed up batch encode with atomic range claims in the worker pool, one shared output arena per batch, a byte-aware inline threshold, and an adaptive fan-out for large documents. The 1 MiB / 256-document batch drops from ~12 ms to ~6 ms.
 - Consume PyPcre's streaming match callback (`for_each_match`, ABI 2) when available, removing one ABI call per pre-tokenized piece. PyPcre 0.7.0 (ABI 1) keeps the existing per-match fallback.
+- Split few-large-document batches at exact pre-tokenizer piece boundaries, encode contiguous piece runs in parallel, and concatenate in order. The 4 x 256 KiB batch drops from ~17 ms to ~9 ms, now faster than the Rust `tokenizers` 1.0rc batch path, with identical token ids.
 
 ## 0.0.29 (unreleased)
 

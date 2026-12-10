@@ -141,11 +141,11 @@ Encode (ms):
 
 | Batch | Tokenicer | Tokenicer 1 thread | tiktoken | HF Rust 1.0rc |
 | --- | ---: | ---: | ---: | ---: |
-| 256 x 4 KiB | 6.1 | 16.0 | 42.5 | **5.5** |
-| 64 x 16 KiB | 8.7 | 16.9 | 55.2 | **5.7** |
-| 16 x 64 KiB | 9.7 | 17.6 | 61.6 | **7.8** |
-| 4 x 256 KiB | 17.2 | 17.1 | 65.4 | **9.9** |
-| 1 x 1 MiB | **19.8** | 19.7 | 127.2 | 30.6 |
+| 256 x 4 KiB | 7.1 | 16.4 | 44.8 | **5.7** |
+| 64 x 16 KiB | 9.1 | 17.3 | 57.4 | **5.6** |
+| 16 x 64 KiB | 9.9 | 17.7 | 59.4 | **7.2** |
+| 4 x 256 KiB | **9.0** | 17.4 | 72.8 | 9.8 |
+| 1 x 1 MiB | **20.1** | 20.1 | 127.1 | 30.6 |
 
 Decode (ms):
 
@@ -157,13 +157,14 @@ Decode (ms):
 | 4 x 256 KiB | **4.55** | 4.59 | 26.7 | 9.27 |
 | 1 x 1 MiB | **6.20** | 6.19 | 40.4 | 13.0 |
 
-HF's batch path is still faster for many small documents; Tokenicer wins when
-the batch is one long document and on every decode case. That is the expected
-tradeoff: HF amortizes per-document work across a mature batch pipeline, while
-Tokenicer has higher per-document throughput and a flat byte-concatenation
-decoder. The atomic range-claim pool, one-arena batch output, and streaming
-PyPcre match callback closed most of the small-document gap (12.0 ms to
-6.1 ms for 256 x 4 KiB) without changing token ids.
+HF's batch path is still faster for many medium documents; Tokenicer wins
+when the batch is a few large documents or one long document, and on every
+decode case. For few large documents the engine now splits at exact
+pre-tokenizer piece boundaries, encodes contiguous piece runs in parallel,
+and concatenates the ids in order. The split points are match boundaries, so
+the token ids are unchanged. The atomic range-claim pool, one-arena batch
+output, streaming PyPcre callback, and piece-run split closed the large-
+document gap (4 x 256 KiB: 17.2 ms to 9.0 ms) without changing token ids.
 
 ## Algorithm credits
 
