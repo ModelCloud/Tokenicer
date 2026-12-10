@@ -19,6 +19,22 @@
 extern "C" {
 #endif
 
+/*
+ * Opaque per-thread cache handle.  Acquire it once per encode call instead of
+ * paying a thread-local lookup for every piece.
+ */
+typedef struct tc_cache tc_cache;
+
+/* Current thread's cache, created on first use.  NULL only on OOM. */
+tc_cache *tc_cache_acquire(uint64_t owner);
+
+/* 1 on hit (ids copied to out), 0 on miss. */
+int tc_cache_get_on(tc_cache *cache, const uint8_t *key, size_t length,
+                    uint32_t *out, size_t capacity, size_t *out_len);
+
+void tc_cache_put_on(tc_cache *cache, const uint8_t *key, size_t length,
+                     const uint32_t *ids, size_t count);
+
 /* 1 on hit (ids copied to out), 0 on miss. */
 int tc_cache_get(uint64_t owner, const uint8_t *key, size_t length,
                  uint32_t *out, size_t capacity, size_t *out_len);

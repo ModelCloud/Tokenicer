@@ -239,6 +239,8 @@ static const tc_range tc_space_ranges[] = {
 #define TC_BMP_SIZE 0x10000u
 
 uint8_t tc_unicode_bmp[TC_BMP_SIZE];
+uint8_t tc_ascii_class[0x80];
+uint8_t tc_class2[0x800 - 0x80];
 static _Atomic int tc_unicode_ready = 0;
 static atomic_flag tc_unicode_lock = ATOMIC_FLAG_INIT;
 
@@ -260,6 +262,8 @@ static int tc_in_ranges(const tc_range *ranges, size_t count, uint32_t cp) {
 
 static void tc_build_bmp(void) {
     size_t index;
+    uint32_t cp;
+
     memset(tc_unicode_bmp, 0, sizeof(tc_unicode_bmp));
     for (index = 0; index < sizeof(tc_letter_ranges) / sizeof(tc_letter_ranges[0]); index++) {
         uint32_t cp = tc_letter_ranges[index].first;
@@ -278,6 +282,12 @@ static void tc_build_bmp(void) {
         uint32_t last = tc_space_ranges[index].last;
         if (last >= TC_BMP_SIZE) last = TC_BMP_SIZE - 1;
         for (; cp <= last; cp++) tc_unicode_bmp[cp] |= TC_CLASS_SPACE;
+    }
+    for (cp = 0; cp < 0x80u; cp++) {
+        tc_ascii_class[cp] = tc_unicode_bmp[cp];
+    }
+    for (cp = 0x80u; cp < 0x800u; cp++) {
+        tc_class2[cp - 0x80u] = tc_unicode_bmp[cp];
     }
 }
 

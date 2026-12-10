@@ -14,12 +14,19 @@
 #include "tc_cache.h"
 #include "tc_fast_split.h"
 #include "tc_regex.h"
+#include "tc_scan.h"
 
 struct tc_encoder {
     tc_regex *regex;
     tc_bpe *bpe;
-    uint32_t *dec_offsets;
-    uint32_t *dec_lengths;
+    /*
+     * Token id -> bytes.  When the blob fits 24 bits and every token is
+     * shorter than 256 bytes (the usual case) the pair packs into one 32-bit
+     * word, halving the table and keeping more of it in L2.
+     */
+    uint32_t *dec32; /* (length << 24) | offset */
+    uint64_t *dec64; /* (offset << 32) | length */
+    int dec_packed;
     uint32_t max_id;
     const uint8_t *dec_blob;
     uint64_t id;
@@ -144,20 +151,45 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
             encoder->max_id = token_ids[i];
         }
     }
-    encoder->dec_offsets = (uint32_t *)malloc(
-        (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
-    encoder->dec_lengths = (uint32_t *)malloc(
-        (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
-    if (encoder->dec_offsets == NULL || encoder->dec_lengths == NULL) {
-        tc_encoder_free(encoder);
-        return NULL;
-    }
-    memset(encoder->dec_offsets, 0xff,
-           (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
-    for (uint32_t i = 0; i < count; i++) {
-        uint32_t token_id = token_ids[i];
-        encoder->dec_offsets[token_id] = offsets[i];
-        encoder->dec_lengths[token_id] = offsets[i + 1] - offsets[i];
+    {
+        uint32_t max_span = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t span = offsets[i + 1] - offsets[i];
+            if (span > max_span) {
+                max_span = span;
+            }
+        }
+        encoder->dec_packed =
+            blob_length < (1u << 24) && max_span < 256u;
+        if (encoder->dec_packed) {
+            encoder->dec32 = (uint32_t *)malloc(
+                (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
+            if (encoder->dec32 == NULL) {
+                tc_encoder_free(encoder);
+                return NULL;
+            }
+            memset(encoder->dec32, 0xff,
+                   (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
+            for (uint32_t i = 0; i < count; i++) {
+                encoder->dec32[token_ids[i]] =
+                    ((uint32_t)(offsets[i + 1] - offsets[i]) << 24) |
+                    offsets[i];
+            }
+        } else {
+            encoder->dec64 = (uint64_t *)malloc(
+                (size_t)(encoder->max_id + 1) * sizeof(uint64_t));
+            if (encoder->dec64 == NULL) {
+                tc_encoder_free(encoder);
+                return NULL;
+            }
+            memset(encoder->dec64, 0xff,
+                   (size_t)(encoder->max_id + 1) * sizeof(uint64_t));
+            for (uint32_t i = 0; i < count; i++) {
+                encoder->dec64[token_ids[i]] =
+                    ((uint64_t)offsets[i] << 32) |
+                    (uint64_t)(offsets[i + 1] - offsets[i]);
+            }
+        }
     }
     encoder->dec_blob = tc_bpe_blob(encoder->bpe);
     return encoder;
@@ -168,8 +200,8 @@ void tc_encoder_free(tc_encoder *encoder) {
         return;
     }
     tc_bpe_free(encoder->bpe);
-    free(encoder->dec_offsets);
-    free(encoder->dec_lengths);
+    free(encoder->dec32);
+    free(encoder->dec64);
     tc_regex_free(encoder->regex);
     free(encoder);
 }
@@ -182,12 +214,70 @@ uint64_t tc_encoder_identity(const tc_encoder *encoder) {
     return encoder == NULL ? 0 : encoder->id;
 }
 
+int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
+                           size_t count, uint8_t *buffer, size_t capacity,
+                           size_t *out_len) {
+    size_t index;
+    size_t position = 0;
+
+    if (encoder == NULL || out_len == NULL || (count && ids == NULL) ||
+        (capacity && buffer == NULL)) {
+        return -1;
+    }
+    *out_len = 0;
+    if (encoder->dec_packed) {
+        for (index = 0; index < count; index++) {
+            uint32_t token_id = ids[index];
+            uint32_t entry;
+            uint32_t offset;
+            uint32_t length;
+            if (token_id > encoder->max_id) {
+                return -2;
+            }
+            entry = encoder->dec32[token_id];
+            if (entry == UINT32_MAX) {
+                return -2;
+            }
+            offset = entry & 0xffffffu;
+            length = entry >> 24;
+            if (length > capacity - position) {
+                return -3;
+            }
+            memcpy(buffer + position, encoder->dec_blob + offset, length);
+            position += length;
+        }
+    } else {
+        for (index = 0; index < count; index++) {
+            uint32_t token_id = ids[index];
+            uint64_t entry;
+            uint32_t offset;
+            uint32_t length;
+            if (token_id > encoder->max_id) {
+                return -2;
+            }
+            entry = encoder->dec64[token_id];
+            if (entry == UINT64_MAX) {
+                return -2;
+            }
+            offset = (uint32_t)(entry >> 32);
+            length = (uint32_t)entry;
+            if (length > capacity - position) {
+                return -3;
+            }
+            memcpy(buffer + position, encoder->dec_blob + offset, length);
+            position += length;
+        }
+    }
+    *out_len = position;
+    return 0;
+}
+
 int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
                       size_t count, uint8_t **out, size_t *out_len) {
     size_t capacity;
-    size_t index;
+    size_t length = 0;
     uint8_t *buffer;
-    size_t position = 0;
+    int result;
 
     if (encoder == NULL || out == NULL || out_len == NULL ||
         (count && ids == NULL)) {
@@ -196,9 +286,8 @@ int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
     *out = NULL;
     *out_len = 0;
     /*
-     * One pass instead of two: most byte-level BPE tokens are 1-4 bytes, so a
-     * 4-bytes-per-token estimate covers the common case and avoids a full
-     * table-lookup pass over the ids.  Grow only when a token is longer.
+     * Most byte-level BPE tokens are 1-4 bytes.  Start from a 4-bytes-per-token
+     * estimate and grow only when a token is longer.
      */
     if (count > (SIZE_MAX - 16) / 4) {
         return -1;
@@ -208,39 +297,32 @@ int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
     if (buffer == NULL) {
         return -1;
     }
-    for (index = 0; index < count; index++) {
-        uint32_t token_id = ids[index];
-        uint32_t length;
-        if (token_id > encoder->max_id ||
-            encoder->dec_offsets[token_id] == 0xffffffffu) {
-            free(buffer);
-            return -2;
+    for (;;) {
+        result = tc_encoder_decode_into(encoder, ids, count, buffer, capacity,
+                                        &length);
+        if (result != -3) {
+            break;
         }
-        length = encoder->dec_lengths[token_id];
-        if (length > capacity - position) {
-            size_t next = capacity;
-            uint8_t *grown;
-            while (next - position < length) {
-                if (next > (SIZE_MAX - 16) / 2) {
-                    free(buffer);
-                    return -1;
-                }
-                next *= 2;
-            }
-            grown = (uint8_t *)realloc(buffer, next);
+        if (capacity > (SIZE_MAX - 16) / 2) {
+            free(buffer);
+            return -1;
+        }
+        {
+            uint8_t *grown = (uint8_t *)realloc(buffer, capacity * 2);
             if (grown == NULL) {
                 free(buffer);
                 return -1;
             }
             buffer = grown;
-            capacity = next;
+            capacity *= 2;
         }
-        memcpy(buffer + position,
-               encoder->dec_blob + encoder->dec_offsets[token_id], length);
-        position += length;
+    }
+    if (result != 0) {
+        free(buffer);
+        return result;
     }
     *out = buffer;
-    *out_len = position;
+    *out_len = length;
     return 0;
 }
 
@@ -248,10 +330,11 @@ typedef struct {
     const tc_encoder *encoder;
     const uint8_t *text;
     tc_buffer *out;
+    tc_cache *cache;
     int error;
 } tc_encode_context;
 
-static int tc_encode_piece(void *raw, size_t start, size_t end) {
+static inline int tc_encode_piece(void *raw, size_t start, size_t end) {
     tc_encode_context *context = (tc_encode_context *)raw;
     size_t piece_length;
     size_t produced = 0;
@@ -260,15 +343,21 @@ static int tc_encode_piece(void *raw, size_t start, size_t end) {
         return 0;
     }
     piece_length = end - start;
-    if (tc_buffer_reserve(context->out,
-                          context->out->length + piece_length) != 0) {
-        context->error = -1;
-        return 1;
+    /* Single- and two-byte pieces are direct table lookups. */
+    if (piece_length <= 2 &&
+        tc_bpe_encode_trivial(context->encoder->bpe, context->text + start,
+                              piece_length,
+                              context->out->ids + context->out->length,
+                              context->out->capacity - context->out->length,
+                              &produced)) {
+        context->out->length += produced;
+        return 0;
     }
-    if (tc_cache_get(context->encoder->id, context->text + start, piece_length,
-                     context->out->ids + context->out->length,
-                     context->out->capacity - context->out->length,
-                     &produced)) {
+    /* The caller reserved room for the whole subject, so no per-piece grow. */
+    if (tc_cache_get_on(context->cache, context->text + start, piece_length,
+                        context->out->ids + context->out->length,
+                        context->out->capacity - context->out->length,
+                        &produced)) {
         context->out->length += produced;
         return 0;
     }
@@ -282,8 +371,8 @@ static int tc_encode_piece(void *raw, size_t start, size_t end) {
             return 1;
         }
     }
-    tc_cache_put(context->encoder->id, context->text + start, piece_length,
-                 context->out->ids + context->out->length, produced);
+    tc_cache_put_on(context->cache, context->text + start, piece_length,
+                    context->out->ids + context->out->length, produced);
     context->out->length += produced;
     return 0;
 }
@@ -299,11 +388,15 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
     context.encoder = encoder;
     context.text = text;
     context.out = out;
+    context.cache = tc_cache_acquire(encoder->id);
     context.error = 0;
     tc_cache_hint(encoder->id, length);
+    if (tc_buffer_reserve(out, out->length + length) != 0) {
+        return -1;
+    }
     if (encoder->fast_digits > 0) {
         size_t saved = out->length;
-        result = tc_fast_for_each(text, length, encoder->fast_digits,
+        result = tc_scan_for_each(text, length, encoder->fast_digits,
                                   tc_encode_piece, &context);
         if (result == 0) {
             return context.error;
@@ -411,16 +504,24 @@ finish:
 int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
                            size_t length, tc_buffer *out) {
     size_t produced = 0;
+    tc_cache *cache;
 
     if (encoder == NULL || out == NULL || (length && piece == NULL)) {
         return -1;
     }
+    if (length <= 2 &&
+        tc_bpe_encode_trivial(encoder->bpe, piece, length,
+                              out->ids + out->length,
+                              out->capacity - out->length, &produced)) {
+        out->length += produced;
+        return 0;
+    }
     if (tc_buffer_reserve(out, out->length + length) != 0) {
         return -1;
     }
-    if (tc_cache_get(encoder->id, piece, length,
-                     out->ids + out->length, out->capacity - out->length,
-                     &produced)) {
+    cache = tc_cache_acquire(encoder->id);
+    if (tc_cache_get_on(cache, piece, length, out->ids + out->length,
+                        out->capacity - out->length, &produced)) {
         out->length += produced;
         return 0;
     }
@@ -432,8 +533,7 @@ int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
             return result;
         }
     }
-    tc_cache_put(encoder->id, piece, length, out->ids + out->length,
-                 produced);
+    tc_cache_put_on(cache, piece, length, out->ids + out->length, produced);
     out->length += produced;
     return 0;
 }

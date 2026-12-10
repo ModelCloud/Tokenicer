@@ -73,6 +73,14 @@ int tc_encode_segments(const tc_encoder *encoder, const uint8_t *text,
 int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
                       size_t count, uint8_t **out, size_t *out_len);
 
+/*
+ * Decode into a caller-owned buffer.  Returns 0, -1, -2 (unknown id), or -3
+ * when `capacity` is too small; the caller can grow and retry.
+ */
+int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
+                           size_t count, uint8_t *buffer, size_t capacity,
+                           size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

@@ -49,6 +49,15 @@ int tc_bpe_lookup(const tc_bpe *table, const uint8_t *key, size_t length,
 int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
                   uint32_t *out, size_t out_cap, size_t *out_len);
 
+/*
+ * Fast path for 1- and 2-byte pieces, which dominate real text.  Returns 1 and
+ * writes the ids when no merge search is needed, 0 when the caller should use
+ * tc_bpe_encode instead.
+ */
+int tc_bpe_encode_trivial(const tc_bpe *table, const uint8_t *piece,
+                          size_t length, uint32_t *out, size_t out_cap,
+                          size_t *out_len);
+
 /* Span that caused the most recent -2 result on this thread. */
 const uint8_t *tc_bpe_last_missing(size_t *length);
 
