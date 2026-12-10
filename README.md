@@ -54,7 +54,7 @@ def prepare_inputs(model, tokenizer, prompts):
 
 ## Native GIL-free BPE engine
 
-The tiktoken-compatible `Encoding` uses a clean-room C engine that is compiled
+The tiktoken-compatible `Encoding` uses a native C engine that is compiled
 on first use into the JIT cache. Tokenicer publishes source wheels only, so
 nothing is compiled during `pip install`.
 
@@ -137,10 +137,9 @@ OpenAI, Shantanu Jain, and the tiktoken contributors developed the original toke
 
 ### Native engine algorithms
 
-Tokenicer's native engine is an independent clean-room implementation. These
-works informed its design; no source code was copied. The full list, including
-the GB/s engineering projects, is in
-[docs/native-engine.md](docs/native-engine.md#algorithm-credits).
+Tokenicer's native engine is an independent implementation. These works
+informed its design. The full list, including the GB/s engineering projects,
+is in [docs/native-engine.md](docs/native-engine.md#algorithm-credits).
 
 ```bibtex
 @inproceedings{kudo-richardson-2018-sentencepiece,

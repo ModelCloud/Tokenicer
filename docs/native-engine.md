@@ -1,6 +1,6 @@
 # Native tokenizer engine
 
-Tokenicer ships a clean-room C engine for byte-level BPE encoding. It is
+Tokenicer ships a native C engine for byte-level BPE encoding. It is
 compiled on first use into the same per-user JIT cache as the Cython kernels;
 Tokenicer publishes source wheels only and never compiles an extension during
 `pip install`.
@@ -227,7 +227,7 @@ objects, the adaptive piece cache, and the single-pass decoder.
 ## Algorithm credits
 
 Tokenicer's engine is an independent implementation. The following work
-informed the design; no source code was copied.
+informed the design.
 
 - **Byte-pair encoding.** Philip Gage, *A New Algorithm for Data Compression*,
   The C Users Journal, 1994. SentencePiece: Taku Kudo and John Richardson,

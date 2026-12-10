@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Compile the clean-room native BPE engine into the JIT cache.
+"""Compile the native BPE engine into the JIT cache.
 
 The engine consumes PyPcre's stable C ABI (``pcre/include/pypcre_abi.h``).  It
 does not link PCRE2 and does not compile or bind a regex engine of its own.
