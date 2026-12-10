@@ -16,7 +16,7 @@ dependencies = ["tokenizers>=0.23.1,<0.24"]
 
 [project.optional-dependencies]
 chat = ["jinja2>=3.1.6"]
-native = ["pypcre>=0.6.6", "Cython>=3.3.2,<4", "setuptools>=84.2.1,<85"]
+native = ["pypcre>=0.7.0", "Cython>=3.3.2,<4", "setuptools>=84.2.1,<85"]
 
 [project.urls]
 Homepage = "https://github.com/ModelCloud/Tokenicer"

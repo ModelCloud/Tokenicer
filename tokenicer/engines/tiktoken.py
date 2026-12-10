@@ -260,10 +260,8 @@ class Encoding:
         # Kimi's vocabulary uses Rust-style class intersection
         # (``[\p{Lu}&&[^\p{Han}]]``), which is rewritten for PCRE2.
         self._pat = pcre.compile(translated)
-        # PyPcre 0.6.6 has a quadratic finditer() path on non-ASCII subjects
-        # (fixed in ModelCloud/PyPcre#139).  The tiktoken patterns have no
-        # capture groups, so findall() returns the same full-match strings on
-        # the fast C path.
+        # The tiktoken patterns have no capture groups, so findall() returns
+        # the same full-match strings as finditer() on the fast C path.
         self._findall_full_matches = self._pat.groups == 0
         self._special_token_values = set(special_tokens.values())
         if "" in special_tokens:

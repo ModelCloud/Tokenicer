@@ -10,10 +10,10 @@ the reference token ids exactly (validated against `tiktoken` and the
 Tokenicer corpus), releases the GIL for every hot loop, and is safe to call
 from any number of threads at once.
 
-PyPcre 0.7.0 or newer enables the native engine: that release ships the
-`pypcre._abi` capsule and the `pcre/include/pypcre_abi.h` header the engine
-consumes. With an older PyPcre, Tokenicer falls back to the compiled Cython
-kernels.
+PyPcre 0.7.0 or newer is required: that release ships the `pypcre._abi`
+capsule and the `pcre/include/pypcre_abi.h` header the engine consumes. If the
+JIT build fails for another reason (no compiler, unsupported platform),
+Tokenicer falls back to the compiled Cython kernels.
 
 ## Design
 
@@ -186,6 +186,33 @@ checkpoint's merge priorities back to its token ids.
 The native decoder is a straight byte-concatenation pass with the GIL
 released; it is roughly 2x faster than the Rust 1.0rc decoder at every
 long-context size.
+
+### Why this can beat a general Rust tokenizer
+
+The comparison is deliberately narrow: byte-level BPE, the same vocabulary
+and pre-tokenizer, ID-only output, one thread. `tokenizers` 1.0rc is a
+general-purpose library. `encode()` builds an `Encoding` with offsets, type
+ids, attention and special-token masks, and runs a configurable
+normalizer/pre-tokenizer/model/post-processor pipeline. That fixed per-call
+work is why its 4 KiB number is dominated by setup rather than by per-byte
+cost, and why the relative gap there is the smallest in the table.
+
+At long context the per-byte work dominates, and the specialized path pulls
+further ahead:
+
+- PCRE2 JIT through PyPcre instead of the generic regex backend.
+- A thread-local piece cache, so repeated BPE pieces skip the merge loop.
+- Direct one-/two-byte rank tables and a compact heap merge.
+- No per-token object; the C path writes ids into a flat buffer.
+- Decode is a precomputed offset/length concatenation, not a decoder
+  pipeline.
+
+The encode lead is about 2.3x at 4 KiB and 3.3-3.6x from 128K to 1M. The
+decode lead is about 2.3x at long context, larger than encode's relative
+margin at small sizes because the reference decoder does more work per token.
+Neither result says the Rust library is slow: it is SOTA for its general
+feature set, and its batch pipeline amortizes per-document setup well. The
+specialized engine is faster for the ID-only workload LLM serving uses.
 
 ### Batched encode/decode
 
