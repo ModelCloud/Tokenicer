@@ -2,7 +2,7 @@
  * SPDX-FileCopyrightText: 2026 ModelCloud.ai
  * SPDX-License-Identifier: Apache-2.0
  *
- * CPython binding for the clean-room Tokenicer BPE engine.
+ * CPython binding for the Tokenicer BPE engine.
  *
  * Design rules:
  *   - The Python-visible object is immutable after __init__.
@@ -1019,7 +1019,7 @@ static PyModuleDef_Slot module_slots[] = {
 static struct PyModuleDef module_def = {
     PyModuleDef_HEAD_INIT,
     .m_name = "tokenicer._toknicer",
-    .m_doc = "Clean-room GIL-free Tokenicer BPE engine.",
+    .m_doc = "GIL-free Tokenicer BPE engine.",
     .m_size = 0,
     .m_methods = module_methods,
     .m_slots = module_slots,
