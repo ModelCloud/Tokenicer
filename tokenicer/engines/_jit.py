@@ -168,7 +168,7 @@ def native(config: EngineConfig):
                 )
         try:
             _native_backend = _build_native()
-        except (ImportError, OSError, RuntimeError) as exc:
+        except (AttributeError, ImportError, OSError, RuntimeError) as exc:
             logging.getLogger(__name__).warning(
                 "Native tokenizer engine unavailable, using compiled fallback: %s", exc
             )

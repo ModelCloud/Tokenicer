@@ -10,9 +10,10 @@ the reference token ids exactly (validated against `tiktoken` and the
 Tokenicer corpus), releases the GIL for every hot loop, and is safe to call
 from any number of threads at once.
 
-PyPcre 0.7.0 or newer is required: that release ships the `pypcre._abi`
-capsule and the `pcre/include/pypcre_abi.h` header the engine consumes. If the
-ABI is unavailable, Tokenicer falls back to the compiled Cython kernels.
+PyPcre 0.7.0 or newer enables the native engine: that release ships the
+`pypcre._abi` capsule and the `pcre/include/pypcre_abi.h` header the engine
+consumes. With an older PyPcre, Tokenicer falls back to the compiled Cython
+kernels.
 
 ## Design
 
