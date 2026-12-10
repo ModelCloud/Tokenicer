@@ -177,30 +177,28 @@ Encode (ms):
 
 | Batch | Tokenicer | Tokenicer 1 thread | tiktoken | HF Rust 1.0rc |
 | --- | ---: | ---: | ---: | ---: |
-| 256 x 4 KiB | 6.6 | 16.0 | 46.2 | **6.2** |
-| 64 x 16 KiB | 8.1 | 16.9 | 47.4 | **6.3** |
-| 16 x 64 KiB | 9.9 | 17.5 | 63.6 | **9.7** |
-| 4 x 256 KiB | **9.1** | 17.1 | 64.7 | 9.7 |
-| 1 x 1 MiB | **19.8** | 19.8 | 126.7 | 30.7 |
+| 256 x 4 KiB | **2.27** | 7.64 | 44.2 | 5.57 |
+| 64 x 16 KiB | **3.44** | 8.40 | 55.9 | 5.48 |
+| 16 x 64 KiB | **4.86** | 8.82 | 54.6 | 8.22 |
+| 4 x 256 KiB | **5.49** | 9.16 | 70.6 | 9.80 |
+| 1 x 1 MiB | **11.06** | 11.08 | 126.5 | 30.88 |
 
 Decode (ms):
 
 | Batch | Tokenicer | Tokenicer 1 thread | tiktoken | HF Rust 1.0rc |
 | --- | ---: | ---: | ---: | ---: |
-| 256 x 4 KiB | **4.25** | 4.69 | 23.8 | 11.2 |
-| 64 x 16 KiB | **4.13** | 4.87 | 25.3 | 12.3 |
-| 16 x 64 KiB | **4.09** | 5.79 | 27.3 | 12.9 |
-| 4 x 256 KiB | **4.55** | 4.59 | 26.7 | 9.27 |
-| 1 x 1 MiB | **6.20** | 6.19 | 40.4 | 13.0 |
+| 256 x 4 KiB | **2.49** | 4.52 | 19.9 | 10.3 |
+| 64 x 16 KiB | **2.86** | 4.83 | 22.0 | 11.7 |
+| 16 x 64 KiB | **3.19** | 5.85 | 24.6 | 12.3 |
+| 4 x 256 KiB | **4.47** | 4.47 | 24.3 | 8.83 |
+| 1 x 1 MiB | **6.04** | 6.05 | 40.6 | 12.1 |
 
-HF's batch path is still faster for many medium documents; Tokenicer wins
-when the batch is a few large documents or one long document, and on every
-decode case. For few large documents the engine now splits at exact
-pre-tokenizer piece boundaries, encodes contiguous piece runs in parallel,
-and concatenates the ids in order. The split points are match boundaries, so
-the token ids are unchanged. The atomic range-claim pool, one-arena batch
-output, streaming PyPcre callback, and piece-run split closed the large-
-document gap (4 x 256 KiB: 17.2 ms to 9.1 ms) without changing token ids.
+Tokenicer now wins every encode and decode case in this table, including the
+many-medium-document batches that the Rust batch pipeline previously led.
+For few large documents the engine splits at exact pre-tokenizer piece
+boundaries, encodes contiguous piece runs in parallel, and concatenates the
+ids in order. The split points are match boundaries, so the token ids are
+unchanged.
 The fan-out is size-aware: many small documents use the 8-worker default,
 medium documents widen to 32 workers, and large documents keep several
 documents per worker so each thread-local piece cache stays warm.
