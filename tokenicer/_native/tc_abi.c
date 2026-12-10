@@ -1,0 +1,120 @@
+/*
+ * SPDX-FileCopyrightText: 2026 ModelCloud.ai
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Public C ABI table.  Every entry validates its arguments so a consumer
+ * cannot hand the engine a NULL pointer or a half-initialized buffer.
+ */
+
+#include <stdlib.h>
+
+#include "tc_abi.h"
+#include "tc_encoder.h"
+#include "tc_parallel.h"
+
+static tokenicer_encoder *tc_abi_create(const char *pattern,
+                                        size_t pattern_length,
+                                        const uint8_t *blob,
+                                        size_t blob_length,
+                                        const uint32_t *offsets, uint32_t count,
+                                        const uint32_t *ranks,
+                                        const uint32_t *token_ids, char *errbuf,
+                                        size_t errcap) {
+    if (pattern == NULL || count == 0 || offsets == NULL || ranks == NULL ||
+        token_ids == NULL || (blob_length && blob == NULL)) {
+        if (errbuf != NULL && errcap != 0) {
+            errbuf[0] = '\0';
+        }
+        return NULL;
+    }
+    return (tokenicer_encoder *)tc_encoder_create(
+        pattern, pattern_length, blob, blob_length, offsets, count, ranks,
+        token_ids, errbuf, errcap);
+}
+
+static void tc_abi_destroy(tokenicer_encoder *encoder) {
+    tc_encoder_free((tc_encoder *)encoder);
+}
+
+static int tc_abi_encode(const tokenicer_encoder *encoder, const uint8_t *text,
+                         size_t length, tokenicer_buffer *out) {
+    tc_buffer buffer;
+    size_t saved;
+    int result;
+
+    if (out == NULL || (length && text == NULL)) {
+        return -1;
+    }
+    buffer.ids = out->ids;
+    buffer.length = out->length;
+    buffer.capacity = out->capacity;
+    saved = buffer.length;
+    result = tc_encode_ordinary((const tc_encoder *)encoder, text, length,
+                                &buffer);
+    if (result != 0) {
+        buffer.length = saved;
+    }
+    out->ids = buffer.ids;
+    out->length = buffer.length;
+    out->capacity = buffer.capacity;
+    return result;
+}
+
+static int tc_abi_encode_batch(const tokenicer_encoder *encoder,
+                               const uint8_t *const *texts,
+                               const size_t *lengths, size_t count,
+                               int threads, tokenicer_batch *out) {
+    return tc_encode_batch((const tc_encoder *)encoder, texts, lengths, count,
+                           threads, (tc_batch *)out);
+}
+
+static int tc_abi_decode(const tokenicer_encoder *encoder, const uint32_t *ids,
+                         size_t count, uint8_t *buffer, size_t capacity,
+                         size_t *out_len) {
+    return tc_encoder_decode_into((const tc_encoder *)encoder, ids, count,
+                                  buffer, capacity, out_len);
+}
+
+static void tc_abi_buffer_free(tokenicer_buffer *buffer) {
+    if (buffer == NULL) {
+        return;
+    }
+    free(buffer->ids);
+    buffer->ids = NULL;
+    buffer->length = 0;
+    buffer->capacity = 0;
+}
+
+static void tc_abi_batch_free(tokenicer_batch *batch) {
+    tc_batch_free((tc_batch *)batch);
+}
+
+static uint32_t tc_abi_max_id(const tokenicer_encoder *encoder) {
+    return tc_encoder_max_id((const tc_encoder *)encoder);
+}
+
+static int tc_abi_default_threads(void) {
+    return tc_default_threads();
+}
+
+/*
+ * The table is immutable and lives for the lifetime of the shared object.
+ * Keeping it out of the module state means a consumer can cache the pointer
+ * for as long as it holds the capsule reference.
+ */
+static const TokenicerApi tc_abi = {
+    TOKENICER_ABI_VERSION,
+    tc_abi_create,
+    tc_abi_destroy,
+    tc_abi_encode,
+    tc_abi_encode_batch,
+    tc_abi_decode,
+    tc_abi_buffer_free,
+    tc_abi_batch_free,
+    tc_abi_max_id,
+    tc_abi_default_threads,
+};
+
+const TokenicerApi *tc_abi_table(void) {
+    return &tc_abi;
+}

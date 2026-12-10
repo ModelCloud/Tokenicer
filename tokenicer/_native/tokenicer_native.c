@@ -30,9 +30,11 @@
 #include "tc_cache.h"
 #include "tc_parallel.h"
 #include "tc_regex.h"
+#include "tc_abi.h"
 #include "pypcre_abi.h"
 
-#define TC_ABI_VERSION 1
+/* The module and the published C ABI share one version number. */
+#define TC_ABI_VERSION TOKENICER_ABI_VERSION
 
 /*
  * Shared, immortal PyLong objects for token ids.
@@ -370,319 +372,17 @@ static PyObject *TcEncoder_encode_single_piece(TcEncoderObject *self,
     return list;
 }
 
-typedef struct {
-    const tc_encoder *encoder;
-    const uint8_t *const *texts;
-    const size_t *lengths;
-    tc_buffer *buffers;
-    _Atomic int *status;
-} TcBatchContext;
-
-static void tc_batch_worker(void *raw, size_t index) {
-    TcBatchContext *context = (TcBatchContext *)raw;
-
-    if (atomic_load_explicit(context->status, memory_order_relaxed)) {
-        return;
-    }
-    {
-        int result = tc_encode_ordinary(context->encoder,
-                                        context->texts[index],
-                                        context->lengths[index],
-                                        &context->buffers[index]);
-        if (result != 0) {
-            atomic_store_explicit(context->status, result,
-                                  memory_order_relaxed);
-        }
-    }
-}
-
-typedef struct {
-    size_t doc;
-    size_t first_piece;
-    size_t last_piece;
-    tc_buffer *buffer;
-} TcRunTask;
-
-typedef struct {
-    const tc_encoder *encoder;
-    const uint8_t *const *texts;
-    const size_t *lengths;
-    const tc_segment *pieces;
-    const size_t *piece_offsets;
-    const TcRunTask *tasks;
-    _Atomic int *status;
-} TcRunContext;
-
-typedef struct {
-    const tc_encoder *encoder;
-    const uint8_t *const *texts;
-    const size_t *lengths;
-    tc_segment *pieces;
-    const size_t *piece_offsets;
-    size_t *piece_counts;
-    _Atomic int *status;
-} TcSplitContext;
-
-static void tc_split_worker(void *raw, size_t index) {
-    TcSplitContext *context = (TcSplitContext *)raw;
-    size_t used = 0;
-
-    if (atomic_load_explicit(context->status, memory_order_relaxed)) {
-        return;
-    }
-    if (tc_encode_segments(context->encoder, context->texts[index],
-                           context->lengths[index], 1,
-                           context->pieces + context->piece_offsets[index],
-                           context->lengths[index] + 2, &used) != 0) {
-        atomic_store_explicit(context->status, -1, memory_order_relaxed);
-        return;
-    }
-    context->piece_counts[index] = used;
-}
-
-static void tc_run_worker(void *raw, size_t index) {
-    TcRunContext *context = (TcRunContext *)raw;
-    const TcRunTask *task = &context->tasks[index];
-    size_t offset = context->piece_offsets[task->doc];
-    size_t piece;
-
-    if (atomic_load_explicit(context->status, memory_order_relaxed)) {
-        return;
-    }
-    tc_cache_hint(tc_encoder_identity(context->encoder),
-                  context->lengths[task->doc]);
-    for (piece = task->first_piece; piece < task->last_piece; piece++) {
-        const tc_segment *range = &context->pieces[offset + piece];
-        int result = tc_encode_single_piece(
-            context->encoder, context->texts[task->doc] + range->start,
-            range->end - range->start, task->buffer);
-        if (result != 0) {
-            atomic_store_explicit(context->status, result,
-                                  memory_order_relaxed);
-            return;
-        }
-    }
-}
-
-/*
- * Few large documents cannot fill the pool by document alone.  Run the
- * pre-tokenizer once, then encode contiguous runs of pieces in parallel.
- * Splitting at exact piece boundaries preserves the token ids.
- */
-static PyObject *tc_encode_batch_segmented(TcEncoderObject *self,
-                                           const uint8_t **texts,
-                                           const size_t *lengths,
-                                           Py_ssize_t count,
-                                           size_t total_bytes, int threads) {
-    PyObject *result = NULL;
-    tc_segment *pieces = NULL;
-    size_t *piece_offsets = NULL;
-    size_t *piece_counts = NULL;
-    TcRunTask *tasks = NULL;
-    tc_buffer *buffers = NULL;
-    uint32_t *run_arena = NULL;
-    uint32_t *doc_arena = NULL;
-    size_t total_pieces = 0;
-    size_t max_pieces = 0;
-    size_t total_runs = 0;
-    size_t arena_offset = 0;
-    size_t doc_offset = 0;
-    size_t pieces_per_run;
-    Py_ssize_t doc;
-    size_t index;
-    _Atomic int status;
-
-    if (count < 1 || threads < 2) {
-        return NULL;
-    }
-    pieces_per_run = (total_bytes / 4) / ((size_t)threads * 2);
-    if (pieces_per_run < 64) {
-        pieces_per_run = 64;
-    } else if (pieces_per_run > 1024) {
-        pieces_per_run = 1024;
-    }
-
-    piece_offsets = (size_t *)calloc((size_t)count, sizeof(*piece_offsets));
-    piece_counts = (size_t *)calloc((size_t)count, sizeof(*piece_counts));
-    if (piece_offsets == NULL || piece_counts == NULL) {
-        PyErr_NoMemory();
-        goto done;
-    }
-    for (doc = 0; doc < count; doc++) {
-        size_t limit = lengths[doc] + 2;
-        piece_offsets[doc] = max_pieces;
-        max_pieces += limit;
-    }
-    if (max_pieces == 0) {
-        PyErr_NoMemory();
-        goto done;
-    }
-    pieces = (tc_segment *)calloc(max_pieces, sizeof(*pieces));
-    if (pieces == NULL) {
-        PyErr_NoMemory();
-        goto done;
-    }
-
-    {
-        _Atomic int split_status;
-        TcSplitContext split;
-        atomic_init(&split_status, 0);
-        split.encoder = self->encoder;
-        split.texts = texts;
-        split.lengths = lengths;
-        split.pieces = pieces;
-        split.piece_offsets = piece_offsets;
-        split.piece_counts = piece_counts;
-        split.status = &split_status;
-        Py_BEGIN_ALLOW_THREADS
-        (void)tc_parallel_for((size_t)count, threads, tc_split_worker, &split,
-                              &split_status);
-        Py_END_ALLOW_THREADS
-        if (atomic_load_explicit(&split_status, memory_order_relaxed)) {
-            PyErr_SetString(PyExc_RuntimeError,
-                            "tokenizer piece split failed");
-            goto done;
-        }
-    }
-    for (doc = 0; doc < count; doc++) {
-        total_pieces += piece_counts[doc];
-    }
-    if (total_pieces == 0) {
-        PyErr_SetString(PyExc_RuntimeError,
-                        "tokenizer piece split produced no work");
-        goto done;
-    }
-
-    for (doc = 0; doc < count; doc++) {
-        total_runs += (piece_counts[doc] + pieces_per_run - 1) / pieces_per_run;
-    }
-    if (total_runs == 0) {
-        PyErr_SetString(PyExc_RuntimeError,
-                        "tokenizer piece split produced no runs");
-        goto done;
-    }
-
-    tasks = (TcRunTask *)calloc(total_runs, sizeof(*tasks));
-    buffers = (tc_buffer *)calloc(total_runs, sizeof(*buffers));
-    run_arena =
-        (uint32_t *)malloc((total_bytes ? total_bytes : 1) * sizeof(uint32_t));
-    if (tasks == NULL || buffers == NULL || run_arena == NULL) {
-        PyErr_NoMemory();
-        goto done;
-    }
-
-    index = 0;
-    for (doc = 0; doc < count; doc++) {
-        size_t first = 0;
-        size_t offset = piece_offsets[doc];
-        while (first < piece_counts[doc]) {
-            size_t last = first + pieces_per_run;
-            size_t capacity;
-            if (last > piece_counts[doc]) {
-                last = piece_counts[doc];
-            }
-            capacity = pieces[offset + last - 1].end -
-                       pieces[offset + first].start;
-            tasks[index].doc = (size_t)doc;
-            tasks[index].first_piece = first;
-            tasks[index].last_piece = last;
-            tasks[index].buffer = &buffers[index];
-            buffers[index].ids = run_arena + arena_offset;
-            buffers[index].capacity = capacity;
-            buffers[index].length = 0;
-            arena_offset += capacity;
-            index++;
-            first = last;
-        }
-    }
-
-    atomic_init(&status, 0);
-    {
-        TcRunContext context;
-        context.encoder = self->encoder;
-        context.texts = texts;
-        context.lengths = lengths;
-        context.pieces = pieces;
-        context.piece_offsets = piece_offsets;
-        context.tasks = tasks;
-        context.status = &status;
-        Py_BEGIN_ALLOW_THREADS
-        (void)tc_parallel_for(total_runs, threads, tc_run_worker, &context,
-                              &status);
-        Py_END_ALLOW_THREADS
-    }
-    if (atomic_load_explicit(&status, memory_order_relaxed)) {
-        tc_error_from_code(atomic_load_explicit(&status, memory_order_relaxed));
-        goto done;
-    }
-
-    doc_arena =
-        (uint32_t *)malloc((total_bytes ? total_bytes : 1) * sizeof(uint32_t));
-    if (doc_arena == NULL) {
-        PyErr_NoMemory();
-        goto done;
-    }
-    result = PyList_New(count);
-    if (result == NULL) {
-        goto done;
-    }
-    index = 0;
-    for (doc = 0; doc < count; doc++) {
-        tc_buffer output;
-        size_t first = 0;
-        output.ids = doc_arena + doc_offset;
-        output.length = 0;
-        output.capacity = lengths[doc];
-        while (first < piece_counts[doc]) {
-            tc_buffer *run = &buffers[index++];
-            if (run->length > output.capacity - output.length) {
-                Py_CLEAR(result);
-                PyErr_SetString(PyExc_RuntimeError,
-                                "tokenizer run output overflow");
-                goto done;
-            }
-            memcpy(output.ids + output.length, run->ids,
-                   run->length * sizeof(uint32_t));
-            output.length += run->length;
-            first += pieces_per_run;
-        }
-        {
-            PyObject *ids = tc_ids_to_list(self, output.ids, output.length);
-            if (ids == NULL) {
-                Py_CLEAR(result);
-                goto done;
-            }
-            PyList_SET_ITEM(result, doc, ids);
-        }
-        doc_offset += lengths[doc];
-    }
-
-done:
-    free(pieces);
-    free(piece_offsets);
-    free(piece_counts);
-    free(tasks);
-    free(buffers);
-    free(run_arena);
-    free(doc_arena);
-    return result;
-}
-
 static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     PyObject *texts_obj;
     int threads = 0;
     PyObject *sequence;
     Py_ssize_t count;
     Py_ssize_t index;
-    size_t total_bytes = 0;
     const uint8_t **texts = NULL;
     size_t *lengths = NULL;
-    tc_buffer *buffers = NULL;
-    uint32_t *arena = NULL;
+    tc_batch batch;
     PyObject *result = NULL;
-    TcBatchContext context;
-    _Atomic int status;
-    int arena_external = 0;
+    int status;
 
     if (!PyArg_ParseTuple(args, "O|i", &texts_obj, &threads)) {
         return NULL;
@@ -702,8 +402,7 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     }
     texts = (const uint8_t **)calloc((size_t)count, sizeof(*texts));
     lengths = (size_t *)calloc((size_t)count, sizeof(*lengths));
-    buffers = (tc_buffer *)calloc((size_t)count, sizeof(*buffers));
-    if (texts == NULL || lengths == NULL || buffers == NULL) {
+    if (texts == NULL || lengths == NULL) {
         PyErr_NoMemory();
         goto done;
     }
@@ -721,118 +420,34 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
         }
         texts[index] = (const uint8_t *)text;
         lengths[index] = (size_t)length;
-        total_bytes += (size_t)length;
-        tc_buffer_init(&buffers[index]);
     }
-    /*
-     * One token is at least one byte, so total_bytes is a safe upper bound.
-     * Give every item a slice of one arena instead of allocating a buffer per
-     * item; this removes per-item malloc/realloc from the batch hot path.
-     */
-    {
-        tc_decode_scratch *scratch = tc_decode_scratch_get();
-        if (scratch == NULL ||
-            tc_scratch_ids_reserve(scratch, total_bytes ? total_bytes : 1) !=
-                0) {
-            PyErr_NoMemory();
-            goto done;
-        }
-        arena = scratch->ids;
-        arena_external = 1;
-    }
-    {
-        size_t arena_offset = 0;
-        for (index = 0; index < count; index++) {
-            buffers[index].ids = arena + arena_offset;
-            buffers[index].capacity = lengths[index];
-            buffers[index].length = 0;
-            arena_offset += lengths[index];
-        }
-    }
-    if (threads <= 0) {
-        /*
-         * Auto mode: a few small items are faster inline than paying for
-         * worker wake-up and cache traffic, but a few large items still
-         * benefit from parallel work.  Batches of large documents also
-         * benefit from a wider fan-out than the small-document default.
-         */
-        if (count < 2 || (count < 8 && total_bytes < 65536)) {
-            threads = 1;
-        } else {
-            size_t average = total_bytes / (size_t)count;
-            int optimal = tc_default_threads();
-            if (average >= 65536 && count <= 8) {
-                /* Few large documents: the piece-run split needs a wider
-                 * pool than the document count. */
-                optimal = tc_default_threads();
-            } else if (average >= 32768) {
-                /* Each worker should keep several documents in its cache. */
-                optimal = count < 4 ? (int)count : 4;
-            } else if (average >= 8192) {
-                /* Medium documents: more workers win despite colder caches. */
-                int wide = tc_cpu_count();
-                if (wide > 32) {
-                    wide = 32;
-                }
-                if (wide > optimal) {
-                    optimal = wide;
-                }
-            }
-            threads = optimal;
-        }
-    }
-    /*
-     * Few large documents cannot fill the pool by document alone.  Split
-     * them at exact piece boundaries so the BPE/cache work fans out.
-     */
-    if (threads >= 2 && count <= 8 && count < (Py_ssize_t)threads &&
-        total_bytes / (size_t)count >= 65536) {
-        result = tc_encode_batch_segmented(self, texts, lengths, count,
-                                           total_bytes, threads);
-        goto done;
-    }
-    if (threads > (int)count) {
-        threads = (int)count;
-    }
-    atomic_init(&status, 0);
-    context.encoder = self->encoder;
-    context.texts = texts;
-    context.lengths = lengths;
-    context.buffers = buffers;
-    context.status = &status;
     Py_BEGIN_ALLOW_THREADS
-    (void)tc_parallel_for((size_t)count, threads, tc_batch_worker, &context,
-                          &status);
+    status = tc_encode_batch(self->encoder, texts, lengths, (size_t)count,
+                             threads, &batch);
     Py_END_ALLOW_THREADS
-    if (atomic_load_explicit(&status, memory_order_relaxed)) {
-        tc_error_from_code(atomic_load_explicit(&status, memory_order_relaxed));
+    if (status != 0) {
+        tc_error_from_code(status);
         goto done;
     }
     result = PyList_New(count);
     if (result == NULL) {
+        tc_batch_free(&batch);
         goto done;
     }
     for (index = 0; index < count; index++) {
-        PyObject *ids =
-            tc_ids_to_list(self, buffers[index].ids, buffers[index].length);
+        PyObject *ids = tc_ids_to_list(self, batch.ids + batch.offsets[index],
+                                       batch.counts[index]);
         if (ids == NULL) {
             Py_CLEAR(result);
-            goto done;
+            break;
         }
         PyList_SET_ITEM(result, index, ids);
     }
+    tc_batch_free(&batch);
 
 done:
-    if (arena != NULL && !arena_external) {
-        free(arena);
-    } else if (arena == NULL && buffers != NULL) {
-        for (index = 0; index < count; index++) {
-            tc_buffer_free(&buffers[index]);
-        }
-    }
-    free(buffers);
-    free(lengths);
     free(texts);
+    free(lengths);
     Py_DECREF(sequence);
     return result;
 }
@@ -1134,6 +749,11 @@ static PyMethodDef module_methods[] = {
     {NULL, NULL, 0, NULL},
 };
 
+static void tc_abi_capsule_destroy(PyObject *capsule) {
+    PyObject *module = (PyObject *)PyCapsule_GetContext(capsule);
+    Py_XDECREF(module);
+}
+
 static int module_exec(PyObject *module) {
     PyObject *pypcre;
     PyObject *capsule;
@@ -1166,6 +786,28 @@ static int module_exec(PyObject *module) {
         Py_DECREF(&TcEncoderType);
         return -1;
    }
+    {
+        /*
+         * Publish the C ABI.  The capsule owns a module reference so the
+         * shared object stays mapped while a consumer holds the capsule.
+         */
+        PyObject *abi = PyCapsule_New((void *)tc_abi_table(),
+                                      TOKENICER_ABI_CAPSULE,
+                                      tc_abi_capsule_destroy);
+        if (abi == NULL) {
+            return -1;
+        }
+        Py_INCREF(module);
+        if (PyCapsule_SetContext(abi, module) != 0) {
+            Py_DECREF(module);
+            Py_DECREF(abi);
+            return -1;
+        }
+        if (PyModule_AddObject(module, "_abi", abi) < 0) {
+            Py_DECREF(abi);
+            return -1;
+        }
+    }
     return 0;
 }
 

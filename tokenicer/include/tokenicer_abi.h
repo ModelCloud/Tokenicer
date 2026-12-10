@@ -1,0 +1,132 @@
+/*
+ * SPDX-FileCopyrightText: 2026 ModelCloud.ai
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Stable C ABI for calling Tokenicer's native BPE engine from another
+ * CPython extension, without going through Python objects.
+ *
+ * Obtain the API table from the ``tokenicer._abi`` PyCapsule:
+ *
+ *     PyObject *capsule = PyObject_GetAttrString(tokenicer_module, "_abi");
+ *     const TokenicerApi *api =
+ *         PyCapsule_GetPointer(capsule, TOKENICER_ABI_CAPSULE);
+ *
+ * Keep a reference to the capsule for as long as you use the table: the
+ * capsule owns the module reference that keeps this shared object mapped.
+ *
+ * Every function is safe to call without the GIL.  An encoder is immutable
+ * after creation and may be shared by any number of threads.  Output buffers
+ * belong to the caller and are never retained by the library.
+ */
+
+#ifndef TOKENICER_ABI_H
+#define TOKENICER_ABI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define TOKENICER_ABI_VERSION 1
+#define TOKENICER_ABI_CAPSULE "tokenicer._abi"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct tokenicer_encoder tokenicer_encoder;
+
+/* Caller-owned growable id buffer.  Free with ``buffer_free``. */
+typedef struct {
+    uint32_t *ids;
+    size_t length;
+    size_t capacity;
+} tokenicer_buffer;
+
+/*
+ * Flat batch result.  Item i occupies
+ * ``ids[offsets[i] .. offsets[i] + counts[i])``.
+ *
+ * ``offsets`` has ``count + 1`` entries, so ``offsets[count]`` is the total
+ * number of ids.  Free with ``batch_free``.
+ */
+typedef struct {
+    uint32_t *ids;
+    size_t *offsets;
+    size_t *counts;
+    size_t count;
+} tokenicer_batch;
+
+typedef struct {
+    int version;
+
+    /*
+     * Build an encoder.
+     *
+     *   pattern/pattern_length  UTF-8 pre-tokenizer regex (PCRE2 syntax)
+     *   blob/blob_length        concatenated token bytes
+     *   offsets                 count + 1 byte offsets into ``blob``
+     *   ranks                   merge priority per token
+     *   token_ids               emitted id per token
+     *
+     * ``offsets``, ``ranks`` and ``token_ids`` are uint32 arrays.  Every
+     * buffer is copied; the caller may free them immediately.
+     *
+     * Returns NULL on invalid input or allocation failure.  When ``errbuf``
+     * is supplied it receives a NUL-terminated diagnostic.
+     */
+    tokenicer_encoder *(*create)(const char *pattern, size_t pattern_length,
+                                 const uint8_t *blob, size_t blob_length,
+                                 const uint32_t *offsets, uint32_t count,
+                                 const uint32_t *ranks,
+                                 const uint32_t *token_ids, char *errbuf,
+                                 size_t errcap);
+
+    void (*destroy)(tokenicer_encoder *encoder);
+
+    /*
+     * Encode ordinary text (special-token spellings are plain text).
+     *
+     * Appends to ``out`` and grows it as needed.  Returns 0, -1 on allocation
+     * failure, or -2 when the vocabulary cannot represent a byte span.  On
+     * failure ``out`` is left unchanged.
+     */
+    int (*encode)(const tokenicer_encoder *encoder, const uint8_t *text,
+                  size_t length, tokenicer_buffer *out);
+
+    /*
+     * Encode ``count`` documents.
+     *
+     * ``threads`` <= 0 picks the optimal fan-out, 1 runs inline, and larger
+     * values are honored up to ``count``.  Returns 0, -1 on allocation
+     * failure, or -2 on an unrepresentable byte span.  ``out`` is zeroed on
+     * failure.
+     */
+    int (*encode_batch)(const tokenicer_encoder *encoder,
+                        const uint8_t *const *texts, const size_t *lengths,
+                        size_t count, int threads, tokenicer_batch *out);
+
+    /*
+     * Decode ``count`` ids into a caller-owned buffer.
+     *
+     * Returns 0 and sets ``*out_len``; -1 on invalid arguments; -2 when an id
+     * is not in the mergeable vocabulary; -3 when ``capacity`` is too small,
+     * in which case the caller grows the buffer and retries.
+     */
+    int (*decode)(const tokenicer_encoder *encoder, const uint32_t *ids,
+                  size_t count, uint8_t *buffer, size_t capacity,
+                  size_t *out_len);
+
+    void (*buffer_free)(tokenicer_buffer *buffer);
+    void (*batch_free)(tokenicer_batch *batch);
+
+    /* Largest id the vocabulary can emit (0 for an empty table). */
+    uint32_t (*max_id)(const tokenicer_encoder *encoder);
+
+    /* Optimal batch worker count for this host (at least 1). */
+    int (*default_threads)(void);
+} TokenicerApi;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TOKENICER_ABI_H */

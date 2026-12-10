@@ -1,0 +1,421 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the published C ABI from a real CPython extension.
+
+The probe is compiled against ``tokenicer/include/tokenicer_abi.h`` and gets
+the API table from the ``tokenicer.abi()`` capsule, which is exactly how a
+third-party extension is expected to consume it.
+"""
+
+from __future__ import annotations
+
+import array
+import shutil
+import subprocess
+import sys
+import sysconfig
+import textwrap
+from pathlib import Path
+
+import pytest
+
+import tokenicer
+from tokenicer.engines import Encoding, EngineConfig
+from tokenicer.engines._jit import native
+
+pytestmark = pytest.mark.skipif(
+    native(EngineConfig()) is None, reason="native tokenizer engine is unavailable"
+)
+
+_PROBE = textwrap.dedent(
+    r"""
+    #define PY_SSIZE_T_CLEAN
+    #include <Python.h>
+    #include "tokenicer_abi.h"
+
+    static int append_ids(PyObject *list, const uint32_t *ids, size_t count) {
+        size_t i;
+        for (i = 0; i < count; i++) {
+            PyObject *value = PyLong_FromUnsignedLong((unsigned long)ids[i]);
+            if (value == NULL) {
+                return -1;
+            }
+            if (PyList_Append(list, value) < 0) {
+                Py_DECREF(value);
+                return -1;
+            }
+            Py_DECREF(value);
+        }
+        return 0;
+    }
+
+    static const TokenicerApi *get_api(PyObject *capsule) {
+        const TokenicerApi *api =
+            (const TokenicerApi *)PyCapsule_GetPointer(capsule, TOKENICER_ABI_CAPSULE);
+        if (api == NULL) {
+            return NULL;
+        }
+        if (api->version != TOKENICER_ABI_VERSION) {
+            PyErr_SetString(PyExc_RuntimeError, "unexpected ABI version");
+            return NULL;
+        }
+        return api;
+    }
+
+    static PyObject *probe_roundtrip(PyObject *self, PyObject *args) {
+        PyObject *capsule, *pattern_obj, *texts_obj, *seq = NULL;
+        PyObject *single = NULL, *batch = NULL, *decoded = NULL, *result = NULL;
+        Py_buffer blob, offsets, ranks, ids;
+        const char *pattern;
+        Py_ssize_t pattern_length;
+        const TokenicerApi *api = NULL;
+        tokenicer_encoder *encoder = NULL;
+        tokenicer_buffer buffer = {0};
+        tokenicer_batch flat = {0};
+        const uint8_t **texts = NULL;
+        size_t *lengths = NULL;
+        Py_ssize_t count = 0, index;
+        uint32_t vocabulary;
+        uint8_t *decode_buffer = NULL;
+        size_t decode_capacity = 0;
+        char error[256];
+        int threads = 0;
+        int rc;
+
+        (void)self;
+        if (!PyArg_ParseTuple(args, "OOy*y*y*y*Oi", &capsule, &pattern_obj,
+                              &blob, &offsets, &ranks, &ids, &texts_obj,
+                              &threads)) {
+            return NULL;
+        }
+        pattern = PyUnicode_AsUTF8AndSize(pattern_obj, &pattern_length);
+        if (pattern == NULL) {
+            goto done;
+        }
+        if (offsets.len < 8 || offsets.len % 4 != 0) {
+            PyErr_SetString(PyExc_ValueError, "bad offsets buffer");
+            goto done;
+        }
+        vocabulary = (uint32_t)(offsets.len / 4) - 1;
+        if (ranks.len != (Py_ssize_t)vocabulary * 4 ||
+            ids.len != (Py_ssize_t)vocabulary * 4) {
+            PyErr_SetString(PyExc_ValueError, "ranks/ids must match offsets");
+            goto done;
+        }
+        api = get_api(capsule);
+        if (api == NULL) {
+            goto done;
+        }
+        error[0] = '\0';
+        encoder = api->create(pattern, (size_t)pattern_length, blob.buf,
+                              (size_t)blob.len, offsets.buf, vocabulary,
+                              ranks.buf, ids.buf, error, sizeof(error));
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError,
+                            error[0] ? error : "create failed");
+            goto done;
+        }
+        seq = PySequence_Fast(texts_obj, "texts must be a sequence");
+        if (seq == NULL) {
+            goto done;
+        }
+        count = PySequence_Fast_GET_SIZE(seq);
+        texts = (const uint8_t **)calloc((size_t)(count ? count : 1),
+                                         sizeof(*texts));
+        lengths = (size_t *)calloc((size_t)(count ? count : 1),
+                                   sizeof(*lengths));
+        if (texts == NULL || lengths == NULL) {
+            PyErr_NoMemory();
+            goto done;
+        }
+        for (index = 0; index < count; index++) {
+            Py_ssize_t length = 0;
+            const char *text = PyUnicode_AsUTF8AndSize(
+                PySequence_Fast_GET_ITEM(seq, index), &length);
+            if (text == NULL) {
+                goto done;
+            }
+            texts[index] = (const uint8_t *)text;
+            lengths[index] = (size_t)length;
+        }
+
+        single = PyList_New(count);
+        if (single == NULL) {
+            goto done;
+        }
+        for (index = 0; index < count; index++) {
+            PyObject *row = PyList_New(0);
+            if (row == NULL) {
+                goto done;
+            }
+            buffer.length = 0;
+            rc = api->encode(encoder, texts[index], lengths[index], &buffer);
+            if (rc != 0) {
+                Py_DECREF(row);
+                PyErr_Format(PyExc_RuntimeError, "encode failed: %d", rc);
+                goto done;
+            }
+            if (append_ids(row, buffer.ids, buffer.length) != 0) {
+                Py_DECREF(row);
+                goto done;
+            }
+            PyList_SET_ITEM(single, index, row);
+        }
+
+        rc = api->encode_batch(encoder, texts, lengths, (size_t)count, threads,
+                               &flat);
+        if (rc != 0) {
+            PyErr_Format(PyExc_RuntimeError, "encode_batch failed: %d", rc);
+            goto done;
+        }
+        batch = PyList_New(count);
+        if (batch == NULL) {
+            goto done;
+        }
+        for (index = 0; index < count; index++) {
+            PyObject *row = PyList_New(0);
+            if (row == NULL) {
+                goto done;
+            }
+            if (append_ids(row, flat.ids + flat.offsets[index],
+                           flat.counts[index]) != 0) {
+                Py_DECREF(row);
+                goto done;
+            }
+            PyList_SET_ITEM(batch, index, row);
+        }
+
+        decoded = PyList_New(count);
+        if (decoded == NULL) {
+            goto done;
+        }
+        for (index = 0; index < count; index++) {
+            size_t length = 0;
+            PyObject *text;
+            for (;;) {
+                rc = api->decode(encoder, flat.ids + flat.offsets[index],
+                                 flat.counts[index], decode_buffer,
+                                 decode_capacity, &length);
+                if (rc != -3) {
+                    break;
+                }
+                {
+                    size_t next = decode_capacity ? decode_capacity * 2 : 64;
+                    uint8_t *grown = (uint8_t *)realloc(decode_buffer, next);
+                    if (grown == NULL) {
+                        rc = -1;
+                        break;
+                    }
+                    decode_buffer = grown;
+                    decode_capacity = next;
+                }
+            }
+            if (rc != 0) {
+                PyErr_Format(PyExc_RuntimeError, "decode failed: %d", rc);
+                goto done;
+            }
+            text = PyUnicode_DecodeUTF8((const char *)decode_buffer,
+                                        (Py_ssize_t)length, "replace");
+            if (text == NULL) {
+                goto done;
+            }
+            PyList_SET_ITEM(decoded, index, text);
+        }
+
+        result = PyTuple_Pack(3, single, batch, decoded);
+
+    done:
+        free(texts);
+        free(lengths);
+        free(decode_buffer);
+        if (encoder != NULL && api != NULL) {
+            api->destroy(encoder);
+        }
+        if (seq != NULL) {
+            Py_DECREF(seq);
+        }
+        Py_XDECREF(single);
+        Py_XDECREF(batch);
+        Py_XDECREF(decoded);
+        return result;
+    }
+
+    static PyObject *probe_misuse(PyObject *self, PyObject *args) {
+        PyObject *capsule, *result;
+        const TokenicerApi *api;
+        tokenicer_encoder *encoder;
+        tokenicer_buffer buffer = {0};
+        tokenicer_batch flat = {0};
+        uint32_t ids[2] = {0, 0};
+        uint32_t offsets[2] = {0, 1};
+        uint32_t ranks[1] = {0};
+        uint32_t token_ids[1] = {0};
+        uint32_t unknown[1] = {999999u};
+        uint8_t blob[1] = {'a'};
+        uint8_t out[1];
+        size_t length = 0;
+        long codes[7];
+
+        (void)self;
+        if (!PyArg_ParseTuple(args, "O", &capsule)) {
+            return NULL;
+        }
+        api = get_api(capsule);
+        if (api == NULL) {
+            return NULL;
+        }
+        /* NULL pattern must be rejected, not dereferenced. */
+        codes[0] = api->create(NULL, 0, blob, 1, offsets, 1, ranks, token_ids,
+                               NULL, 0) == NULL;
+        /* Zero vocabulary must be rejected. */
+        codes[1] = api->create("a", 1, blob, 1, offsets, 0, ranks, token_ids,
+                               NULL, 0) == NULL;
+        /* NULL output buffer must be rejected. */
+        codes[2] = api->encode(NULL, (const uint8_t *)"a", 1, NULL);
+        /* NULL encoder is rejected before any id lookup. */
+        codes[3] = api->decode(NULL, ids, 1, out, sizeof(out), &length);
+        /* Destroy/free on empty handles must be no-ops. */
+        api->destroy(NULL);
+        api->buffer_free(NULL);
+        api->batch_free(NULL);
+        api->buffer_free(&buffer);
+        api->batch_free(&flat);
+        codes[4] = buffer.ids == NULL && flat.ids == NULL;
+        codes[5] = api->max_id(NULL);
+
+        encoder = api->create("a", 1, blob, 1, offsets, 1, ranks, token_ids,
+                              NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
+            return NULL;
+        }
+        /* Unknown id is reported as -2. */
+        codes[6] = api->decode(encoder, unknown, 1, out, sizeof(out), &length);
+        api->destroy(encoder);
+
+        result = Py_BuildValue("(lllllll)", codes[0], codes[1], codes[2],
+                               codes[3], codes[4], codes[5], codes[6]);
+        return result;
+    }
+
+    static PyMethodDef methods[] = {
+        {"roundtrip", probe_roundtrip, METH_VARARGS, "encode/decode via ABI"},
+        {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
+        {NULL, NULL, 0, NULL},
+    };
+
+    static PyModuleDef_Slot slots[] = {
+    #if PY_VERSION_HEX >= 0x030D0000
+        {Py_mod_gil, Py_MOD_GIL_NOT_USED},
+    #endif
+        {0, NULL},
+    };
+
+    static struct PyModuleDef module = {
+        PyModuleDef_HEAD_INIT, "_tokenicer_abi_probe", NULL, 0, methods, slots,
+    };
+
+    PyMODINIT_FUNC PyInit__tokenicer_abi_probe(void) {
+        return PyModuleDef_Init(&module);
+    }
+    """
+)
+
+
+@pytest.fixture(scope="module")
+def probe(tmp_path_factory):
+    compiler = shutil.which("cc") or shutil.which("gcc")
+    if compiler is None:
+        pytest.skip("no C compiler")
+    root = Path(__file__).resolve().parent.parent
+    include = root / "tokenicer" / "include" / "tokenicer_abi.h"
+    if not include.is_file():
+        pytest.skip("tokenicer_abi.h is not installed")
+    build = tmp_path_factory.mktemp("abi")
+    source = build / "_tokenicer_abi_probe.c"
+    source.write_text(_PROBE)
+    target = build / ("_tokenicer_abi_probe" + sysconfig.get_config_var("EXT_SUFFIX"))
+    command = [
+        compiler,
+        "-O2",
+        "-fPIC",
+        "-shared",
+        "-I",
+        sysconfig.get_paths()["include"],
+        "-I",
+        str(include.parent),
+        str(source),
+        "-o",
+        str(target),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    sys.path.insert(0, str(build))
+    try:
+        import _tokenicer_abi_probe
+
+        yield _tokenicer_abi_probe
+    finally:
+        sys.path.remove(str(build))
+        sys.modules.pop("_tokenicer_abi_probe", None)
+
+
+def _vocabulary():
+    ranks = {b"a": 0, b"b": 1, b"ab": 2, b" ": 3}
+    blob = b"".join(ranks)
+    offsets = [0]
+    for token in ranks:
+        offsets.append(offsets[-1] + len(token))
+    order = list(ranks)
+    return (
+        blob,
+        array.array("I", offsets).tobytes(),
+        array.array("I", [ranks[t] for t in order]).tobytes(),
+        array.array("I", [ranks[t] for t in order]).tobytes(),
+    )
+
+
+def test_abi_roundtrip_matches_python_engine(probe):
+    blob, offsets, ranks, ids = _vocabulary()
+    encoding = Encoding(
+        "abi",
+        pat_str=r"\p{L}+|\s+",
+        mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2, b" ": 3},
+        special_tokens={},
+    )
+    texts = ["ab a", "a b", "", "abab ab", "  "]
+    expected = [encoding.encode_ordinary(text) for text in texts]
+
+    single, batch, decoded = probe.roundtrip(
+        tokenicer.abi(),
+        r"\p{L}+|\s+",
+        blob,
+        offsets,
+        ranks,
+        ids,
+        texts,
+        0,
+    )
+
+    assert single == expected
+    assert batch == expected
+    assert decoded == texts
+
+
+def test_abi_rejects_invalid_arguments(probe):
+    (
+        null_pattern,
+        zero_vocab,
+        null_out,
+        null_encoder,
+        freed,
+        max_id,
+        unknown_id,
+    ) = probe.misuse(tokenicer.abi())
+    assert null_pattern == 1
+    assert zero_vocab == 1
+    assert null_out == -1
+    assert null_encoder == -1
+    assert freed == 1
+    assert max_id == 0
+    assert unknown_id == -2

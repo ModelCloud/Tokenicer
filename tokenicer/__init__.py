@@ -38,12 +38,30 @@ def __getattr__(name):
     return value
 
 
+def abi():
+    """Return the ``tokenicer._abi`` capsule for the native C ABI.
+
+    Builds the JIT extension on first use.  Raises ``RuntimeError`` when the
+    native engine is unavailable, because the C ABI has no Python fallback.
+    """
+    from .engines._jit import native
+    from .engines.config import EngineConfig
+
+    module = native(EngineConfig())
+    if module is None:
+        raise RuntimeError(
+            "Tokenicer native engine is unavailable; the C ABI needs a working JIT build"
+        )
+    return module._abi
+
+
 def __dir__():
     return sorted(set(globals()) | set(__all__))
 
 
 __all__ = [
     *_EXPORT_MODULES,
+    "abi",
     "load_chat_template",
     "load_qwen_bpe",
     "load_serialized",
