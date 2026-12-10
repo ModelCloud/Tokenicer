@@ -191,6 +191,11 @@ class Encoding:
         mergeable_ranks = dict(mergeable_ranks)
         special_tokens = dict(special_tokens)
         self._token_ids = dict(mergeable_ranks) if token_ids is None else dict(token_ids)
+        self._id_by_rank = None
+        if self._token_ids != mergeable_ranks:
+            self._id_by_rank = {
+                rank: self._token_ids[token] for token, rank in mergeable_ranks.items()
+            }
         self._engine_config = engine_config
         self._mergeable_ranks = mergeable_ranks
         translated = _translate_rust_class_intersection(pat_str)
@@ -279,12 +284,15 @@ class Encoding:
             output.extend(self._native_encoder.encode_ordinary(text[start:end]))
             return
         self._ensure_backend()
+        offset = len(output)
         if self._findall_full_matches:
             matches = self._pat.findall(text[start:end])
         else:
             matches = (match.group() for match in self._pat.finditer(text[start:end]))
         self._append_matches(matches, output, self._bpe_cache, self._mergeable_ranks,
                              self._merge, self._cache_lock, _CACHE_LIMIT)
+        if self._id_by_rank is not None:
+            output[offset:] = [self._id_by_rank[rank] for rank in output[offset:]]
 
     def encode_ordinary(self, text: str) -> list[int]:
         try:
@@ -403,7 +411,10 @@ class Encoding:
         if self._native_encoder is not None:
             return self._native_encoder.encode_single_piece(text_or_bytes)
         self._ensure_backend()
-        return self._merge(text_or_bytes, self._mergeable_ranks)
+        ids = self._merge(text_or_bytes, self._mergeable_ranks)
+        if self._id_by_rank is not None:
+            ids = [self._id_by_rank[rank] for rank in ids]
+        return ids
 
     def decode_bytes(self, tokens: Sequence[int]) -> bytes:
         self._ensure_backend()
