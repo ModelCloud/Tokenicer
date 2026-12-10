@@ -72,10 +72,7 @@ jobs:
 
       - name: install requirements
         run: |
-          uv pip install parameterized pytest pytest-xdist jinja2 transformers protobuf -U
-          if [[ "${{ matrix.test_script }}" == "test_gemma3.py" || "${{ matrix.test_script }}" == "test_loop_models.py" || "${{ matrix.test_script }}" == "test_pad_token.py" ]]; then
-            uv pip install torch
-          fi
+          uv pip install parameterized pytest pytest-xdist jinja2 protobuf -U
 
       - name: Install
         run: uv pip install .

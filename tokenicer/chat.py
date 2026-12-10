@@ -1,19 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Select a chat renderer while preserving tokenizer and processor behavior."""
+"""Render a chat template through any tokenizer that exposes one."""
 
 import re
 from functools import lru_cache
 
-from transformers import PreTrainedTokenizerBase
-
-from .tokenicer import Tokenicer
-
-
 _LOOKUP = re.compile(r"\.\s*([A-Za-z_][A-Za-z_0-9]*)")
 _PLAIN_FIELDS = {"role", "content", "index", "index0", "first", "last", "length"}
-_RESERVED = re.compile(r"\b(?:true|false|none|True|False|None)\b|{%[- ]*\s*for\s+(?:and|or|not|is|if|else|for|in)\b")
+_RESERVED = re.compile(
+    r"\b(?:true|false|none|True|False|None)\b|{%[- ]*\s*for\s+(?:and|or|not|is|if|else|for|in)\b"
+)
 
 
 @lru_cache(maxsize=64)
@@ -24,15 +21,15 @@ def _compile(compiler, source):
         return None
 
 
-def _plain_text(backend, apply, conversation, compiler, options):
-    # Keep custom providers, media, tools, tokenization options and assistant
-    # span tracking on their existing backend.
+def _plain_text(tokenizer, conversation, compiler, options):
+    source = getattr(tokenizer, "chat_template", None)
     if (
-        options.get("tokenize") is not False
-        or options.keys() - {"tokenize", "add_generation_prompt"}
-        or type(options.get("add_generation_prompt", False)) is not bool
-        or getattr(apply, "__func__", None) is not PreTrainedTokenizerBase.apply_chat_template
-        or getattr(backend.get_chat_template, "__func__", None) is not PreTrainedTokenizerBase.get_chat_template
+        type(source) is not str
+        or len(source) > 16384
+        or source != source.lstrip()
+        or any(char.isspace() and char not in " \t" for char in source)
+        or _RESERVED.search(source)
+        or any(name not in _PLAIN_FIELDS for name in _LOOKUP.findall(source))
         or type(conversation) not in (tuple, list)
         or not conversation
         or any(
@@ -43,46 +40,33 @@ def _plain_text(backend, apply, conversation, compiler, options):
         )
     ):
         return None
-
-    source = backend.chat_template
-    # The simple source engine uses its own whitespace rules. The eligible
-    # single-line form also avoids Jinja's dictionary attribute precedence.
-    if (
-        type(source) is not str
-        or len(source) > 16384
-        or source != source.lstrip()
-        or any(char.isspace() and char not in " \t" for char in source)
-        or _RESERVED.search(source)
-        or any(name not in _PLAIN_FIELDS for name in _LOOKUP.findall(source))
-    ):
-        return None
     template = _compile(compiler, source)
     if template is None:
         return None
-
     try:
-        return template.render(messages=conversation, add_generation_prompt=options.get("add_generation_prompt", False))
+        return template.render(
+            messages=conversation,
+            add_generation_prompt=options.get("add_generation_prompt", False),
+        )
     except (KeyError, TypeError, ValueError):
         return None
 
 
 def render_chat(tokenizer, conversation, *, compile_template=None, **options):
-    """Apply a chat template through a provider or an explicit text compiler.
+    """Render a conversation with the tokenizer's own chat template.
 
-    The optional compiler may handle simple text render requests. All other
-    requests use the tokenizer or processor's existing chat template method.
+    ``compile_template`` may handle a simple single-line template without the
+    tokenizer's Jinja environment.  Every other request is forwarded to
+    ``tokenizer.apply_chat_template``.
     """
-    if isinstance(tokenizer, Tokenicer):
-        backend, lock = tokenizer._binding
-        with lock:
-            return _render(backend, conversation, compile_template, options)
-    return _render(tokenizer, conversation, compile_template, options)
-
-
-def _render(backend, conversation, compiler, options):
-    apply = backend.apply_chat_template
-    if compiler is not None:
-        rendered = _plain_text(backend, apply, conversation, compiler, options)
+    apply = getattr(tokenizer, "apply_chat_template", None)
+    if apply is None:
+        raise TypeError("render_chat expects an object with apply_chat_template()")
+    if compile_template is not None:
+        rendered = _plain_text(tokenizer, conversation, compile_template, options)
         if rendered is not None:
             return rendered
     return apply(conversation, **options)
+
+
+__all__ = ["render_chat"]

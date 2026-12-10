@@ -3,9 +3,8 @@
 """Lean tokenizer loading from Hugging Face model files.
 
 This module reads the checkpoint's own ``tokenizer.json``, ``tokenizer.model``,
-and ``tokenizer_config.json``.  It never imports ``transformers`` or the
-Hugging Face ``tokenizers`` runtime; encoding and decoding go through
-Tokenicer's engines.
+and ``tokenizer_config.json``.  It never calls ``from_pretrained`` or any
+framework tokenizer API; encoding and decoding go through Tokenicer's engines.
 """
 
 from __future__ import annotations

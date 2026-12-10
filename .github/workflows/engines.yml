@@ -7,22 +7,18 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        include:
-          - {python: '3.10', transformers: 'transformers==5.20.2'}
-          - {python: '3.13', transformers: 'transformers==5.23.0'}
-          - {python: '3.13', transformers: 'transformers'}
-          - {python: '3.14t', transformers: 'transformers'}
+        python: ['3.10', '3.13', '3.14t']
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install ".[transformers]" pytest "${{ matrix.transformers }}"
+      - run: python -m pip install . pytest
       - name: Exercise the installed package without native tokenizer wheels
         run: |
-          python -I -c "from importlib.util import find_spec; assert all(find_spec(p) is None for p in ('sentencepiece', 'tiktoken'))"
+          python -I -c "from importlib.util import find_spec; assert all(find_spec(p) is None for p in ('sentencepiece', 'tiktoken', 'transformers'))"
           python -I -c "from importlib.metadata import distributions; assert 'protobuf' not in {d.metadata['Name'].lower() for d in distributions()}"
-          python -Im pytest -q tests/test_engines.py tests/test_engine_threads.py
+          python -Im pytest -q tests/test_native_engine.py tests/test_lean.py tests/test_cache_import_scope.py
 
   corpus-accuracy:
     runs-on: ubuntu-latest

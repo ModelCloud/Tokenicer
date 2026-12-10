@@ -2,6 +2,7 @@
 
 ## 0.0.31 (unreleased)
 
+- **Breaking:** remove the Transformers integration. `tokenicer` no longer depends on Transformers, ships no `[transformers]` extra, and exports no `PreTrainedTokenizerBase` wrapper. `tokenicer.load()` is the single loading API; `render_chat()` forwards to any object with `apply_chat_template()`. The legacy tokenizer classes, checkpoint-Python loaders, ERNIE-VL and Emu3 adapters, and their tests are removed. Migration: replace `Tokenicer.load(path)` with `tokenicer.load(path)`; batches keep the same `input_ids`/`attention_mask` shape.
 - Extend `tokenicer.load()` to the remaining gptqmodel tokenizer families: WordPiece (BERT, ELECTRA, CamemBERT, ERNIE, BigBird) from `tokenizer.json` or `vocab.txt`, `spiece.model` / `sentencepiece.bpe.model` / `sentencepiece.model` filenames, Unigram id remapping onto the `tokenizer.json` vocabulary, and `TemplateProcessing` / `RobertaProcessing` post-processors. Verified against the Hugging Face `tokenizers` reference on BERT, ELECTRA, RoBERTa, T5, XLM-R, and CamemBERT over 2,000 randomized texts each for encode and decode.
 - Fuse the fast pre-tokenizer into the encoder: the scanner moved to `tc_scan.h` and the piece handler is inlined, removing one indirect call per piece. One-core 64 KiB encode drops from ~0.44 ms to ~0.30 ms and 1 MiB from ~11.6 ms to ~9.3 ms.
 - Classify ASCII and the two-byte UTF-8 range U+0080..U+07FF from two small L1 tables; only three- and four-byte sequences reach the 64 KiB BMP bitmap.

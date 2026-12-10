@@ -4,52 +4,37 @@
 
 # Tokenicer
 
-Tokenicer loads Hugging Face tokenizers for training and inference. It resolves padding tokens for batching and handles known checkpoint compatibility issues. The returned tokenizer works with the familiar Transformers calls for encoding, decoding, and preparing model inputs.
+Tokenicer is a standalone tokenizer for LLM training and inference. It reads a checkpoint's own tokenizer files, resolves padding for batching, and runs a native GIL-free BPE engine. It runs on the standard library plus PyPcre, with no tokenizer framework required.
 
 ## Install
 
-Install the Transformers integration for `Tokenicer.load`, `render_chat`, and `SentencePieceBackend`.
-
 ```sh
-pip install 'tokenicer[transformers]'
+pip install tokenicer
 ```
 
-Install `tokenicer` for serialized tokenizer graphs and the native SentencePiece and BPE engines. Add the `moses` extra for BioGPT and XLM vocabularies or `roformer` for RoFormer Chinese word segmentation. XLM also uses language-specific segmenters for Chinese, Japanese and Thai.
+The base install covers checkpoint loading, the native SentencePiece and BPE engines, and local chat-template rendering. Add the `moses` extra for BioGPT and XLM vocabularies or `roformer` for RoFormer Chinese word segmentation. XLM also uses language-specific segmenters for Chinese, Japanese and Thai.
 
 ## Load and tokenize a batch
 
-Pass a Hugging Face model ID or a local checkpoint directory to `Tokenicer.load`. The attention mask identifies which positions contain input tokens and which contain padding.
+Pass a checkpoint directory to `tokenicer.load`. It reads `tokenizer.json`, `tokenizer.model` (or `spiece.model`), and `tokenizer_config.json` directly. The attention mask identifies which positions contain input tokens and which contain padding.
 
 ```python
-from tokenicer import Tokenicer
+from tokenicer import load
 
-tokenizer = Tokenicer.load("Qwen/Qwen2.5-0.5B-Instruct")
+tokenizer = load("/path/to/checkpoint")
 batch = tokenizer(["Hello", "How are you?"], padding=True, return_attention_mask=True)
 print(batch["input_ids"])
 print(batch["attention_mask"])
 ```
 
-## Use an existing Transformers tokenizer
+## Render chats
 
-If your application already has a model and its tokenizer, pass both the tokenizer and the model config. You can then pass the resulting batch directly to the model.
-
-```python
-from tokenicer import Tokenicer
-
-def prepare_inputs(model, tokenizer, prompts):
-    tokenizer = Tokenicer.load(tokenizer, model_config=model.config)
-    return tokenizer(prompts, padding=True, return_tensors="pt").to(model.device)
-```
-
-## Render chats through a tokenizer or processor
-
-`render_chat(tokenizer, messages, tokenize=False)` returns the provider’s rendered prompt. It also forwards tokenization options, including assistant masks, to providers that support them. Applications can pass `compile_template=` with a compatible compiler to render simple, single-line text templates. Requests outside that subset use the provider’s chat formatter.
+`render_chat(tokenizer, messages, tokenize=False)` returns the checkpoint's rendered prompt. It forwards tokenization options, including assistant masks, to tokenizers that support them. Applications can pass `compile_template=` with a compatible compiler to render simple, single-line text templates. Requests outside that subset use the tokenizer's own chat formatter.
 
 ## Features
 
 - Resolve missing padding information from the tokenizer and model configuration, with explicit padding overrides when needed.
 - Preserve the checkpoint’s serialized tokenization when a legacy tokenizer class would produce different IDs.
-- Load supported legacy tokenizer formats and apply model-specific compatibility fixes. Running checkpoint Python requires explicit opt-in.
 - Use SentencePiece BPE, SentencePiece unigram, and tiktoken-compatible vocabularies directly, with batch encoding and decoding.
 
 ## Native GIL-free BPE engine
@@ -74,12 +59,11 @@ nothing is compiled during `pip install`.
 
 See [the native engine design, memory-safety notes, and algorithm credits](docs/native-engine.md).
 
-## Lean loading (no Transformers tokenizer APIs)
+## Checkpoint loading
 
 `tokenicer.load()` reads a checkpoint's own `tokenizer.json`,
 `tokenizer.model`, and `tokenizer_config.json` and builds a Tokenicer engine.
-It does not import `transformers` or the Hugging Face `tokenizers` runtime and
-does not call `from_pretrained`.
+It does not call `from_pretrained` or any framework tokenizer API.
 
 ```python
 from tokenicer import load
@@ -91,16 +75,13 @@ batch = tokenizer(["Hello", "How are you?"], padding=True)
 
 Byte-level BPE (Qwen, Llama-3, DeepSeek, GPT-2) and SentencePiece BPE/unigram
 models are supported, with special tokens, padding, truncation, and chat
-templates. See [lean loading](docs/lean-loading.md).
+templates. See [checkpoint loading](docs/lean-loading.md).
 
 ## Documentation
 
 - [Tokenizer engines, configuration, and batch processing](docs/tokenizer-engines.md)
 - [Native GIL-free BPE engine](docs/native-engine.md)
-- [Lean loading without Transformers tokenizer APIs](docs/lean-loading.md)
-- [Checkpoint trust and custom tokenizer classes](docs/tokenizer-trust-policy.md)
-- [Preparing tokenizer metadata for a custom loader](docs/tokenizer-preload-metadata.md)
-- [Legacy Metaspace](docs/legacy-metaspace.md), [historical SentencePiece checkpoints](docs/historical-sentencepiece.md), [Mistral regex selection](docs/config-selected-mistral-regex.md), and [ERNIE 4.5 VL](docs/ernie-vl-tokenizer-loading.md)
+- [Checkpoint loading](docs/lean-loading.md)
 - [Changelog](CHANGELOG.md) and [published releases](https://github.com/ModelCloud/Tokenicer/releases)
 
 ## Attributions and citations
@@ -194,7 +175,7 @@ is in [docs/native-engine.md](docs/native-engine.md#algorithm-credits).
 
 ### Encode and decode a serialized local tokenizer
 
-`load_serialized` applies the normalizer, pre-tokenizer, vocabulary, post-processor and decoder stored in the supplied file. It also handles Tokenicer’s legacy Metaspace translation. Pass the file explicitly to select these semantics. Use `load_chat_template` for an explicit local Jinja file. `Tokenicer.load` handles checkpoint integration and template discovery.
+`load_serialized` applies the normalizer, pre-tokenizer, vocabulary, post-processor and decoder stored in the supplied file. It also handles Tokenicer’s legacy Metaspace translation. Pass the file explicitly to select these semantics. Use `load_chat_template` for an explicit local Jinja file. `tokenicer.load` handles checkpoint integration and template discovery.
 
 ```python
 from tokenicer import load_serialized
@@ -212,7 +193,7 @@ python scripts/build_serialized_wheel.py
 python -m pip install dist/tokenicer_serialized-*.whl
 ```
 
-Install the wheel with the `chat` extra to render a local chat template without Transformers. [Standalone chat rendering](docs/tokenizer-engines.md#render-a-local-chat-template)
+Install the wheel with the `chat` extra to render a local chat template. [Standalone chat rendering](docs/tokenizer-engines.md#render-a-local-chat-template)
 
 The base Tokenicer distribution includes `from tokenicer import load_serialized` and depends directly on `tokenizers` for this API. Its local SentencePiece and BPE loaders are available from `tokenicer.local_asset`.
 

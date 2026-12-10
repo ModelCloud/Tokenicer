@@ -1,6 +1,6 @@
 # Using a tokenizer vocabulary directly
 
-Use `Tokenicer.load` from `tokenicer[transformers]` when you need the Transformers interface and the checkpoint’s special tokens, chat template, and padding configuration. The base `tokenicer` package provides the lower-level engines so a model integration can supply its own vocabulary and tokenization settings.
+Use `tokenicer.load` when you need a checkpoint's special tokens, chat template, and padding configuration. The lower-level engines below are for integrations that supply their own vocabulary and tokenization settings.
 
 ## SentencePiece
 
@@ -86,6 +86,6 @@ ids = tokenizer.encode("Continue this text.", add_special_tokens=False)
 
 ## Execution options
 
-Tokenicer enables JIT compilation by default. Building the extension requires a C compiler and Python development headers. Tokenicer caches the compiled extension under `~/.cache/tokenicer/jit` and falls back to Python if compilation fails. To select Python for a single engine, pass `engine_config=EngineConfig(jit=False)` to `SentencePieceProcessor`, `SentencePieceBackend`, or `Encoding`. Import `EngineConfig` from `tokenicer`.
+Tokenicer enables JIT compilation by default. Building the extension requires a C compiler and Python development headers. Tokenicer caches the compiled extension under `~/.cache/tokenicer/jit` and falls back to Python if compilation fails. To select Python for a single engine, pass `engine_config=EngineConfig(jit=False)` to `SentencePieceProcessor` or `Encoding`. Import `EngineConfig` from `tokenicer`.
 
-Large SentencePiece encode batches and tiktoken decode batches can use multiple CPU cores automatically on free-threaded CPython. Pass `threads=1` on a batch call to force serial execution, or set the instance default with `RuntimeConfig(threads=N)`. The default (`threads=0`) uses physical cores up to a small cap. Wrappers sharing a Transformers tokenizer coordinate calls that change padding and truncation settings. Calls made directly through the raw `.tokenizer` object bypass that coordination. [Batch thresholds, accuracy checks, and benchmarks](../benchmarks/corpus/README.md)
+Large SentencePiece encode batches and tiktoken decode batches can use multiple CPU cores automatically on free-threaded CPython. Pass `threads=1` on a batch call to force serial execution, or set the instance default with `RuntimeConfig(threads=N)`. The default (`threads=0`) uses physical cores up to a small cap. Wrappers sharing one tokenizer coordinate calls that change padding and truncation settings. Calls made directly through the raw `.tokenizer` object bypass that coordination. [Batch thresholds, accuracy checks, and benchmarks](../benchmarks/corpus/README.md)
