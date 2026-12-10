@@ -187,6 +187,48 @@ The native decoder is a straight byte-concatenation pass with the GIL
 released; it is roughly 2x faster than the Rust 1.0rc decoder at every
 long-context size.
 
+### Small, medium, and large
+
+Single core, Qwen1.5 vocabulary, best of N on a shared 32-CPU host. `GB/s` is
+decimal (10^9 bytes/s) and counts UTF-8 input bytes for encode and decoded
+bytes for decode. "Speedup" is the other engine's time divided by Tokenicer's.
+
+![Encode and decode throughput and speedup](assets/speedup.png)
+
+`x` is the other engine's time divided by Tokenicer's; `%` is the percentage
+reduction in wall time (`x - 1`), so `3.58x` is `258%` faster.
+
+Encode:
+
+| Size | Tokenicer ms | Tokenicer GB/s | HF 1.0rc ms | HF GB/s | HF x | HF % | tiktoken ms | tiktoken GB/s | tiktoken x | tiktoken % |
+| --- | ---: | ---: | ----: | ---: | ---: | ---: | ----: | ---: | ---: | ---: |
+| 32 B | 0.0004 | 0.082 | 0.0010 | 0.032 | 2.50x | 150% | 0.0032 | 0.010 | 8.00x | 700% |
+| 4 KiB | 0.0205 | 0.200 | 0.0452 | 0.091 | 2.20x | 120% | 0.3754 | 0.011 | 18.31x | 1731% |
+| 128K | 0.9288 | 0.141 | 3.3212 | 0.039 | 3.58x | 258% | 14.7262 | 0.009 | 15.86x | 1486% |
+| 512K | 4.1822 | 0.125 | 14.6781 | 0.036 | 3.51x | 251% | 70.8967 | 0.007 | 16.95x | 1595% |
+| 1M | 9.3024 | 0.113 | 30.5152 | 0.034 | 3.28x | 228% | 150.1638 | 0.007 | 16.14x | 1514% |
+
+Decode:
+
+| Size | Tokenicer ms | Tokenicer GB/s | HF 1.0rc ms | HF GB/s | HF x | HF % | tiktoken ms | tiktoken GB/s | tiktoken x | tiktoken % |
+| --- | ---: | ---: | ----: | ---: | ---: | ---: | ----: | ---: | ---: | ---: |
+| 8 tok | 0.0002 | 0.105 | 0.0003 | 0.076 | 1.50x | 50% | 0.0009 | 0.026 | 4.50x | 350% |
+| 1K | 0.0081 | 0.583 | 0.0224 | 0.210 | 2.77x | 177% | 0.0684 | 0.069 | 8.44x | 744% |
+| 128K | 1.6594 | 0.289 | 3.8750 | 0.124 | 2.34x | 134% | 11.0734 | 0.043 | 6.67x | 567% |
+| 512K | 6.9816 | 0.278 | 16.2297 | 0.120 | 2.32x | 132% | 54.6318 | 0.036 | 7.83x | 683% |
+| 1M | 14.0532 | 0.275 | 32.3839 | 0.119 | 2.30x | 130% | 108.8475 | 0.036 | 7.75x | 675% |
+
+Encode is 2.2-2.5x faster than HF 1.0rc at small and medium sizes and
+3.3-3.6x at long context; against tiktoken it is 8-18x. Decode is 2.3-2.8x
+faster than HF 1.0rc and 4.5-8.4x faster than tiktoken.
+
+Reproduce with:
+
+```bash
+python benchmarks/bench_vs_tiktoken_hf.py /path/to/checkpoint > bench.txt
+python benchmarks/plot_speedup.py bench.txt docs/assets/speedup.png
+```
+
 ### Why this can beat a general Rust tokenizer
 
 The comparison is deliberately narrow: byte-level BPE, the same vocabulary
