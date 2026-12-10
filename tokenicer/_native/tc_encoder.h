@@ -81,6 +81,34 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
                            size_t count, uint8_t *buffer, size_t capacity,
                            size_t *out_len);
 
+/*
+ * Flat result of a batch encode.  `ids` holds every item back to back;
+ * item i occupies ids[offsets[i] .. offsets[i] + counts[i]).
+ *
+ * `offsets` has count + 1 entries, so the total id count is offsets[count].
+ */
+typedef struct {
+    uint32_t *ids;
+    size_t *offsets;
+    size_t *counts;
+    size_t count;
+} tc_batch;
+
+/*
+ * Encode `count` documents in one call.
+ *
+ * `threads` <= 0 picks the optimal fan-out for the host and batch shape,
+ * 1 runs inline, and larger values are honored up to `count`.
+ *
+ * Returns 0, -1 on allocation failure, or -2 when the vocabulary cannot
+ * represent a byte span.  `out` is zeroed on failure.
+ */
+int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
+                    const size_t *lengths, size_t count, int threads,
+                    tc_batch *out);
+
+void tc_batch_free(tc_batch *batch);
+
 #ifdef __cplusplus
 }
 #endif

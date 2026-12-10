@@ -97,10 +97,11 @@ def kernels(config: EngineConfig):
 def _native_digest():
     root = Path(__file__).parent.parent / "_native"
     digest = hashlib.sha256()
-    for path in sorted(root.glob("*")):
-        if path.suffix in (".c", ".h"):
-            digest.update(path.name.encode())
-            digest.update(path.read_bytes())
+    for directory in (root, root.parent / "include"):
+        for path in sorted(directory.glob("*")):
+            if path.suffix in (".c", ".h"):
+                digest.update(path.name.encode())
+                digest.update(path.read_bytes())
     digest.update((Path(__file__).parent / "_native_build.py").read_bytes())
     try:
         import pcre

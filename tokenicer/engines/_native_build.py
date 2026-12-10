@@ -17,7 +17,9 @@ import sysconfig
 from pathlib import Path
 
 _SOURCE_DIR = Path(__file__).resolve().parent.parent / "_native"
+_PUBLIC_INCLUDE = _SOURCE_DIR.parent / "include"
 _SOURCES = (
+    "tc_abi.c",
     "tc_bpe.c",
     "tc_cache.c",
     "tc_fast_split.c",
@@ -57,6 +59,8 @@ def _command(output: Path) -> list[str]:
         sysconfig.get_paths()["include"],
         "-I",
         str(_SOURCE_DIR),
+        "-I",
+        str(_PUBLIC_INCLUDE),
         "-I",
         str(_pypcre_include()),
     ]

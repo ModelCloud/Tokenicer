@@ -81,6 +81,7 @@ templates. See [checkpoint loading](docs/lean-loading.md).
 
 - [Tokenizer engines, configuration, and batch processing](docs/tokenizer-engines.md)
 - [Native GIL-free BPE engine](docs/native-engine.md)
+- [C ABI for other extensions](docs/c-abi.md)
 - [Checkpoint loading](docs/lean-loading.md)
 - [Changelog](CHANGELOG.md) and [published releases](https://github.com/ModelCloud/Tokenicer/releases)
 

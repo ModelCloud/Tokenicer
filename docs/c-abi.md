@@ -1,0 +1,107 @@
+# C ABI
+
+Tokenicer publishes a versioned C ABI so another CPython extension can run the
+native BPE engine without building Python lists or holding the GIL. The header
+ships with the package at `tokenicer/include/tokenicer_abi.h`.
+
+## Getting the table
+
+```python
+import tokenicer
+
+capsule = tokenicer.abi()   # builds the JIT module on first use
+```
+
+`tokenicer.abi()` returns the `tokenicer._abi` capsule. From C:
+
+```c
+PyObject *capsule = PyObject_GetAttrString(tokenicer_module, "_abi");
+const TokenicerApi *api =
+    (const TokenicerApi *)PyCapsule_GetPointer(capsule, TOKENICER_ABI_CAPSULE);
+if (api == NULL || api->version != TOKENICER_ABI_VERSION) {
+    /* incompatible or missing */
+}
+```
+
+Keep a reference to the capsule for as long as you use the table. The capsule
+owns a reference to the module, which keeps the shared object mapped; dropping
+it while still calling through the table is a use-after-free.
+
+## Calling it
+
+```c
+char error[256];
+tokenicer_encoder *enc = api->create(
+    pattern, pattern_length,        /* UTF-8 pre-tokenizer regex */
+    blob, blob_length,              /* concatenated token bytes */
+    offsets, count,                 /* count + 1 uint32 offsets */
+    ranks, token_ids,               /* uint32, parallel to offsets */
+    error, sizeof(error));
+
+tokenicer_buffer out = {0};
+if (api->encode(enc, text, text_length, &out) != 0) { /* -1 or -2 */ }
+/* out.ids[0 .. out.length) */
+
+uint8_t bytes[4096];
+size_t written = 0;
+int rc = api->decode(enc, out.ids, out.length, bytes, sizeof(bytes), &written);
+if (rc == -3) { /* buffer too small: grow and retry */ }
+
+api->buffer_free(&out);
+api->destroy(enc);
+```
+
+`create` copies every buffer, so the caller may free them immediately.
+
+### Batches
+
+```c
+tokenicer_batch batch;
+int rc = api->encode_batch(enc, texts, lengths, count, 0, &batch);
+/* item i is batch.ids[batch.offsets[i] .. +batch.counts[i]) */
+api->batch_free(&batch);
+```
+
+`threads` is `<= 0` for the optimal fan-out, `1` to run inline, or an explicit
+count (clamped to the item count). The worker pool is process-wide and
+persistent: a batch never spawns threads.
+
+## Contract
+
+| Call | Success | Failure |
+| --- | --- | --- |
+| `create` | encoder | `NULL`, message in `errbuf` |
+| `encode` | `0` | `-1` OOM, `-2` unrepresentable span |
+| `encode_batch` | `0` | `-1` OOM, `-2` unrepresentable span |
+| `decode` | `0`, `*out_len` set | `-1` bad args, `-2` unknown id, `-3` short buffer |
+
+Rules the implementation guarantees:
+
+- No function dereferences a `NULL` argument; `destroy`, `buffer_free` and
+  `batch_free` accept `NULL`.
+- `create` rejects a `NULL` pattern, a zero-length vocabulary, and
+  inconsistent `offsets`/`ranks`/`token_ids` lengths.
+- `encode` leaves `out` unchanged on failure.
+- `encode_batch` zeroes `out` on failure.
+- `decode` never writes past `capacity`; `-3` means "grow and retry".
+- Every allocation is owned by exactly one handle and released by the matching
+  free function.
+
+## Threading
+
+An encoder is immutable after `create` and may be shared by any number of
+threads. Match state and piece caches are per thread, keyed by the encoder's
+identity. No call requires the GIL.
+
+## Versioning
+
+`TOKENICER_ABI_VERSION` increments when the struct layout or a function
+contract changes. Consumers must compare `api->version` before use. New
+functions are appended to the struct; the existing prefix keeps its meaning.
+
+## Fuzzing
+
+`tests/fuzz/fuzz_encoder.c` is a libFuzzer harness over the same table. See
+`tests/fuzz/README.md`. `tests/test_fuzz_native.py` runs deterministic
+adversarial cases in CI, including truncated UTF-8, 64 KiB single pieces,
+out-of-range ids, zero-length batches, and backtracking regex subjects.

@@ -50,7 +50,7 @@ include = ["tokenicer*"]
 exclude = ["tests*", "test*"]
 
 [tool.setuptools.package-data]
-tokenicer = ["_native/*.c", "_native/*.h"]
+tokenicer = ["_native/*.c", "_native/*.h", "include/*.h"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
