@@ -1,0 +1,258 @@
+/*
+ * SPDX-FileCopyrightText: 2026 ModelCloud.ai
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "tc_encoder.h"
+
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "tc_bpe.h"
+#include "tc_cache.h"
+#include "tc_regex.h"
+
+struct tc_encoder {
+    tc_regex *regex;
+    tc_bpe *bpe;
+    uint32_t *dec_offsets;
+    uint32_t *dec_lengths;
+    uint32_t max_id;
+    const uint8_t *dec_blob;
+    uint64_t id;
+};
+
+static _Atomic uint64_t tc_encoder_counter = 1;
+
+void tc_buffer_init(tc_buffer *buffer) {
+    if (buffer != NULL) {
+        buffer->ids = NULL;
+        buffer->length = 0;
+        buffer->capacity = 0;
+    }
+}
+
+void tc_buffer_free(tc_buffer *buffer) {
+    if (buffer == NULL) {
+        return;
+    }
+    free(buffer->ids);
+    buffer->ids = NULL;
+    buffer->length = 0;
+    buffer->capacity = 0;
+}
+
+int tc_buffer_reserve(tc_buffer *buffer, size_t capacity) {
+    uint32_t *grown;
+    size_t next;
+
+    if (buffer == NULL) {
+        return -1;
+    }
+    if (capacity <= buffer->capacity) {
+        return 0;
+    }
+    next = buffer->capacity ? buffer->capacity : 64;
+    while (next < capacity) {
+        if (next > (size_t)-1 / 2) {
+            return -1;
+        }
+        next *= 2;
+    }
+    if (next > (size_t)-1 / sizeof(uint32_t)) {
+        return -1;
+    }
+    grown = (uint32_t *)realloc(buffer->ids, next * sizeof(uint32_t));
+    if (grown == NULL) {
+        return -1;
+    }
+    buffer->ids = grown;
+    buffer->capacity = next;
+    return 0;
+}
+
+tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
+                              const uint8_t *blob, size_t blob_length,
+                              const uint32_t *offsets, uint32_t count,
+                              const uint32_t *ranks,
+                              const uint32_t *token_ids, char *errbuf,
+                              size_t errcap) {
+    tc_encoder *encoder;
+
+    encoder = (tc_encoder *)calloc(1, sizeof(*encoder));
+    if (encoder == NULL) {
+        if (errbuf && errcap) {
+            snprintf(errbuf, errcap, "out of memory");
+        }
+        return NULL;
+    }
+    encoder->id = atomic_fetch_add_explicit(&tc_encoder_counter, 1,
+                                            memory_order_relaxed);
+    encoder->regex =
+        tc_regex_create(pattern, pattern_length, errbuf, errcap);
+    if (encoder->regex == NULL) {
+        free(encoder);
+        return NULL;
+    }
+    encoder->bpe =
+        tc_bpe_create(blob, blob_length, offsets, count, ranks, token_ids);
+    if (encoder->bpe == NULL) {
+        if (errbuf && errcap) {
+            snprintf(errbuf, errcap, "invalid vocabulary");
+        }
+        tc_regex_free(encoder->regex);
+        free(encoder);
+        return NULL;
+    }
+    encoder->max_id = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (token_ids[i] > encoder->max_id) {
+            encoder->max_id = token_ids[i];
+        }
+    }
+    encoder->dec_offsets = (uint32_t *)malloc(
+        (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
+    encoder->dec_lengths = (uint32_t *)malloc(
+        (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
+    if (encoder->dec_offsets == NULL || encoder->dec_lengths == NULL) {
+        tc_encoder_free(encoder);
+        return NULL;
+    }
+    memset(encoder->dec_offsets, 0xff,
+           (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t token_id = token_ids[i];
+        encoder->dec_offsets[token_id] = offsets[i];
+        encoder->dec_lengths[token_id] = offsets[i + 1] - offsets[i];
+    }
+    encoder->dec_blob = tc_bpe_blob(encoder->bpe);
+    return encoder;
+}
+
+void tc_encoder_free(tc_encoder *encoder) {
+    if (encoder == NULL) {
+        return;
+    }
+    tc_bpe_free(encoder->bpe);
+    free(encoder->dec_offsets);
+    free(encoder->dec_lengths);
+    tc_regex_free(encoder->regex);
+    free(encoder);
+}
+
+int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
+                      size_t count, uint8_t **out, size_t *out_len) {
+    size_t total = 0;
+    size_t index;
+    uint8_t *buffer;
+    size_t position = 0;
+
+    if (encoder == NULL || out == NULL || out_len == NULL ||
+        (count && ids == NULL)) {
+        return -1;
+    }
+    *out = NULL;
+    *out_len = 0;
+    for (index = 0; index < count; index++) {
+        uint32_t token_id = ids[index];
+        if (token_id > encoder->max_id ||
+            encoder->dec_offsets[token_id] == 0xffffffffu) {
+            return -2;
+        }
+        total += encoder->dec_lengths[token_id];
+    }
+    buffer = (uint8_t *)malloc(total ? total : 1);
+    if (buffer == NULL) {
+        return -1;
+    }
+    for (index = 0; index < count; index++) {
+        uint32_t token_id = ids[index];
+        uint32_t length = encoder->dec_lengths[token_id];
+        memcpy(buffer + position,
+               encoder->dec_blob + encoder->dec_offsets[token_id], length);
+        position += length;
+    }
+    *out = buffer;
+    *out_len = total;
+    return 0;
+}
+
+int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
+                       size_t length, tc_buffer *out) {
+    size_t offset = 0;
+
+    if (encoder == NULL || out == NULL || (length && text == NULL)) {
+        return -1;
+    }
+    while (offset <= length) {
+        size_t start = 0;
+        size_t end = 0;
+        size_t piece_length;
+        size_t produced = 0;
+        int found = tc_regex_next(encoder->regex, text, length, &offset, &start,
+                                  &end);
+        if (found < 0) {
+            return -1;
+        }
+        if (found == 0) {
+            break;
+        }
+        if (end <= start) {
+            continue;
+        }
+        piece_length = end - start;
+        if (tc_buffer_reserve(out, out->length + piece_length) != 0) {
+            return -1;
+        }
+        if (tc_cache_get(encoder->id, text + start, piece_length,
+                         out->ids + out->length,
+                         out->capacity - out->length, &produced)) {
+            out->length += produced;
+            continue;
+        }
+        {
+            int result = tc_bpe_encode(
+                encoder->bpe, text + start, piece_length,
+                out->ids + out->length, out->capacity - out->length, &produced);
+            if (result != 0) {
+                return result;
+            }
+        }
+        tc_cache_put(encoder->id, text + start, piece_length,
+                     out->ids + out->length, produced);
+        out->length += produced;
+    }
+    return 0;
+}
+
+int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
+                           size_t length, tc_buffer *out) {
+    size_t produced = 0;
+
+    if (encoder == NULL || out == NULL || (length && piece == NULL)) {
+        return -1;
+    }
+    if (tc_buffer_reserve(out, out->length + length) != 0) {
+        return -1;
+    }
+    if (tc_cache_get(encoder->id, piece, length,
+                     out->ids + out->length, out->capacity - out->length,
+                     &produced)) {
+        out->length += produced;
+        return 0;
+    }
+    {
+        int result = tc_bpe_encode(encoder->bpe, piece, length,
+                                   out->ids + out->length,
+                                   out->capacity - out->length, &produced);
+        if (result != 0) {
+            return result;
+        }
+    }
+    tc_cache_put(encoder->id, piece, length, out->ids + out->length,
+                 produced);
+    out->length += produced;
+    return 0;
+}

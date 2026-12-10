@@ -1,0 +1,548 @@
+/*
+ * SPDX-FileCopyrightText: 2026 ModelCloud.ai
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * CPython binding for the clean-room Tokenicer BPE engine.
+ *
+ * Design rules:
+ *   - The Python-visible object is immutable after __init__.
+ *   - Every hot loop runs with the GIL released and touches only C memory.
+ *   - All C allocations are owned by one function and freed on every path.
+ *   - No Python API is called while the GIL is released.
+ */
+
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "tc_encoder.h"
+#include "tc_bpe.h"
+#include "tc_parallel.h"
+#include "tc_regex.h"
+#include "pypcre_abi.h"
+
+#define TC_ABI_VERSION 1
+
+typedef struct {
+    PyObject_HEAD
+    tc_encoder *encoder;
+} TcEncoderObject;
+
+static PyObject *tc_ids_to_list(const uint32_t *ids, size_t length) {
+    PyObject *list;
+    size_t index;
+
+    list = PyList_New((Py_ssize_t)length);
+    if (list == NULL) {
+        return NULL;
+    }
+    for (index = 0; index < length; index++) {
+        PyObject *item = PyLong_FromUnsignedLong((unsigned long)ids[index]);
+        if (item == NULL) {
+            Py_DECREF(list);
+            return NULL;
+        }
+        PyList_SET_ITEM(list, (Py_ssize_t)index, item);
+    }
+    return list;
+}
+
+static PyObject *tc_error_from_code(int code) {
+    if (code == -2) {
+        size_t length = 0;
+        const uint8_t *missing = tc_bpe_last_missing(&length);
+        PyObject *key = PyBytes_FromStringAndSize((const char *)missing,
+                                                  (Py_ssize_t)length);
+        if (key == NULL) {
+            return NULL;
+        }
+        PyErr_SetObject(PyExc_KeyError, key);
+        Py_DECREF(key);
+        return NULL;
+    } else {
+        PyErr_SetString(PyExc_MemoryError,
+                        "Tokenicer native encoder could not complete the request");
+    }
+    return NULL;
+}
+
+static int TcEncoder_init(TcEncoderObject *self, PyObject *args,
+                          PyObject *keywords) {
+    PyObject *pattern_obj;
+    PyObject *blob_obj;
+    PyObject *offsets_obj;
+    PyObject *ranks_obj;
+    PyObject *token_ids_obj = NULL;
+    Py_buffer blob_view;
+    Py_buffer offsets_view;
+    Py_buffer ranks_view;
+    Py_buffer token_ids_view;
+    int has_token_ids = 0;
+    const char *pattern;
+    Py_ssize_t pattern_length;
+    uint32_t count;
+    char error[256];
+    tc_encoder *encoder;
+
+    (void)keywords;
+    if (!PyArg_ParseTuple(args, "OOOO|O", &pattern_obj, &blob_obj,
+                          &offsets_obj, &ranks_obj, &token_ids_obj)) {
+        return -1;
+    }
+    if (!PyUnicode_Check(pattern_obj)) {
+        PyErr_SetString(PyExc_TypeError, "pattern must be str");
+        return -1;
+    }
+    pattern = PyUnicode_AsUTF8AndSize(pattern_obj, &pattern_length);
+    if (pattern == NULL) {
+        return -1;
+    }
+    if (PyObject_GetBuffer(blob_obj, &blob_view, PyBUF_SIMPLE) != 0) {
+        return -1;
+    }
+    if (PyObject_GetBuffer(offsets_obj, &offsets_view, PyBUF_SIMPLE) != 0) {
+        PyBuffer_Release(&blob_view);
+        return -1;
+    }
+    if (PyObject_GetBuffer(ranks_obj, &ranks_view, PyBUF_SIMPLE) != 0) {
+        PyBuffer_Release(&blob_view);
+        PyBuffer_Release(&offsets_view);
+        return -1;
+    }
+    if (offsets_view.len < 8 || offsets_view.len % 4 != 0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "offsets must be a uint32 buffer with at least one span");
+        goto fail;
+    }
+    count = (uint32_t)(offsets_view.len / 4) - 1;
+    if (ranks_view.len != (Py_ssize_t)count * 4) {
+        PyErr_SetString(PyExc_ValueError,
+                        "ranks must be a uint32 buffer parallel to offsets");
+        goto fail;
+    }
+    if (token_ids_obj != NULL) {
+        if (PyObject_GetBuffer(token_ids_obj, &token_ids_view,
+                               PyBUF_SIMPLE) != 0) {
+            goto fail;
+        }
+        has_token_ids = 1;
+        if (token_ids_view.len != (Py_ssize_t)count * 4) {
+            PyErr_SetString(
+                PyExc_ValueError,
+                "token_ids must be a uint32 buffer parallel to offsets");
+            goto fail;
+        }
+    }
+    error[0] = '\0';
+    encoder = tc_encoder_create(
+        pattern, (size_t)pattern_length, (const uint8_t *)blob_view.buf,
+        (size_t)blob_view.len, (const uint32_t *)offsets_view.buf, count,
+        (const uint32_t *)ranks_view.buf,
+        (const uint32_t *)(has_token_ids ? token_ids_view.buf
+                                         : ranks_view.buf),
+        error, sizeof(error));
+    if (has_token_ids) {
+        PyBuffer_Release(&token_ids_view);
+    }
+    PyBuffer_Release(&blob_view);
+    PyBuffer_Release(&offsets_view);
+    PyBuffer_Release(&ranks_view);
+    if (encoder == NULL) {
+        PyErr_SetString(PyExc_ValueError,
+                        error[0] ? error : "invalid tokenizer vocabulary");
+        return -1;
+    }
+    tc_encoder_free(self->encoder);
+    self->encoder = encoder;
+    return 0;
+
+fail:
+    if (has_token_ids) {
+        PyBuffer_Release(&token_ids_view);
+    }
+    PyBuffer_Release(&blob_view);
+    PyBuffer_Release(&offsets_view);
+    PyBuffer_Release(&ranks_view);
+    return -1;
+}
+
+static void TcEncoder_dealloc(TcEncoderObject *self) {
+    tc_encoder_free(self->encoder);
+    self->encoder = NULL;
+    Py_TYPE(self)->tp_free((PyObject *)self);
+}
+
+static PyObject *TcEncoder_encode_ordinary(TcEncoderObject *self,
+                                           PyObject *args) {
+    PyObject *text_obj;
+    const char *text;
+    Py_ssize_t length;
+    tc_buffer buffer;
+    int result;
+    PyObject *list;
+
+    if (!PyArg_ParseTuple(args, "O", &text_obj)) {
+        return NULL;
+    }
+    if (!PyUnicode_Check(text_obj)) {
+        PyErr_SetString(PyExc_TypeError, "text must be str");
+        return NULL;
+    }
+    if (self->encoder == NULL) {
+        PyErr_SetString(PyExc_RuntimeError, "encoder is not initialized");
+        return NULL;
+    }
+    text = PyUnicode_AsUTF8AndSize(text_obj, &length);
+    if (text == NULL) {
+        return NULL;
+    }
+    tc_buffer_init(&buffer);
+    Py_BEGIN_ALLOW_THREADS
+    result = tc_encode_ordinary(self->encoder, (const uint8_t *)text,
+                                (size_t)length, &buffer);
+    Py_END_ALLOW_THREADS
+    if (result != 0) {
+        tc_buffer_free(&buffer);
+        return tc_error_from_code(result);
+    }
+    list = tc_ids_to_list(buffer.ids, buffer.length);
+    tc_buffer_free(&buffer);
+    return list;
+}
+
+static PyObject *TcEncoder_encode_single_piece(TcEncoderObject *self,
+                                               PyObject *args) {
+    Py_buffer piece_view;
+    tc_buffer buffer;
+    int result;
+    PyObject *list;
+
+    if (!PyArg_ParseTuple(args, "y*", &piece_view)) {
+        return NULL;
+    }
+    if (self->encoder == NULL) {
+        PyBuffer_Release(&piece_view);
+        PyErr_SetString(PyExc_RuntimeError, "encoder is not initialized");
+        return NULL;
+    }
+    tc_buffer_init(&buffer);
+    Py_BEGIN_ALLOW_THREADS
+    result = tc_encode_single_piece(self->encoder,
+                                    (const uint8_t *)piece_view.buf,
+                                    (size_t)piece_view.len, &buffer);
+    Py_END_ALLOW_THREADS
+    PyBuffer_Release(&piece_view);
+    if (result != 0) {
+        tc_buffer_free(&buffer);
+        return tc_error_from_code(result);
+    }
+    list = tc_ids_to_list(buffer.ids, buffer.length);
+    tc_buffer_free(&buffer);
+    return list;
+}
+
+typedef struct {
+    const tc_encoder *encoder;
+    const uint8_t *const *texts;
+    const size_t *lengths;
+    tc_buffer *buffers;
+    _Atomic int *status;
+} TcBatchContext;
+
+static void tc_batch_worker(void *raw, size_t index) {
+    TcBatchContext *context = (TcBatchContext *)raw;
+
+    if (atomic_load_explicit(context->status, memory_order_relaxed)) {
+        return;
+    }
+    {
+        int result = tc_encode_ordinary(context->encoder,
+                                        context->texts[index],
+                                        context->lengths[index],
+                                        &context->buffers[index]);
+        if (result != 0) {
+            atomic_store_explicit(context->status, result,
+                                  memory_order_relaxed);
+        }
+    }
+}
+
+static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
+    PyObject *texts_obj;
+    int threads = 0;
+    PyObject *sequence;
+    Py_ssize_t count;
+    Py_ssize_t index;
+    const uint8_t **texts = NULL;
+    size_t *lengths = NULL;
+    tc_buffer *buffers = NULL;
+    PyObject *result = NULL;
+    TcBatchContext context;
+    _Atomic int status;
+
+    if (!PyArg_ParseTuple(args, "O|i", &texts_obj, &threads)) {
+        return NULL;
+    } 
+    if (self->encoder == NULL) {
+        PyErr_SetString(PyExc_RuntimeError, "encoder is not initialized");
+        return NULL;
+    } 
+    sequence = PySequence_Fast(texts_obj, "texts must be a sequence of str");
+    if (sequence == NULL) {
+        return NULL;
+    } 
+    count = PySequence_Fast_GET_SIZE(sequence);
+    if (count == 0) {
+        Py_DECREF(sequence);
+        return PyList_New(0);
+    } 
+    texts = (const uint8_t **)calloc((size_t)count, sizeof(*texts));
+    lengths = (size_t *)calloc((size_t)count, sizeof(*lengths));
+    buffers = (tc_buffer *)calloc((size_t)count, sizeof(*buffers));
+    if (texts == NULL || lengths == NULL || buffers == NULL) {
+        PyErr_NoMemory();
+        goto done;
+    } 
+    for (index = 0; index < count; index++) {
+        PyObject *item = PySequence_Fast_GET_ITEM(sequence, index);
+        Py_ssize_t length = 0;
+        const char *text;
+        if (!PyUnicode_Check(item)) {
+            PyErr_SetString(PyExc_TypeError, "texts must contain only str");
+            goto done;
+        } 
+        text = PyUnicode_AsUTF8AndSize(item, &length);
+        if (text == NULL) {
+            goto done;
+        } 
+        texts[index] = (const uint8_t *)text;
+        lengths[index] = (size_t)length;
+        tc_buffer_init(&buffers[index]);
+    } 
+    if (threads <= 0) {
+        /*
+         * Auto mode: a handful of items is faster inline than paying for
+         * worker wake-up and cache traffic.
+         */
+        threads = count < 8 ? 1 : tc_default_threads();
+    }
+    if (threads > (int)count) {
+        threads = (int)count;
+    } 
+    atomic_init(&status, 0);
+    context.encoder = self->encoder;
+    context.texts = texts;
+    context.lengths = lengths;
+    context.buffers = buffers;
+    context.status = &status;
+    Py_BEGIN_ALLOW_THREADS
+    (void)tc_parallel_for((size_t)count, threads, tc_batch_worker, &context,
+                          &status);
+    Py_END_ALLOW_THREADS
+    if (atomic_load_explicit(&status, memory_order_relaxed)) {
+        tc_error_from_code(atomic_load_explicit(&status, memory_order_relaxed));
+        goto done;
+    } 
+    result = PyList_New(count);
+    if (result == NULL) {
+        goto done;
+    } 
+    for (index = 0; index < count; index++) {
+        PyObject *ids =
+            tc_ids_to_list(buffers[index].ids, buffers[index].length);
+        if (ids == NULL) {
+            Py_CLEAR(result);
+            goto done;
+        } 
+        PyList_SET_ITEM(result, index, ids);
+    } 
+
+done:
+    if (buffers != NULL) {
+        for (index = 0; index < count; index++) {
+            tc_buffer_free(&buffers[index]);
+        } 
+    } 
+    free(buffers);
+    free(lengths);
+    free(texts);
+    Py_DECREF(sequence);
+    return result;
+}
+
+static PyObject *TcEncoder_decode_bytes(TcEncoderObject *self, PyObject *args) {
+    PyObject *tokens_obj;
+    PyObject *sequence;
+    Py_ssize_t count;
+    Py_ssize_t index;
+    uint32_t *ids = NULL;
+    uint8_t *bytes = NULL;
+    size_t length = 0;
+    int result;
+    PyObject *output;
+
+    if (!PyArg_ParseTuple(args, "O", &tokens_obj)) {
+        return NULL;
+    }
+    if (self->encoder == NULL) {
+        PyErr_SetString(PyExc_RuntimeError, "encoder is not initialized");
+        return NULL;
+    }
+    sequence = PySequence_Fast(tokens_obj, "tokens must be a sequence of int");
+    if (sequence == NULL) {
+        return NULL;
+    }
+    count = PySequence_Fast_GET_SIZE(sequence);
+    ids = (uint32_t *)malloc((size_t)(count ? count : 1) * sizeof(uint32_t));
+    if (ids == NULL) {
+        Py_DECREF(sequence);
+        return PyErr_NoMemory();
+    }
+    for (index = 0; index < count; index++) {
+        unsigned long value = PyLong_AsUnsignedLong(
+            PySequence_Fast_GET_ITEM(sequence, index));
+        if (value == (unsigned long)-1 && PyErr_Occurred()) {
+            free(ids);
+            Py_DECREF(sequence);
+            return NULL;
+        }
+        if (value > 0xfffffffful) {
+            free(ids);
+            Py_DECREF(sequence);
+            PyErr_SetString(PyExc_OverflowError, "token id does not fit uint32");
+            return NULL;
+        }
+        ids[index] = (uint32_t)value;
+    }
+    Py_DECREF(sequence);
+    Py_BEGIN_ALLOW_THREADS
+    result = tc_encoder_decode(self->encoder, ids, (size_t)count, &bytes,
+                               &length);
+    Py_END_ALLOW_THREADS
+    free(ids);
+    if (result != 0) {
+        free(bytes);
+        return tc_error_from_code(result);
+    }
+    output = PyBytes_FromStringAndSize((const char *)bytes, (Py_ssize_t)length);
+    free(bytes);
+    return output;
+}
+
+static PyMethodDef TcEncoder_methods[] = {
+    {"encode_ordinary", (PyCFunction)TcEncoder_encode_ordinary, METH_VARARGS,
+     "Encode ordinary text, treating special-token spellings as text."},
+    {"encode_single_piece", (PyCFunction)TcEncoder_encode_single_piece,
+     METH_VARARGS, "Merge one already-split UTF-8 piece."},
+    {"encode_batch", (PyCFunction)TcEncoder_encode_batch, METH_VARARGS,
+     "Encode a sequence of strings, optionally across worker threads."},
+    {"decode_bytes", (PyCFunction)TcEncoder_decode_bytes, METH_VARARGS,
+     "Concatenate the byte strings for a sequence of token ids."},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyTypeObject TcEncoderType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "tokenicer._toknicer.Encoder",
+    .tp_basicsize = sizeof(TcEncoderObject),
+    .tp_dealloc = (destructor)TcEncoder_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "Immutable native BPE encoder.",
+    .tp_methods = TcEncoder_methods,
+    .tp_init = (initproc)TcEncoder_init,
+    .tp_new = PyType_GenericNew,
+};
+
+static PyObject *tc_module_cpu_count(PyObject *module, PyObject *args) {
+    (void)module;
+    (void)args;
+    return PyLong_FromLong((long)tc_cpu_count());
+}
+
+static PyObject *tc_module_physical_cores(PyObject *module, PyObject *args) {
+    (void)module;
+    (void)args;
+    return PyLong_FromLong((long)tc_physical_core_count());
+}
+
+static PyObject *tc_module_default_threads(PyObject *module, PyObject *args) {
+    (void)module;
+    (void)args;
+    return PyLong_FromLong((long)tc_default_threads());
+}
+
+static PyObject *tc_abi_version(PyObject *module, PyObject *args) {
+    (void)module;
+    (void)args;
+    return PyLong_FromLong(TC_ABI_VERSION);
+}
+
+static PyMethodDef module_methods[] = {
+    {"cpu_count", tc_module_cpu_count, METH_NOARGS, "Usable CPU count."},
+    {"physical_cores", tc_module_physical_cores, METH_NOARGS,
+     "Physical cores available to the process."},
+    {"default_threads", tc_module_default_threads, METH_NOARGS,
+     "Optimal batch worker count for this host."},
+    {"abi_version", tc_abi_version, METH_NOARGS, "Native ABI version."},
+    {NULL, NULL, 0, NULL},
+};
+
+static int module_exec(PyObject *module) {
+    PyObject *pypcre;
+    PyObject *capsule;
+    const PyPcreApi *api;
+
+    pypcre = PyImport_ImportModule("pcre");
+    if (pypcre == NULL) {
+        return -1;
+    }
+    capsule = PyObject_GetAttrString(pypcre, "_abi");
+    Py_DECREF(pypcre);
+    if (capsule == NULL) {
+        return -1;
+    }
+    api = (const PyPcreApi *)PyCapsule_GetPointer(capsule, PYPCRE_ABI_CAPSULE);
+    Py_DECREF(capsule);
+    if (api == NULL) {
+        return -1;
+    }
+    if (tc_regex_bind_api(api) != 0) {
+        PyErr_SetString(PyExc_ImportError,
+                        "PyPcre exposes an incompatible C ABI version");
+        return -1;
+    }
+    if (PyType_Ready(&TcEncoderType) < 0) {
+        return -1;
+   }
+    Py_INCREF(&TcEncoderType);
+    if (PyModule_AddObject(module, "Encoder", (PyObject *)&TcEncoderType) < 0) {
+        Py_DECREF(&TcEncoderType);
+        return -1;
+   }
+    return 0;
+}
+
+static PyModuleDef_Slot module_slots[] = {
+    {Py_mod_exec, module_exec},
+#if PY_VERSION_HEX >= 0x030D0000
+    {Py_mod_gil, Py_MOD_GIL_NOT_USED},
+#endif
+    {0, NULL},
+};
+
+static struct PyModuleDef module_def = {
+    PyModuleDef_HEAD_INIT,
+    .m_name = "tokenicer._toknicer",
+    .m_doc = "Clean-room GIL-free Tokenicer BPE engine.",
+    .m_size = 0,
+    .m_methods = module_methods,
+    .m_slots = module_slots,
+};
+
+PyMODINIT_FUNC PyInit__toknicer(void) {
+    return PyModuleDef_Init(&module_def);
+}

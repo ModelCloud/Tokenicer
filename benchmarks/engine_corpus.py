@@ -117,20 +117,20 @@ def bench_first_pass(model, path, mode, texts, count, repeats):
 
 def bench_threads(model, path, texts, repeats):
     encode, decode = codec(model, path, "jit", batch=True)
-    ids = encode(texts, num_threads=1)
-    decoded = decode(ids, num_threads=1)
+    ids = encode(texts, threads=1)
+    decoded = decode(ids, threads=1)
     for label, fn, inputs, expected in (
         ("encode", encode, texts, ids),
         ("decode", decode, ids, decoded),
     ):
-        for workers in (1, 2, 4, 8, -1):
-            run = partial(fn, num_threads=workers)
+        for workers in (1, 2, 4, 8, 0):
+            run = partial(fn, threads=workers)
             if run(inputs) != expected:
                 raise AssertionError(
                     f"{model} {label} with {workers} workers differed from serial"
                 )
             seconds = timed(run, [inputs], repeats)
-            setting = "auto" if workers == -1 else str(workers)
+            setting = "auto" if workers == 0 else str(workers)
             print(
                 f"{model} {label} workers={setting}: {seconds * 1000:.2f} ms/batch",
                 flush=True,

@@ -1,0 +1,272 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Correctness, concurrency and lifecycle tests for the native BPE engine."""
+
+from __future__ import annotations
+
+import os
+import random
+from concurrent.futures import ThreadPoolExecutor
+
+import pcre
+import pytest
+
+from tokenicer.engines import Encoding, EngineConfig, RuntimeConfig
+from tokenicer.engines._jit import native
+
+pytestmark = pytest.mark.skipif(
+    native(EngineConfig()) is None, reason="native tokenizer engine is unavailable"
+)
+
+
+def _reference_bpe(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
+    if piece in ranks:
+        return [ranks[piece]]
+    if len(piece) == 1:
+        return [ranks[piece]]
+    parts = [(index, index + 1) for index in range(len(piece))]
+    while True:
+        best = None
+        best_index = -1
+        for index in range(len(parts) - 1):
+            pair = piece[parts[index][0] : parts[index + 1][1]]
+            rank = ranks.get(pair)
+            if rank is not None and (best is None or rank < best):
+                best = rank
+                best_index = index
+        if best_index < 0:
+            break
+        parts[best_index] = (parts[best_index][0], parts[best_index + 1][1])
+        del parts[best_index + 1]
+    return [ranks[piece[start:end]] for start, end in parts]
+
+
+def _reference_encode(text: str, pattern: str, ranks: dict[bytes, int]) -> list[int]:
+    output: list[int] = []
+    for piece in pcre.compile(pattern).findall(text):
+        output.extend(_reference_bpe(piece.encode(), ranks))
+    return output
+
+
+def test_native_engine_is_active():
+    encoding = Encoding(
+        "native",
+        pat_str=r"\p{L}+|\s+",
+        mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2, b" ": 3},
+        special_tokens={},
+    )
+    assert encoding._native_encoder is not None
+    assert encoding._backend is None
+
+
+def test_native_bpe_matches_reference_on_random_vocabularies():
+    random.seed(7)
+    alphabet = b"abc"
+    for _ in range(80):
+        ranks = {bytes([value]): index for index, value in enumerate(alphabet)}
+        next_rank = len(ranks)
+        for _ in range(random.randint(0, 30)):
+            length = random.randint(2, 4)
+            token = bytes(random.choice(alphabet) for _ in range(length))
+            if token not in ranks:
+                ranks[token] = next_rank
+                next_rank += 1
+        encoding = Encoding(
+            "random",
+            pat_str=r"(?s).",
+            mergeable_ranks=ranks,
+            special_tokens={},
+        )
+        for _ in range(20):
+            length = random.randint(1, 12)
+            piece = bytes(random.choice(alphabet) for _ in range(length))
+            assert encoding.encode_single_piece(piece) == _reference_bpe(piece, ranks)
+
+
+def test_native_matches_reference_pretokenization():
+    ranks = {bytes([value]): value for value in range(256)}
+    ranks[b"hello"] = 300
+    ranks[b" world"] = 301
+    pattern = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+    encoding = Encoding(
+        "ref", pat_str=pattern, mergeable_ranks=ranks, special_tokens={}
+    )
+    random.seed(11)
+    alphabet = list("abcXYZ 0123.,!?\n\t") + ["é", "你", "😀", "\u00a0"]
+    for _ in range(400):
+        text = "".join(random.choice(alphabet) for _ in range(random.randint(0, 60)))
+        assert encoding.encode_ordinary(text) == _reference_encode(text, pattern, ranks)
+
+
+def test_native_batch_matches_sequential():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "batch", pat_str=r"\p{L}+|\s+", mergeable_ranks=ranks, special_tokens={}
+    )
+    texts = [f"word {index} " * (index % 7) for index in range(300)]
+    expected = [encoding.encode_ordinary(text) for text in texts]
+    for threads in (1, 2, 4, 8):
+        assert encoding.encode_ordinary_batch(texts, threads=threads) == expected
+
+
+def test_native_is_thread_safe():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "threads", pat_str=r"\p{L}+|\s+", mergeable_ranks=ranks, special_tokens={}
+    )
+    texts = [f"thread {index} café 你好 😀 " * (index % 5) for index in range(200)]
+    expected = [encoding.encode_ordinary(text) for text in texts]
+
+    def run(worker):
+        return [
+            encoding.encode_ordinary(texts[(worker + step) % len(texts)])
+            for step in range(200)
+        ]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(run, range(8)))
+    for worker, rows in enumerate(results):
+        for step, row in enumerate(rows):
+            assert row == expected[(worker + step) % len(texts)]
+
+
+def test_native_encoder_lifecycle_is_stable():
+    ranks = {bytes([value]): value for value in range(256)}
+    for _ in range(200):
+        encoding = Encoding(
+            "life", pat_str=r"\p{L}+", mergeable_ranks=ranks, special_tokens={}
+        )
+        assert encoding.encode_ordinary("stable") == [
+            ord("s"),
+            ord("t"),
+            ord("a"),
+            ord("b"),
+            ord("l"),
+            ord("e"),
+        ]
+        del encoding
+
+
+def test_native_reports_missing_byte():
+    encoding = Encoding(
+        "missing",
+        pat_str=r"(?s).+",
+        mergeable_ranks={b"a": 0},
+        special_tokens={},
+    )
+    with pytest.raises(KeyError) as error:
+        encoding.encode_ordinary("ab")
+    assert error.value.args == (b"b",)
+
+
+def test_runtime_config_defaults_and_validation():
+    assert RuntimeConfig().threads == 0
+    assert RuntimeConfig(threads=4).threads == 4
+    with pytest.raises(ValueError):
+        RuntimeConfig(threads=-1)
+    with pytest.raises(TypeError):
+        RuntimeConfig(threads=True)
+
+
+def test_default_threads_uses_physical_cores_with_cap():
+    backend = native(EngineConfig())
+    default = backend.default_threads()
+    physical = backend.physical_cores()
+    assert 1 <= default <= physical
+    assert default <= 8
+    assert default <= backend.cpu_count()
+
+
+def test_runtime_config_selects_batch_workers():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "runtime",
+        pat_str=r"\p{L}+|\s+",
+        mergeable_ranks=ranks,
+        special_tokens={},
+        runtime_config=RuntimeConfig(threads=2),
+    )
+    texts = [f"runtime {index} " * (index % 5) for index in range(200)]
+    expected = [encoding.encode_ordinary(text) for text in texts]
+    assert encoding.encode_ordinary_batch(texts) == expected
+    assert encoding.encode_ordinary_batch(texts, threads=1) == expected
+    with pytest.raises(ValueError):
+        encoding.encode_ordinary_batch(texts, threads=-1)
+
+
+@pytest.mark.skipif(
+    not os.path.isdir("/proc/self/task"), reason="needs /proc task accounting"
+)
+def test_batch_reuses_pool_threads():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "pool", pat_str=r"\p{L}+|\s+", mergeable_ranks=ranks, special_tokens={}
+    )
+    texts = [f"pool {index} " * (index % 7) for index in range(300)]
+    encoding.encode_ordinary_batch(texts, threads=4)
+    before = len(os.listdir("/proc/self/task"))
+    for _ in range(20):
+        encoding.encode_ordinary_batch(texts, threads=4)
+    assert len(os.listdir("/proc/self/task")) == before
+
+
+def test_concurrent_batch_calls_are_thread_safe():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "concurrent-batch",
+        pat_str=r"\p{L}+|\s+",
+        mergeable_ranks=ranks,
+        special_tokens={},
+        runtime_config=RuntimeConfig(threads=4),
+    )
+    texts = [f"batch {index} café 你好 😀 " * (index % 5) for index in range(200)]
+    expected = [encoding.encode_ordinary(text) for text in texts]
+
+    def run(_):
+        return encoding.encode_ordinary_batch(texts)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for rows in pool.map(run, range(16)):
+            assert rows == expected
+
+
+def test_native_special_tokens_round_trip():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "special",
+        pat_str=r"\p{L}+|\s+",
+        mergeable_ranks=ranks,
+        special_tokens={"<|endoftext|>": 1000, "<|im_end|>": 1001},
+    )
+    assert encoding.encode("hi<|im_end|>", allowed_special={"<|im_end|>"}) == [
+        ord("h"),
+        ord("i"),
+        1001,
+    ]
+    with pytest.raises(ValueError):
+        encoding.encode("hi<|im_end|>")
+    assert encoding.decode([ord("h"), ord("i"), 1001]) == "hi<|im_end|>"
+
+
+def test_native_separate_merge_priority_and_token_ids():
+    encoding = Encoding(
+        "ids",
+        pat_str=r"(?s).+",
+        mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2},
+        token_ids={b"a": 10, b"b": 11, b"ab": 12},
+        special_tokens={},
+    )
+    assert encoding.encode_ordinary("ab") == [12]
+    assert encoding.encode_ordinary("a") == [10]
+    assert encoding.decode([12]) == "ab"
+
+
+def test_native_decode_falls_back_for_special_tokens():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "special-decode",
+        pat_str=r"\p{L}+|\s+",
+        mergeable_ranks=ranks,
+        special_tokens={"<|end|>": 1000},
+    )
+    assert encoding.decode([ord("a"), 1000, ord("b")]) == "a<|end|>b"

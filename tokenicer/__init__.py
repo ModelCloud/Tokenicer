@@ -22,12 +22,15 @@ from .local_asset import load_chat_template, load_qwen_bpe, load_serialized
 _EXPORT_MODULES = {
     "Encoding": ".engines",
     "EngineConfig": ".engines",
+    "RuntimeConfig": ".engines",
     "SentencePieceBackend": ".engines",
     "SentencePieceProcessor": ".engines",
     "load_tiktoken_bpe": ".engines",
     "register_transformers_equivalent": ".equivalence",
     "render_chat": ".chat",
     "Tokenicer": ".tokenicer",
+    "load": ".lean",
+    "LeanTokenizer": ".lean",
 }
 
 

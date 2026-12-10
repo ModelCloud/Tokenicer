@@ -1,0 +1,33 @@
+/*
+ * SPDX-FileCopyrightText: 2026 ModelCloud.ai
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Thread-local, bounded piece cache for the BPE encoder.
+ *
+ * Each thread keeps its own table, so a parallel batch never contends on a
+ * shared lock.  Entries are keyed by the encoder's unique id so a recycled
+ * address can never serve another vocabulary's tokens.
+ */
+
+#ifndef TOKENICER_TC_CACHE_H
+#define TOKENICER_TC_CACHE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* 1 on hit (ids copied to out), 0 on miss. */
+int tc_cache_get(uint64_t owner, const uint8_t *key, size_t length,
+                 uint32_t *out, size_t capacity, size_t *out_len);
+
+void tc_cache_put(uint64_t owner, const uint8_t *key, size_t length,
+                  const uint32_t *ids, size_t count);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TOKENICER_TC_CACHE_H */

@@ -1,0 +1,341 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""Lean tokenizer loading from Hugging Face model files.
+
+This module reads the checkpoint's own ``tokenizer.json``, ``tokenizer.model``,
+and ``tokenizer_config.json``.  It never imports ``transformers`` or the
+Hugging Face ``tokenizers`` runtime; encoding and decoding go through
+Tokenicer's engines.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import unicodedata
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+from .engines.config import RuntimeConfig
+from .engines.sentencepiece import SentencePieceProcessor
+from .engines.tiktoken import Encoding
+
+_GPT2_PATTERN = (
+    r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"
+)
+
+
+def _bytes_to_unicode() -> dict[int, str]:
+    values = (
+        list(range(ord("!"), ord("~") + 1))
+        + list(range(ord("¡"), ord("¬") + 1))
+        + list(range(ord("®"), ord("ÿ") + 1))
+    )
+    chars = values[:]
+    extra = 0
+    for value in range(256):
+        if value not in values:
+            values.append(value)
+            chars.append(256 + extra)
+            extra += 1
+    return dict(zip(values, (chr(char) for char in chars)))
+
+
+_BYTE_ENCODER = _bytes_to_unicode()
+_BYTE_DECODER = {char: value for value, char in _BYTE_ENCODER.items()}
+
+
+def _token_bytes(token: str) -> bytes:
+    try:
+        return bytes(_BYTE_DECODER[char] for char in token)
+    except KeyError:
+        return token.encode("utf-8")
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_bytes())
+
+
+def _normalizer_chain(node: Any) -> list[Any]:
+    if not isinstance(node, dict):
+        return []
+    if node.get("type") == "Sequence":
+        chain: list[Any] = []
+        for child in node.get("normalizers", []):
+            chain.extend(_normalizer_chain(child))
+        return chain
+    return [node]
+
+
+def _apply_normalizer(text: str, node: Any) -> str:
+    for step in _normalizer_chain(node):
+        kind = step.get("type")
+        if kind == "NFC":
+            text = unicodedata.normalize("NFC", text)
+        elif kind == "NFKC":
+            text = unicodedata.normalize("NFKC", text)
+        elif kind == "NFD":
+            text = unicodedata.normalize("NFD", text)
+        elif kind == "NFKD":
+            text = unicodedata.normalize("NFKD", text)
+        elif kind == "Lowercase":
+            text = text.lower()
+        elif kind == "Strip":
+            text = text.strip()
+        elif kind == "Prepend":
+            text = str(step.get("prepend", "")) + text
+        elif kind == "Replace":
+            pattern = step.get("pattern") or {}
+            if "String" in pattern:
+                text = text.replace(pattern["String"], str(step.get("content", "")))
+            else:
+                raise ValueError(f"Tokenicer: unsupported Replace normalizer: {step}")
+        elif kind in ("BertNormalizer", "Precompiled", "ByteLevel"):
+            continue
+        else:
+            raise ValueError(f"Tokenicer: unsupported normalizer {kind!r}")
+    return text
+
+
+def _pre_tokenizer_pattern(node: Any) -> str | None:
+    if not isinstance(node, dict):
+        return None
+    kind = node.get("type")
+    if kind == "Sequence":
+        for child in node.get("pretokenizers", []):
+            pattern = _pre_tokenizer_pattern(child)
+            if pattern is not None:
+                return pattern
+        return None
+    if kind == "Split":
+        pattern = node.get("pattern") or {}
+        if "Regex" in pattern:
+            return pattern["Regex"]
+        if "String" in pattern:
+            return pattern["String"]
+        return None
+    if kind == "ByteLevel":
+        return _GPT2_PATTERN if node.get("use_regex", True) else r"(?s).+"
+    return None
+
+
+def _special_tokens(graph: dict[str, Any], config: dict[str, Any]) -> dict[str, int]:
+    special: dict[str, int] = {}
+    for entry in graph.get("added_tokens", []):
+        if entry.get("special"):
+            special[str(entry["content"])] = int(entry["id"])
+    for field in (
+        "bos_token",
+        "eos_token",
+        "unk_token",
+        "sep_token",
+        "pad_token",
+        "cls_token",
+        "mask_token",
+    ):
+        value = config.get(field)
+        content = value.get("content") if isinstance(value, dict) else value
+        if isinstance(content, str) and content:
+            special.setdefault(content, int(config.get(f"{field}_id", -1)))
+    return {token: token_id for token, token_id in special.items() if token_id >= 0}
+
+
+def _bpe_encoding(
+    graph: dict[str, Any],
+    config: dict[str, Any],
+    name: str,
+    runtime_config: RuntimeConfig,
+) -> Encoding:
+    model = graph.get("model") or {}
+    vocab: dict[str, int] = model.get("vocab") or {}
+    merges = model.get("merges") or []
+    pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
+    if pattern is None:
+        raise ValueError(
+            "Tokenicer: tokenizer.json has no usable pre-tokenizer pattern"
+        )
+
+    token_ids: dict[bytes, int] = {}
+    for token, token_id in vocab.items():
+        token_ids.setdefault(_token_bytes(token), int(token_id))
+
+    merge_ranks: dict[bytes, int] = {}
+    priority = 0
+    for token, token_id in vocab.items():
+        raw = _token_bytes(token)
+        if len(raw) == 1:
+            merge_ranks.setdefault(raw, priority)
+            priority += 1
+    for index, merge in enumerate(merges):
+        parts = merge if isinstance(merge, list) else str(merge).split(" ")
+        if len(parts) != 2:
+            continue
+        merged = _token_bytes(parts[0]) + _token_bytes(parts[1])
+        merge_ranks.setdefault(merged, 256 + index)
+    for raw in token_ids:
+        merge_ranks.setdefault(raw, 256 + len(merges) + len(merge_ranks))
+
+    return Encoding(
+        name,
+        pat_str=pattern,
+        mergeable_ranks=merge_ranks,
+        token_ids=token_ids,
+        special_tokens=_special_tokens(graph, config),
+        runtime_config=runtime_config,
+    )
+
+
+class LeanTokenizer:
+    """A small tokenizer facade backed by Tokenicer's engines."""
+
+    def __init__(
+        self,
+        backend,
+        config: dict[str, Any],
+        normalizer: Any = None,
+        runtime_config: RuntimeConfig = RuntimeConfig(),
+    ):
+        self._backend = backend
+        self.config = config
+        self._normalizer = normalizer
+        self.runtime_config = runtime_config
+        self._bos = self._token_id(config.get("bos_token"))
+        self._eos = self._token_id(config.get("eos_token"))
+        self._pad = self._token_id(config.get("pad_token"))
+        self._add_bos = bool(config.get("add_bos_token", False))
+        self._add_eos = bool(config.get("add_eos_token", False))
+        self._special = set(getattr(backend, "special_tokens_set", set()))
+
+    @staticmethod
+    def _token_id(value: Any) -> int | None:
+        if isinstance(value, dict):
+            value = value.get("content")
+        return int(value) if isinstance(value, int) else None
+
+    def _normalize(self, text: str) -> str:
+        return _apply_normalizer(text, self._normalizer) if self._normalizer else text
+
+    def _encode_ordinary(self, text: str) -> list[int]:
+        if hasattr(self._backend, "encode_ordinary"):
+            return self._backend.encode_ordinary(text)
+        return self._backend.encode(text)
+
+    def encode(self, text: str, *, add_special_tokens: bool = True) -> list[int]:
+        normalized = self._normalize(text)
+        if hasattr(self._backend, "special_tokens_set"):
+            ids = self._backend.encode(normalized, allowed_special=self._special)
+        else:
+            ids = self._encode_ordinary(normalized)
+        if add_special_tokens:
+            if self._add_bos and self._bos is not None:
+                ids = [self._bos] + ids
+            if self._add_eos and self._eos is not None:
+                ids = ids + [self._eos]
+        return ids
+
+    def decode(self, ids: Sequence[int], *, skip_special_tokens: bool = False) -> str:
+        if skip_special_tokens:
+            special = {
+                value
+                for value in (self._bos, self._eos, self._pad)
+                if value is not None
+            }
+            ids = [token for token in ids if token not in special]
+        return self._backend.decode(ids)
+
+    def __call__(
+        self,
+        texts: str | Sequence[str],
+        *,
+        padding: bool | str = False,
+        truncation: bool = False,
+        max_length: int | None = None,
+        return_tensors: str | None = None,
+    ) -> dict[str, Any]:
+        single = isinstance(texts, str)
+        batch = [texts] if single else list(texts)
+        rows = [self.encode(text) for text in batch]
+        if truncation and max_length is not None:
+            rows = [row[:max_length] for row in rows]
+        if padding:
+            width = max((len(row) for row in rows), default=0)
+            pad_id = self._pad if self._pad is not None else 0
+            masks = [[1] * len(row) + [0] * (width - len(row)) for row in rows]
+            rows = [row + [pad_id] * (width - len(row)) for row in rows]
+        else:
+            masks = [[1] * len(row) for row in rows]
+        result: dict[str, Any] = {"input_ids": rows, "attention_mask": masks}
+        if return_tensors == "np":
+            import numpy as np
+
+            result = {key: np.asarray(value) for key, value in result.items()}
+        return result
+
+    def apply_chat_template(self, messages: Iterable[dict[str, Any]], **kwargs) -> str:
+        from .chat_asset import load_chat_template
+
+        template_file = self.config.get("chat_template")
+        if not isinstance(template_file, str):
+            raise ValueError("Tokenicer: checkpoint does not declare a chat template")
+        template = load_chat_template(template_file)
+        return template.render(list(messages), **kwargs)
+
+
+def _local_files(path: str | os.PathLike[str]) -> Path:
+    root = Path(path)
+    if root.is_file():
+        return root
+    if not root.is_dir():
+        raise ValueError(
+            f"Tokenicer: expected a local tokenizer directory, got {path!r}"
+        )
+    return root
+
+
+def load(
+    path: str | os.PathLike[str],
+    *,
+    name: str | None = None,
+    runtime_config: RuntimeConfig = RuntimeConfig(),
+) -> LeanTokenizer:
+    """Load a tokenizer from a local Hugging Face-format checkpoint directory."""
+    root = _local_files(path)
+    graph_path = root / "tokenizer.json" if root.is_dir() else root
+    config_path = (
+        root / "tokenizer_config.json"
+        if root.is_dir()
+        else root.with_name("tokenizer_config.json")
+    )
+    config = _read_json(config_path) if config_path.is_file() else {}
+    graph = _read_json(graph_path)
+    model_type = (graph.get("model") or {}).get("type")
+    label = name or root.name
+    model_file = root / "tokenizer.model" if root.is_dir() else None
+    pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
+    if (
+        model_file is not None
+        and model_file.is_file()
+        and (model_type != "BPE" or pattern is None)
+    ):
+        backend = SentencePieceProcessor(
+            model_file=model_file, runtime_config=runtime_config
+        )
+        normalizer = None
+    elif model_type == "BPE":
+        backend = _bpe_encoding(graph, config, label, runtime_config)
+        normalizer = graph.get("normalizer")
+    elif model_type == "Unigram":
+        if model_file is None or not model_file.is_file():
+            raise ValueError(
+                "Tokenicer: Unigram tokenizer.json requires tokenizer.model"
+            )
+        backend = SentencePieceProcessor(
+            model_file=model_file, runtime_config=runtime_config
+        )
+        normalizer = None
+    else:
+        raise ValueError(f"Tokenicer: unsupported tokenizer model type {model_type!r}")
+    return LeanTokenizer(backend, config, normalizer, runtime_config)
+
+
+__all__ = ["LeanTokenizer", "load"]

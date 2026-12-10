@@ -7,7 +7,7 @@ reference encoders' token ids without the native ``sentencepiece`` or
 ``tiktoken`` wheels.
 """
 
-from .config import EngineConfig
+from .config import EngineConfig, RuntimeConfig
 from .sentencepiece import SentencePieceProcessor
 from .tiktoken import Encoding, load_tiktoken_bpe
 
@@ -29,6 +29,7 @@ def __dir__():
 __all__ = [
     "Encoding",
     "EngineConfig",
+    "RuntimeConfig",
     "SentencePieceBackend",
     "SentencePieceProcessor",
     "load_tiktoken_bpe",
