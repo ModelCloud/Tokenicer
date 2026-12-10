@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.31 (unreleased)
+
+- Add a clean-room native C BPE engine for tiktoken-compatible vocabularies. It compiles on first use into the JIT cache (source wheels only), releases the GIL for the full regex + merge path, declares `Py_MOD_GIL_NOT_USED` on free-threaded CPython, and exposes a parallel `encode_ordinary_batch`.
+- Consume PyPcre's stable C ABI (`pypcre._abi`) instead of linking or binding PCRE2. PyPcre owns compilation, JIT, and per-thread match state. The engine adds a thread-local piece cache, direct one-/two-byte rank tables, and heap-based merging. It matches `tiktoken` ids on the corpus and is roughly 3.5x faster on one core.
+- Add `docs/native-engine.md` with the design, memory-safety rules, and algorithm credits, plus a native-vs-tiktoken benchmark.
+
 ## 0.0.29 (unreleased)
 
 - Preserve Hugging Face cache settings when importing Tokenicer and resolving its lazy exports.

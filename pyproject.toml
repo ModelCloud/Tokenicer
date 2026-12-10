@@ -53,5 +53,8 @@ where = ["."]
 include = ["tokenicer*"]
 exclude = ["tests*", "test*"]
 
+[tool.setuptools.package-data]
+tokenicer = ["_native/*.c", "_native/*.h"]
+
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}

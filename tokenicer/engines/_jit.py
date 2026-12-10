@@ -21,6 +21,8 @@ from .config import EngineConfig
 
 _lock = Lock()
 _backend = None
+_native_backend = None
+_native_failed = False
 
 
 @contextmanager
@@ -90,3 +92,86 @@ def kernels(config: EngineConfig):
                 logging.getLogger(__name__).warning("Tokenizer JIT unavailable, using Python kernels: %s", exc)
                 _backend = _kernels
         return _backend
+
+
+def _native_digest():
+    root = Path(__file__).parent.parent / "_native"
+    digest = hashlib.sha256()
+    for path in sorted(root.glob("*")):
+        if path.suffix in (".c", ".h"):
+            digest.update(path.name.encode())
+            digest.update(path.read_bytes())
+    digest.update((Path(__file__).parent / "_native_build.py").read_bytes())
+    try:
+        import pcre
+
+        abi = Path(pcre.__file__).resolve().parent / "include" / "pypcre_abi.h"
+        digest.update(abi.read_bytes())
+    except (ImportError, OSError):
+        pass
+    suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    for value in (suffix, sys.version, platform.machine(), sysconfig.get_platform(),
+                  os.getenv("CC", ""), os.getenv("CFLAGS", "")):
+        digest.update(b"\0" + value.encode())
+    return digest.hexdigest()
+
+
+def _build_native():
+    builder = Path(__file__).parent / "_native_build.py"
+    suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    cache = Path.home() / ".cache" / "tokenicer" / "native" / _native_digest()
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = cache / ("_toknicer" + suffix)
+    with _build_lock(cache / "build.lock"):
+        if not target.is_file():
+            with tempfile.TemporaryDirectory(dir=cache) as build:
+                output = Path(build) / target.name
+                result = subprocess.run(
+                    [sys.executable, "-I", str(builder.resolve()), "--output", str(output)],
+                    cwd=build,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                if result.returncode:
+                    raise RuntimeError(result.stdout[-4000:])
+                os.replace(output, target)
+    spec = importlib.util.spec_from_file_location("tokenicer._toknicer", target)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def native(config: EngineConfig):
+    """Return the native BPE engine, or None when it is unavailable."""
+    global _native_backend, _native_failed
+    if not config.jit:
+        return None
+    with _lock:
+        if _native_backend is not None:
+            return _native_backend
+        if _native_failed:
+            return None
+        external = os.getenv("TOKENICER_NATIVE_MODULE")
+        if external:
+            try:
+                spec = importlib.util.spec_from_file_location(
+                    "tokenicer._toknicer", external
+                )
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                _native_backend = module
+                return _native_backend
+            except (ImportError, OSError) as exc:
+                logging.getLogger(__name__).warning(
+                    "TOKENICER_NATIVE_MODULE could not be loaded: %s", exc
+                )
+        try:
+            _native_backend = _build_native()
+        except (ImportError, OSError, RuntimeError) as exc:
+            logging.getLogger(__name__).warning(
+                "Native tokenizer engine unavailable, using compiled fallback: %s", exc
+            )
+            _native_failed = True
+            return None
+        return _native_backend

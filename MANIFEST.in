@@ -1,3 +1,4 @@
 include requirements.txt
 include scripts/build_serialized_wheel.py scripts/serialized-wheel.toml
+recursive-include tokenicer/_native *.c *.h
 prune tests/

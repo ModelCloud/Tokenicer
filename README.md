@@ -52,9 +52,31 @@ def prepare_inputs(model, tokenizer, prompts):
 - Load supported legacy tokenizer formats and apply model-specific compatibility fixes. Running checkpoint Python requires explicit opt-in.
 - Use SentencePiece BPE, SentencePiece unigram, and tiktoken-compatible vocabularies directly, with batch encoding and decoding.
 
+## Native GIL-free BPE engine
+
+The tiktoken-compatible `Encoding` uses a clean-room C engine that is compiled
+on first use into the JIT cache. Tokenicer publishes source wheels only, so
+nothing is compiled during `pip install`.
+
+- PyPcre's PCRE2 JIT C ABI and an immutable BPE table, with the GIL released
+  for the whole encode path. Tokenicer consumes PyPcre's ABI rather than
+  linking or binding PCRE2 itself.
+- Safe concurrent calls on free-threaded CPython (`PYTHON_GIL=0`); the module
+  declares `Py_MOD_GIL_NOT_USED`.
+- Thread-local piece cache, heap-based merging, and a parallel
+  `encode_ordinary_batch`.
+- Validated against `tiktoken` and the Tokenicer corpus, including adversarial
+  Unicode, long pieces, and missing-byte `KeyError` behavior.
+- On the Tokenicer corpus with a Qwen vocabulary the native engine is roughly
+  3.5x faster than `tiktoken` on one core and scales across cores in batch
+  mode.
+
+See [the native engine design, memory-safety notes, and algorithm credits](docs/native-engine.md).
+
 ## Documentation
 
 - [Tokenizer engines, configuration, and batch processing](docs/tokenizer-engines.md)
+- [Native GIL-free BPE engine](docs/native-engine.md)
 - [Checkpoint trust and custom tokenizer classes](docs/tokenizer-trust-policy.md)
 - [Preparing tokenizer metadata for a custom loader](docs/tokenizer-preload-metadata.md)
 - [Legacy Metaspace](docs/legacy-metaspace.md), [historical SentencePiece checkpoints](docs/historical-sentencepiece.md), [Mistral regex selection](docs/config-selected-mistral-regex.md), and [ERNIE 4.5 VL](docs/ernie-vl-tokenizer-loading.md)
@@ -89,6 +111,53 @@ OpenAI, Shantanu Jain, and the tiktoken contributors developed the original toke
   title = {tiktoken},
   year = {2022},
   url = {https://github.com/openai/tiktoken}
+}
+```
+
+### Native engine algorithms
+
+Tokenicer's native engine is an independent clean-room implementation. These
+works informed its design; no source code was copied. The full list, including
+the GB/s engineering projects, is in
+[docs/native-engine.md](docs/native-engine.md#algorithm-credits).
+
+```bibtex
+@inproceedings{kudo-richardson-2018-sentencepiece,
+  author = {Kudo, Taku and Richardson, John},
+  title = {{SentencePiece}: A simple and language independent subword tokenizer and detokenizer for Neural Text Processing},
+  booktitle = {Proceedings of the 2018 Conference on Empirical Methods in Natural Language Processing: System Demonstrations},
+  year = {2018},
+  pages = {66--71},
+  doi = {10.18653/v1/D18-2012}
+}
+
+@inproceedings{song-etal-2021-fast-wordpiece,
+  author = {Song, Xinying and Salcianu, Alex and Song, Yang and Dopson, Dave and Zhou, Denny},
+  title = {Fast WordPiece Tokenization},
+  booktitle = {Proceedings of the 2021 Conference on Empirical Methods in Natural Language Processing},
+  year = {2021},
+  url = {https://arxiv.org/abs/2012.15524}
+}
+
+@article{zouhar-etal-2023-formal-bpe,
+  author = {Zouhar, Vil{\'e}m and Meister, Clara and Gastaldi, Juan Luis and Du, Li and Vieira, Tim and Sachan, Mrinmaya and Cotterell, Ryan},
+  title = {A Formal Perspective on Byte-Pair Encoding},
+  journal = {arXiv preprint arXiv:2306.16837},
+  year = {2023}
+}
+
+@article{you-2025-blockbpe,
+  author = {You, Amos},
+  title = {BlockBPE: Parallel BPE Tokenization},
+  journal = {arXiv preprint arXiv:2507.11941},
+  year = {2025}
+}
+
+@article{zai-klampanos-2026-peek2,
+  author = {Zai, Liu and Klampanos, Iraklis},
+  title = {Peek2: Regex-free Byte-level Byte-Pair Encoding Pretokenizer for LLM Inference on Edge Devices},
+  journal = {arXiv preprint arXiv:2601.05833},
+  year = {2026}
 }
 ```
 

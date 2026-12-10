@@ -1,0 +1,125 @@
+# Native tokenizer engine
+
+Tokenicer ships a clean-room C engine for byte-level BPE encoding. It is
+compiled on first use into the same per-user JIT cache as the Cython kernels;
+Tokenicer publishes source wheels only and never compiles an extension during
+`pip install`.
+
+The engine is used by the tiktoken-compatible `Encoding` class. It reproduces
+the reference token ids exactly (validated against `tiktoken` and the
+Tokenicer corpus), releases the GIL for every hot loop, and is safe to call
+from any number of threads at once.
+
+PyPcre 0.7.0 or newer is required: that release ships the `pypcre._abi`
+capsule and the `pcre/include/pypcre_abi.h` header the engine consumes. If the
+ABI is unavailable, Tokenicer falls back to the compiled Cython kernels.
+
+## Design
+
+| Layer | File | Responsibility |
+| --- | --- | --- |
+| ABI | `pcre/include/pypcre_abi.h` (from PyPcre) | The stable C ABI the engine consumes. Tokenicer never links PCRE2 or compiles its own regex binding. |
+| BPE table | `tc_bpe.c` | Immutable open-addressed vocabulary index, direct one- and two-byte rank tables, heap and short-piece mergers. |
+| Pre-tokenizer | `tc_regex.c` | Thin wrapper over PyPcre's `compile`/`next_match` ABI. PyPcre owns PCRE2, JIT, and per-thread match state. |
+| Cache | `tc_cache.c` | Thread-local bounded piece cache keyed by an encoder id. |
+| Fan-out | `tc_parallel.c` | OpenMP when available, otherwise POSIX threads, otherwise inline. |
+| Binding | `tokenicer_native.c` | Immutable `Encoder` type, GIL release, batch API, error mapping. |
+
+### GIL and free-threading
+
+`Encoder` is immutable after construction. `encode_ordinary`,
+`encode_single_piece`, and `encode_batch` copy the input pointer while holding
+the GIL, then run the entire regex + BPE pipeline with the GIL released. No
+Python object is touched inside the released region. The module declares
+`Py_MOD_GIL_NOT_USED` on Python 3.13+ so free-threaded builds can call it
+concurrently.
+
+The regex layer is PyPcre's C ABI, not a private PCRE2 binding. Tokenicer
+imports `pcre`, takes the `pypcre._abi` capsule, and calls the function table.
+If the engine needs a new low-level regex operation, the operation is added to
+PyPcre and the ABI version is bumped; Tokenicer does not grow a second regex
+compiler.
+
+### Memory safety
+
+- Every allocation is checked and owned by one function; every error path
+  frees what it allocated.
+- The Python type owns exactly one `tc_encoder`; `tp_dealloc` frees it once.
+- Batch buffers are zero-initialised and freed after the GIL is reacquired.
+- The piece cache is thread-local and keyed by a monotonically increasing
+  encoder id, so a recycled address can never serve another vocabulary.
+- The thread-local cache is bounded (about 3.5 MB per active thread) and is
+  released by a thread-exit destructor; PyPcre releases its per-thread match
+  state the same way.
+- The test suite runs the engine under AddressSanitizer and under both
+  `PYTHON_GIL=1` and `PYTHON_GIL=0`.
+
+### Performance
+
+Measured on the Tokenicer corpus (12,305 documents, ~1 MB, Qwen vocabulary)
+with the Qwen pre-tokenization pattern, one core:
+
+| Engine | Time | Throughput |
+| --- | ---: | ---: |
+| Tokenicer native | ~22 ms | ~44 MB/s |
+| `tiktoken` 0.14 | ~79 ms | ~12 MB/s |
+
+`encode_ordinary_batch` fans the same work across cores. On an 8-core host the
+corpus encodes in ~17-21 ms. The remaining gap to GB/s engines is dominated by
+the general PCRE2 pre-tokenizer; the roadmap below lists the specialized
+pre-tokenizers and wider caches that close it.
+
+## Algorithm credits
+
+Tokenicer's engine is an independent implementation. The following work
+informed the design; no source code was copied.
+
+- **Byte-pair encoding.** Philip Gage, *A New Algorithm for Data Compression*,
+  The C Users Journal, 1994. SentencePiece: Taku Kudo and John Richardson,
+  *SentencePiece: A simple and language independent subword tokenizer and
+  detokenizer for Neural Text Processing*, EMNLP 2018.
+  <https://aclanthology.org/D18-2012/>
+- **Heap-based BPE inference.** Vilém Zouhar, Clara Meister, Juan Luis
+  Gastaldi, Li Du, Tim Vieira, Mrinmaya Sachan, and Ryan Cotterell,
+  *A Formal Perspective on Byte-Pair Encoding*, 2023.
+  <https://arxiv.org/abs/2306.16837>
+- **Linear-time WordPiece and trie failure links.** Xinying Song, Alex
+  Salcianu, Yang Song, Dave Dopson, and Denny Zhou, *Fast WordPiece
+  Tokenization*, EMNLP 2021. <https://arxiv.org/abs/2012.15524>
+- **Regex-free pre-tokenization.** Liu Zai and Iraklis Klampanos, *Peek2:
+  Regex-free Byte-level Byte-Pair Encoding Pretokenizer for LLM Inference on
+  Edge Devices*, 2026. <https://arxiv.org/abs/2601.05833>
+- **Parallel BPE.** Amos You, *BlockBPE: Parallel BPE Tokenization*, 2025.
+  <https://arxiv.org/abs/2507.11941>; Venu Gopal Kadamba and Kanishkha
+  Jaisankar, *GPUTOK: GPU Accelerated Byte Level BPE Tokenization*, 2026.
+  <https://arxiv.org/abs/2603.02597>; Aditya Kovilur, Varun Chandra Shekar,
+  and Ariful Azad, *LLBPE: Linked-List Based GPU-Parallel BPE Tokenizer*,
+  2026. <https://arxiv.org/abs/2610.04951>
+- **Online and incremental tokenization.** Mina Dalirrooyfard and Christopher
+  Ye, *Online Tokenization with Optimal Delay in Linear Time*, 2026.
+  <https://arxiv.org/abs/2610.19139>; Shenghu Jiang and Ruihao Gong,
+  *Incremental BPE Tokenization*, 2026. <https://arxiv.org/abs/2605.30813>;
+  Harshit Verma and Rex Ying, *Component-Weighted Centroid Search for Exact
+  Incremental BPE*, 2026. <https://arxiv.org/abs/2609.40016>
+- **Stateful serving.** Zhenyu Zhang and Zhichao Cao, *TokTier: Exact Stateful
+  CPU+GPU Tokenization for Agentic LLM Serving*, 2026.
+  <https://arxiv.org/abs/2607.29678>
+- **GB/s engineering.** Marcel Roed, *Gigatoken* (SIMD pre-tokenization and
+  pretoken caching); the `tuetoken` project (shared chunk table and linear
+  merger); Actual Computer's `toks` (hand-written NEON/AVX2 kernels and exact
+  Hugging Face parity); Systemcluster's `kitoken` (compact merge-free
+  definitions); NLPOptimize's `FlashTokenizer` (C++ BERT tokenizer).
+
+## Roadmap
+
+The current engine is the correctness and concurrency foundation. The
+following are the highest-value next steps, each with an independent oracle:
+
+1. A table-driven, SIMD-assisted pre-tokenizer for the GPT-2, cl100k, o200k,
+   Qwen, and Llama-3 pattern families, with PyPcre as the exact fallback.
+2. A wider shared cache with clock eviction, plus zero-copy `bytes` and buffer
+   inputs to remove the Python `str` conversion.
+3. A whole-corpus batch path that splits on document separators and encodes
+   large chunks directly from `mmap`.
+4. Optional AVX2/NEON kernels for UTF-8 classification and the one-/two-byte
+   rank tables.

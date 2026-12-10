@@ -1,0 +1,52 @@
+/*
+ * SPDX-FileCopyrightText: 2026 ModelCloud.ai
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Encoder: immutable PyPcre pre-tokenizer plus immutable BPE table.
+ */
+
+#ifndef TOKENICER_TC_ENCODER_H
+#define TOKENICER_TC_ENCODER_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct tc_encoder tc_encoder;
+
+typedef struct {
+    uint32_t *ids;
+    size_t length;
+    size_t capacity;
+} tc_buffer;
+
+void tc_buffer_init(tc_buffer *buffer);
+void tc_buffer_free(tc_buffer *buffer);
+int tc_buffer_reserve(tc_buffer *buffer, size_t capacity);
+
+tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
+                              const uint8_t *blob, size_t blob_length,
+                              const uint32_t *offsets, uint32_t count,
+                              const uint32_t *ranks,
+                              const uint32_t *token_ids, char *errbuf,
+                              size_t errcap);
+void tc_encoder_free(tc_encoder *encoder);
+
+/*
+ * Encode ordinary text (special-token spellings are ordinary text here).
+ * Returns 0, or -1 when the vocabulary cannot represent a byte span.
+ */
+int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
+                       size_t length, tc_buffer *out);
+
+int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
+                           size_t length, tc_buffer *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TOKENICER_TC_ENCODER_H */

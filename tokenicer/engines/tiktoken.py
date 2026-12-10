@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import os
+from array import array
 from functools import lru_cache
 from threading import Lock
 from typing import AbstractSet, Collection, NamedTuple, Sequence
@@ -22,7 +24,7 @@ from urllib.request import urlopen
 import pcre
 
 from ._batch import map_batch
-from ._jit import kernels
+from ._jit import kernels, native
 from .config import EngineConfig
 
 
@@ -32,6 +34,22 @@ def byte_pair_encode(piece: bytes, ranks: dict[bytes, int], *, engine_config: En
 
 _CACHE_LIMIT = 1 << 18
 _CLASS_INTERSECTION = pcre.compile(r"\[(.*?)&&\[\^(.*?)\]\]", pcre.DOTALL)
+
+
+def _pack_vocabulary(
+    ranks: dict[bytes, int], token_ids: dict[bytes, int] | None = None
+) -> tuple[bytes, array, array, array]:
+    """Flatten a BPE vocabulary into the native engine's immutable layout."""
+    blob = bytearray()
+    offsets = array("I", [0])
+    values = array("I")
+    ids = array("I")
+    for token, rank in ranks.items():
+        blob += token
+        offsets.append(len(blob))
+        values.append(rank)
+        ids.append(rank if token_ids is None else token_ids[token])
+    return bytes(blob), offsets, values, ids
 
 
 def read_file(path: str) -> bytes:
@@ -168,28 +186,46 @@ class Encoding:
         special_tokens: dict[str, int],
         explicit_n_vocab: int | None = None,
         engine_config: EngineConfig = EngineConfig(),
+        token_ids: dict[bytes, int] | None = None,
     ):
         mergeable_ranks = dict(mergeable_ranks)
         special_tokens = dict(special_tokens)
+        self._token_ids = dict(mergeable_ranks) if token_ids is None else dict(token_ids)
         self._engine_config = engine_config
-        backend = kernels(engine_config)
-        self._merge = backend.bind_byte_pair_encoder(mergeable_ranks)
-        self._append_matches = backend.append_matches
-        self._decode_bytes = backend.decode_token_bytes
+        self._mergeable_ranks = mergeable_ranks
+        translated = _translate_rust_class_intersection(pat_str)
+        self._native_encoder = None
+        native_backend = native(engine_config)
+        if native_backend is not None:
+            blob, offsets, ranks, ids = _pack_vocabulary(mergeable_ranks, self._token_ids)
+            try:
+                self._native_encoder = native_backend.Encoder(translated, blob, offsets, ranks, ids)
+            except (MemoryError, ValueError) as error:
+                logging.getLogger(__name__).warning(
+                    "Native BPE encoder unavailable, using compiled fallback: %s", error
+                )
+        # The native engine owns its own copy of the table; skip the duplicate
+        # Cython index when the native path is active.  The Cython backend is
+        # built lazily, so encode-only workloads never pay for it.
+        self._backend = None
+        self._merge = None
+        self._append_matches = None
+        self._decode_bytes = None
+        if self._native_encoder is None:
+            self._ensure_backend()
         self._cache_lock = Lock()
         self.name = name
         self._pat_str = pat_str
-        self._mergeable_ranks = mergeable_ranks
         self._special_tokens = special_tokens
         self.max_token_value = max(
-            max(mergeable_ranks.values()), max(special_tokens.values(), default=0)
+            max(self._token_ids.values()), max(special_tokens.values(), default=0)
         )
         if explicit_n_vocab:
             assert len(mergeable_ranks) + len(special_tokens) == explicit_n_vocab
             assert self.max_token_value == explicit_n_vocab - 1
         # Kimi's vocabulary uses Rust-style class intersection
         # (``[\p{Lu}&&[^\p{Han}]]``), which is rewritten for PCRE2.
-        self._pat = pcre.compile(_translate_rust_class_intersection(pat_str))
+        self._pat = pcre.compile(translated)
         # PyPcre 0.6.6 has a quadratic finditer() path on non-ASCII subjects
         # (fixed in ModelCloud/PyPcre#139).  The tiktoken patterns have no
         # capture groups, so findall() returns the same full-match strings on
@@ -202,8 +238,8 @@ class Encoding:
         self._special_regex = _special_regex(self._all_special_tokens)
         prefix = os.path.commonprefix(list(special_tokens))
         self._special_ascii_prefix = prefix if prefix.isascii() else ""
-        self._decoder = {value: key for key, value in mergeable_ranks.items()}
-        if len(self._decoder) != len(mergeable_ranks):
+        self._decoder = {value: key for key, value in self._token_ids.items()}
+        if len(self._decoder) != len(self._token_ids):
             raise ValueError(
                 "Encoder and decoder must be of equal length; duplicate token indices in encoder?"
             )
@@ -213,6 +249,16 @@ class Encoding:
 
     def __repr__(self) -> str:
         return f"<Encoding {self.name!r}>"
+
+    def _ensure_backend(self) -> None:
+        """Build the Cython fallback only when a non-native path needs it."""
+        if self._backend is not None:
+            return
+        backend = kernels(self._engine_config)
+        self._backend = backend
+        self._merge = backend.bind_byte_pair_encoder(self._mergeable_ranks)
+        self._append_matches = backend.append_matches
+        self._decode_bytes = backend.decode_token_bytes
 
     @property
     def n_vocab(self) -> int:
@@ -229,6 +275,10 @@ class Encoding:
     def _encode_ordinary_range(self, text: str, start: int, end: int, output: list[int]) -> None:
         if start >= end:
             return
+        if self._native_encoder is not None:
+            output.extend(self._native_encoder.encode_ordinary(text[start:end]))
+            return
+        self._ensure_backend()
         if self._findall_full_matches:
             matches = self._pat.findall(text[start:end])
         else:
@@ -248,6 +298,8 @@ class Encoding:
             return output
 
     def encode_ordinary_batch(self, text: list[str], *, num_threads: int = -1) -> list[list[int]]:
+        if self._native_encoder is not None:
+            return self._native_encoder.encode_batch(text, num_threads)
         return map_batch(self.encode_ordinary, text, num_threads, auto_parallel=False)
 
     def encode_batch(self, text: list[str], *, num_threads: int = -1,
@@ -347,10 +399,14 @@ class Encoding:
             text_or_bytes = text_or_bytes.encode("utf-8")
         token = self._mergeable_ranks.get(text_or_bytes)
         if token is not None:
-            return [token]
+            return [self._token_ids[text_or_bytes]]
+        if self._native_encoder is not None:
+            return self._native_encoder.encode_single_piece(text_or_bytes)
+        self._ensure_backend()
         return self._merge(text_or_bytes, self._mergeable_ranks)
 
     def decode_bytes(self, tokens: Sequence[int]) -> bytes:
+        self._ensure_backend()
         return self._decode_bytes(tokens, self._decoder)
 
     def decode(self, tokens: Sequence[int], errors: str = "replace") -> str:
@@ -369,13 +425,16 @@ class Encoding:
         return token in self._special_token_values
 
     def __getstate__(self):
-        return {
+        state = {
             "name": self.name,
             "pat_str": self._pat_str,
             "engine_config": self._engine_config,
             "mergeable_ranks": self._mergeable_ranks.copy(),
             "special_tokens": self._special_tokens.copy(),
         }
+        if self._token_ids != self._mergeable_ranks:
+            state["token_ids"] = self._token_ids.copy()
+        return state
 
     def __setstate__(self, state):
         self.__init__(**state)

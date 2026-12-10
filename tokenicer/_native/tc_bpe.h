@@ -1,0 +1,59 @@
+/*
+ * SPDX-FileCopyrightText: 2026 ModelCloud.ai
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Immutable byte-pair-merge table and encoder.
+ *
+ * The table is built once from a vocabulary and is read-only afterwards, so a
+ * single table may be shared by any number of threads without locking.
+ */
+
+#ifndef TOKENICER_TC_BPE_H
+#define TOKENICER_TC_BPE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct tc_bpe tc_bpe;
+
+/*
+ * Build a table from a contiguous key blob.
+ *
+ *   blob/offsets  concatenated token bytes and count+1 offsets
+ *   ranks         merge priority for each token (parallel to offsets)
+ *   token_ids     emitted id for each token (parallel to offsets)
+ *
+ * Returns NULL on allocation failure or malformed input.
+ */
+tc_bpe *tc_bpe_create(const uint8_t *blob, size_t blob_len,
+                      const uint32_t *offsets, uint32_t count,
+                      const uint32_t *ranks, const uint32_t *token_ids);
+
+void tc_bpe_free(tc_bpe *table);
+
+/* 1 when the span is a token, 0 otherwise. */
+int tc_bpe_lookup(const tc_bpe *table, const uint8_t *key, size_t length,
+                  uint32_t *rank_out);
+
+/*
+ * Merge one pre-tokenized piece.
+ *
+ * `out` must have room for `length` ids.  On success `*out_len` is the number
+ * of ids written.  Returns 0, -1 on allocation/invalid input, or -2 when a
+ * byte span is absent from the vocabulary (tiktoken reports KeyError).
+ */
+int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
+                  uint32_t *out, size_t out_cap, size_t *out_len);
+
+/* Span that caused the most recent -2 result on this thread. */
+const uint8_t *tc_bpe_last_missing(size_t *length);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TOKENICER_TC_BPE_H */
