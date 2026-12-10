@@ -97,29 +97,50 @@ def main(argv: list[str]) -> int:
         axes[0][column].legend()
         axes[0][column].grid(axis="y", alpha=0.25)
 
+        # Bar height is Tokenicer's speedup over that engine, so a taller bar
+        # always means Tokenicer is faster.  The earlier layout plotted the
+        # competitors' time ratio under competitor-colored bars, which read as
+        # "the competitor is faster" even though every value was above 1.
         for offset, engine in enumerate(("hf-rust", "tiktoken")):
             values = [
                 table[case][engine]["ms"] / table[case]["tokenicer"]["ms"]
                 for case in cases
             ]
-            positions = [x + (offset - 0.5) * 0.3 for x in range(len(cases))]
+            positions = [x + (offset - 0.5) * 0.34 for x in range(len(cases))]
             axes[1][column].bar(
-                positions, values, 0.3, label=names[engine], color=colors[engine]
+                positions,
+                values,
+                0.34,
+                label=f"Tokenicer vs {names[engine]}",
+                color=colors[engine],
             )
             for x, value in zip(positions, values):
                 axes[1][column].text(
                     x, value, f"{value:.2f}x", ha="center", va="bottom", fontsize=9
                 )
         axes[1][column].axhline(1.0, color="black", linewidth=1, linestyle="--")
+        axes[1][column].text(
+            0.01,
+            1.02,
+            "parity",
+            transform=axes[1][column].get_yaxis_transform(),
+            fontsize=8,
+            va="bottom",
+        )
         axes[1][column].set_xticks(range(len(cases)))
         axes[1][column].set_xticklabels(labels)
-        axes[1][column].set_ylabel("Speedup vs Tokenicer (x)")
-        axes[1][column].set_title(f"{title} speedup over Tokenicer")
-        axes[1][column].legend()
+        axes[1][column].set_ylabel("Tokenicer speedup (x, higher is better)")
+        axes[1][column].set_title(f"{title}: Tokenicer is Nx faster")
+        axes[1][column].legend(loc="best")
         axes[1][column].grid(axis="y", alpha=0.25)
 
     fig.suptitle(
         "Tokenicer native engine vs tiktoken and HF tokenizers 1.0rc", fontsize=16
+    )
+    fig.supxlabel(
+        "Bottom row: bar height is how many times faster Tokenicer is "
+        "(higher is better).",
+        fontsize=10,
     )
     output = Path(argv[2])
     output.parent.mkdir(parents=True, exist_ok=True)

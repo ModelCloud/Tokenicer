@@ -169,23 +169,24 @@ checkpoint's merge priorities back to its token ids.
 
 | Input | Tokenicer encode | tiktoken encode | HF Rust 1.0rc encode |
 | --- | ---: | ---: | ---: |
-| 32 B | 0.0004 ms | 0.0032 ms | 0.0010 ms |
-| 4 KiB | 0.020 ms | 0.378 ms | 0.046 ms |
-| 128K chars | 0.92 ms (142 MB/s) | 14.70 ms | 3.33 ms |
-| 512K chars | 4.15 ms (126 MB/s) | 74.23 ms | 14.69 ms |
-| 1M chars | 9.25 ms (113 MB/s) | 147.15 ms | 30.34 ms |
+| 32 B | 0.0004 ms | 0.0033 ms | 0.0010 ms |
+| 4 KiB | 0.020 ms | 0.384 ms | 0.046 ms |
+| 128K chars | 0.94 ms (140 MB/s) | 14.50 ms | 3.36 ms |
+| 512K chars | 4.15 ms (126 MB/s) | 73.59 ms | 14.74 ms |
+| 1M chars | 9.28 ms (113 MB/s) | 150.64 ms | 30.51 ms |
 
 | Output | Tokenicer decode | tiktoken decode | HF Rust 1.0rc decode |
 | --- | ---: | ---: | ---: |
 | 8 tokens | 0.0002 ms | 0.0009 ms | 0.0003 ms |
-| 1K tokens | 0.0081 ms (584 MB/s) | 0.0678 ms | 0.0229 ms |
-| 128K tokens | 1.64 ms (293 MB/s) | 10.94 ms | 3.81 ms |
-| 512K tokens | 6.80 ms (285 MB/s) | 51.37 ms | 16.13 ms |
-| 1M tokens | 13.86 ms (279 MB/s) | 107.30 ms | 32.49 ms |
+| 1K tokens | 0.0074 ms (640 MB/s) | 0.0665 ms | 0.0224 ms |
+| 128K tokens | 1.36 ms (351 MB/s) | 11.03 ms | 3.81 ms |
+| 512K tokens | 5.86 ms (332 MB/s) | 51.65 ms | 16.12 ms |
+| 1M tokens | 11.86 ms (326 MB/s) | 103.39 ms | 32.56 ms |
 
 The native decoder is a straight byte-concatenation pass with the GIL
-released; it is roughly 2x faster than the Rust 1.0rc decoder at every
-long-context size.
+released; it is roughly 2.7x faster than the Rust 1.0rc decoder and 8-9x
+faster than tiktoken at long-context sizes. Tokens of one to four bytes are
+copied as a single padded 32-bit word instead of a length-dependent `memcpy`.
 
 ### Small, medium, and large
 
@@ -202,25 +203,26 @@ Encode:
 
 | Size | Tokenicer ms | Tokenicer GB/s | HF 1.0rc ms | HF GB/s | HF x | HF % | tiktoken ms | tiktoken GB/s | tiktoken x | tiktoken % |
 | --- | ---: | ---: | ----: | ---: | ---: | ---: | ----: | ---: | ---: | ---: |
-| 32 B | 0.0004 | 0.082 | 0.0010 | 0.032 | 2.50x | 150% | 0.0032 | 0.010 | 8.00x | 700% |
-| 4 KiB | 0.0205 | 0.200 | 0.0452 | 0.091 | 2.20x | 120% | 0.3754 | 0.011 | 18.31x | 1731% |
-| 128K | 0.9288 | 0.141 | 3.3212 | 0.039 | 3.58x | 258% | 14.7262 | 0.009 | 15.86x | 1486% |
-| 512K | 4.1822 | 0.125 | 14.6781 | 0.036 | 3.51x | 251% | 70.8967 | 0.007 | 16.95x | 1595% |
-| 1M | 9.3024 | 0.113 | 30.5152 | 0.034 | 3.28x | 228% | 150.1638 | 0.007 | 16.14x | 1514% |
+| 32 B | 0.0004 | 0.083 | 0.0010 | 0.031 | 2.50x | 150% | 0.0033 | 0.010 | 8.25x | 725% |
+| 4 KiB | 0.0201 | 0.204 | 0.0464 | 0.088 | 2.31x | 131% | 0.3839 | 0.011 | 19.10x | 1810% |
+| 128K | 0.9372 | 0.140 | 3.3576 | 0.039 | 3.58x | 258% | 14.5038 | 0.009 | 15.48x | 1448% |
+| 512K | 4.1510 | 0.126 | 14.7432 | 0.036 | 3.55x | 255% | 73.5920 | 0.007 | 17.73x | 1673% |
+| 1M | 9.2778 | 0.113 | 30.5081 | 0.034 | 3.29x | 229% | 150.6431 | 0.007 | 16.24x | 1524% |
 
 Decode:
 
 | Size | Tokenicer ms | Tokenicer GB/s | HF 1.0rc ms | HF GB/s | HF x | HF % | tiktoken ms | tiktoken GB/s | tiktoken x | tiktoken % |
 | --- | ---: | ---: | ----: | ---: | ---: | ---: | ----: | ---: | ---: | ---: |
-| 8 tok | 0.0002 | 0.105 | 0.0003 | 0.076 | 1.50x | 50% | 0.0009 | 0.026 | 4.50x | 350% |
-| 1K | 0.0081 | 0.583 | 0.0224 | 0.210 | 2.77x | 177% | 0.0684 | 0.069 | 8.44x | 744% |
-| 128K | 1.6594 | 0.289 | 3.8750 | 0.124 | 2.34x | 134% | 11.0734 | 0.043 | 6.67x | 567% |
-| 512K | 6.9816 | 0.278 | 16.2297 | 0.120 | 2.32x | 132% | 54.6318 | 0.036 | 7.83x | 683% |
-| 1M | 14.0532 | 0.275 | 32.3839 | 0.119 | 2.30x | 130% | 108.8475 | 0.036 | 7.75x | 675% |
+| 8 tok | 0.0002 | 0.108 | 0.0003 | 0.077 | 1.50x | 50% | 0.0009 | 0.026 | 4.50x | 350% |
+| 1K | 0.0074 | 0.640 | 0.0224 | 0.211 | 3.03x | 203% | 0.0665 | 0.071 | 8.99x | 799% |
+| 128K | 1.3649 | 0.351 | 3.8140 | 0.126 | 2.79x | 179% | 11.0281 | 0.043 | 8.08x | 708% |
+| 512K | 5.8567 | 0.332 | 16.1216 | 0.120 | 2.75x | 175% | 51.6520 | 0.038 | 8.82x | 782% |
+| 1M | 11.8613 | 0.326 | 32.5555 | 0.119 | 2.74x | 174% | 103.3862 | 0.037 | 8.72x | 772% |
 
-Encode is 2.2-2.5x faster than HF 1.0rc at small and medium sizes and
-3.3-3.6x at long context; against tiktoken it is 8-18x. Decode is 2.3-2.8x
-faster than HF 1.0rc and 4.5-8.4x faster than tiktoken.
+Encode is 2.3-2.5x faster than HF 1.0rc at small and medium sizes and
+3.3-3.6x at long context; against tiktoken it is 8-19x. Decode is 2.7-3.0x
+faster than HF 1.0rc at medium and long context and 8-9x faster than
+tiktoken.
 
 Reproduce with:
 
@@ -297,26 +299,33 @@ documents per worker so each thread-local piece cache stays warm.
 
 Each request encodes a 64 KiB batch (16 x 4 KiB documents) on one thread; the
 outer concurrency provides the parallelism. This avoids multiplying internal
-thread pools. Throughput in MB/s, best of three runs per level:
+thread pools. Throughput in MB/s, best of six invocations per level on a
+shared 32-CPU host:
 
 | Concurrency | Tokenicer encode | HF Rust encode | Tokenicer decode | HF Rust decode |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | **214.0** | 82.8 | **349.0** | 102.5 |
-| 8 | **1023.5** | 462.1 | **1613.1** | 388.8 |
-| 64 | **1129.4** | 446.8 | **1547.2** | 448.6 |
-| 256 | **970.0** | 653.5 | **1314.0** | 1065.1 |
-| 1024 | **2148.3** | 991.6 | **2848.9** | 1292.7 |
+| 1 | **213.0** | 84.9 | **364.2** | 102.8 |
+| 2 | **424.9** | 164.8 | **721.8** | 200.1 |
+| 4 | **792.4** | 324.5 | **1356.2** | 395.9 |
+| 8 | **1310.9** | 577.9 | **1717.8** | 668.0 |
+| 16 | **1392.7** | 479.7 | **1480.2** | 562.2 |
+| 32 | **688.6** | 368.1 | **1072.2** | 623.9 |
+| 64 | 810.5 | 809.8 | **1119.6** | 764.5 |
+| 128 | **1280.9** | 658.1 | **1330.0** | 995.0 |
+| 256 | **1528.7** | 859.5 | **2026.7** | 1139.3 |
+| 512 | **2162.3** | 1123.9 | **2232.5** | 1341.8 |
+| 1024 | **2309.4** | 1242.3 | **2832.6** | 1524.4 |
 
 The shared worker pool handles 1024 concurrent jobs without per-call thread
-creation. Encode at one request is about 1.5x the previous engine (146 MB/s)
-and 2.6x the Rust `tokenizers` 1.0rc path; decode at one request is about
-1.2x the previous engine and 3.4x the Rust decoder. At 1024 concurrent
-requests the encode number is bounded by the Python thread-pool dispatch in
-the benchmark, not by the engine: a no-op task at that level tops out near
-42k requests/s, and the engine reaches ~33k. Decode at 1024 is about 1.2x the
-previous engine and 2.2x the Rust decoder. The gains come from the fast
+creation. Encode at one request is 2.5x the Rust `tokenizers` 1.0rc path and
+decode is 3.5x. Above ~16 concurrent Python threads the benchmark's dispatch
+and GIL hand-off, not the engine, dominate the wall time; that is why the
+curve flattens and dips around 32-64 before recovering as more requests
+amortize the dispatch. At 1024 concurrent requests a no-op task tops out near
+42k requests/s and the engine reaches ~35k. Decode stays ahead at every
+level, 1.4-3.5x over the Rust decoder. The gains come from the fast
 pre-tokenizer, immortal token-id objects, the smaller adaptive piece cache,
-the single-pass packed decoder, and the fused scanner below.
+the padded single-word decoder, and the fused scanner below.
 
 These numbers are best-of-N on a shared 32-CPU host, so absolute values move
 with background load; the ratios are the stable part.

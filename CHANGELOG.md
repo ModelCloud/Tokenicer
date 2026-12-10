@@ -2,6 +2,8 @@
 
 ## 0.0.31 (unreleased)
 
+- Decode tokens of one to four bytes as a single padded 32-bit word instead of a length-dependent `memcpy`. The vocabulary blob is zero-padded so the read never crosses its allocation, and the write is guarded by the caller's capacity. 1M-token decode drops from ~14.1 ms to ~11.9 ms (0.326 GB/s), now 2.7x the Rust `tokenizers` 1.0rc decoder and 8.7x tiktoken.
+- Refresh the 1-1024 concurrent-request table with all eleven levels and note that above ~16 Python threads the benchmark's dispatch, not the engine, bounds wall time.
 - Add a reproducible small/medium/large speedup chart (`benchmarks/plot_speedup.py`) and refresh the encode/decode tables with raw milliseconds, decimal GB/s, `x` speedup, and percentage time reduction against tiktoken and Rust `tokenizers` 1.0rc.
 - Make `tokenicer.load()` the single loading entry point. It accepts a checkpoint directory or a `tokenizer.json` file; a graph whose model type the lean engines do not implement (for example WordLevel) is read with the serialized backend. `tokenicer.load_serialized` is no longer exported from the package, and the separate `tokenicer_serialized` distribution is removed.
 - **Breaking:** remove the Transformers integration. `tokenicer` no longer depends on Transformers, ships no `[transformers]` extra, and exports no `PreTrainedTokenizerBase` wrapper. `tokenicer.load()` is the single loading API; `render_chat()` forwards to any object with `apply_chat_template()`. The legacy tokenizer classes, checkpoint-Python loaders, ERNIE-VL and Emu3 adapters, and their tests are removed. Migration: replace `Tokenicer.load(path)` with `tokenicer.load(path)`; batches keep the same `input_ids`/`attention_mask` shape.

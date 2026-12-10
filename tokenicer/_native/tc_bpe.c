@@ -101,6 +101,9 @@ tc_bpe *tc_bpe_create(const uint8_t *blob, size_t blob_len,
     if (offsets[0] != 0 || offsets[count] != blob_len) {
         return NULL;
     }
+    if (blob_len > (size_t)-1 - 4) {
+        return NULL;
+    }
     for (i = 0; i < count; i++) {
         if (offsets[i] > offsets[i + 1]) {
             return NULL;
@@ -126,7 +129,11 @@ tc_bpe *tc_bpe_create(const uint8_t *blob, size_t blob_len,
     table->offsets = (uint32_t *)malloc((size_t)(count + 1) * sizeof(uint32_t));
     table->ranks = (uint32_t *)malloc((size_t)count * sizeof(uint32_t));
     table->token_ids = (uint32_t *)malloc((size_t)count * sizeof(uint32_t));
-    table->blob = (uint8_t *)malloc(blob_len ? blob_len : 1);
+    /*
+     * Four bytes of zero padding let the decoder read a fixed 32-bit word
+     * for the common 1-4 byte token without a length-dependent copy.
+     */
+    table->blob = (uint8_t *)calloc(blob_len + 4, 1);
     if (table->slots == NULL || table->offsets == NULL ||
         table->ranks == NULL || table->token_ids == NULL ||
         table->blob == NULL) {
