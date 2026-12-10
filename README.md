@@ -4,7 +4,7 @@
 
 # Tokenicer
 
-Tokenicer is a standalone tokenizer for LLM training and inference. It reads a checkpoint's own tokenizer files, resolves padding for batching, and runs a native GIL-free BPE engine. It runs on the standard library plus PyPcre, with no tokenizer framework required.
+Tokenicer is a standalone tokenizer for LLM training and inference. It reads a checkpoint's own tokenizer files, resolves padding for batching, and runs a native GIL-free BPE engine. It runs on the standard library plus PyPcre, with no model framework required.
 
 ## Install
 
@@ -174,19 +174,19 @@ is in [docs/native-engine.md](docs/native-engine.md#algorithm-credits).
 }
 ```
 
-### Encode and decode a serialized local tokenizer
+### Load a serialized tokenizer graph
 
-`load_serialized` applies the normalizer, pre-tokenizer, vocabulary, post-processor and decoder stored in the supplied file. It also handles Tokenicer’s legacy Metaspace translation. Pass the file explicitly to select these semantics. Use `load_chat_template` for an explicit local Jinja file. `tokenicer.load` handles checkpoint integration and template discovery.
+`load()` accepts either a checkpoint directory or a `tokenizer.json` file. Given a file, it applies the normalizer, pre-tokenizer, vocabulary, post-processor and decoder stored in that graph. Use `load_chat_template` for an explicit local Jinja file.
 
 ```python
-from tokenicer import load_serialized
+from tokenicer import load
 
-tokenizer = load_serialized("/path/to/checkpoint/tokenizer.json")
+tokenizer = load("/path/to/checkpoint/tokenizer.json")
 ids = tokenizer.encode("Hello", add_special_tokens=True)
 text = tokenizer.decode(ids, skip_special_tokens=True)
 ```
 
-The `tokenicer-serialized` wheel exposes this same API through `from tokenicer_serialized import load_serialized` and depends directly on `tokenizers`. Build and install it from a Tokenicer source checkout with a supported version of Setuptools.
+The separate `tokenicer-serialized` wheel exposes `from tokenicer_serialized import load_serialized` and depends directly on `tokenizers`. Build and install it from a Tokenicer source checkout with a supported version of Setuptools.
 
 ```sh
 python -m pip install 'setuptools>=84.2.1,<85'
@@ -196,6 +196,6 @@ python -m pip install dist/tokenicer_serialized-*.whl
 
 Install the wheel with the `chat` extra to render a local chat template. [Standalone chat rendering](docs/tokenizer-engines.md#render-a-local-chat-template)
 
-The base Tokenicer distribution includes `from tokenicer import load_serialized` and depends directly on `tokenizers` for this API. Its local SentencePiece and BPE loaders are available from `tokenicer.local_asset`.
+The base Tokenicer distribution loads the same graphs through `load()`; a graph whose model type the lean engines do not implement is read with the `tokenizers` runtime. Its local SentencePiece and BPE loaders are available from `tokenicer.local_asset`.
 
 Install the wheel with its `native` extra to encode directly from local SentencePiece models and BPE rank files. [Local assets and the CPython JIT](docs/tokenizer-engines.md#standalone-wheel)

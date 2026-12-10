@@ -108,3 +108,21 @@ def test_lean_load_wordpiece_checkpoint(tmp_path):
     assert tokenizer.encode("Hello world!", add_special_tokens=False) == [4, 5, 7]
     assert tokenizer.encode("playing") == [2, 8, 6, 3]
     assert tokenizer.decode([2, 4, 5, 7, 3]) == "hello world!"
+
+
+def test_lean_load_accepts_a_tokenizer_json_file(tmp_path):
+    _write_checkpoint(tmp_path)
+    from_directory = load(tmp_path)
+    from_file = load(tmp_path / "tokenizer.json")
+    text = "ab a b"
+    assert from_file.encode(text, add_special_tokens=False) == from_directory.encode(
+        text, add_special_tokens=False
+    )
+    assert from_file.decode([2, 3, 0, 1]) == "ab ab"
+
+
+def test_package_exposes_one_loader():
+    import tokenicer
+
+    assert callable(tokenicer.load)
+    assert not hasattr(tokenicer, "load_serialized")

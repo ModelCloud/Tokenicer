@@ -1,13 +1,16 @@
 # Lean loading
 
-`tokenicer.load()` reads a checkpoint's own tokenizer files and builds a
+`tokenicer.load()` is the single loading entry point. It reads a checkpoint's
+own tokenizer files, or a standalone `tokenizer.json` graph, and builds a
 Tokenicer engine. It does not call `from_pretrained` or any framework
 tokenizer API.
 
 ```python
 from tokenicer import load
 
-tokenizer = load("/path/to/checkpoint")
+tokenizer = load("/path/to/checkpoint")            # directory
+tokenizer = load("/path/to/checkpoint/tokenizer.json")  # serialized graph
+
 ids = tokenizer.encode("Hello world", add_special_tokens=False)
 text = tokenizer.decode(ids)
 batch = tokenizer(["Hello", "How are you?"], padding=True)
