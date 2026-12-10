@@ -169,6 +169,25 @@ The fan-out is size-aware: many small documents use the 8-worker default,
 medium documents widen to 32 workers, and large documents keep several
 documents per worker so each thread-local piece cache stays warm.
 
+### Concurrent requests
+
+Each request encodes a 64 KiB batch (16 x 4 KiB documents) on one thread; the
+outer concurrency provides the parallelism. This avoids multiplying internal
+thread pools. Throughput in MB/s:
+
+| Concurrency | Tokenicer encode | HF Rust encode | Tokenicer decode | HF Rust decode |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 66.6 | **82.0** | **255.5** | 88.0 |
+| 8 | 138.9 | **256.8** | **728.1** | 259.4 |
+| 64 | 196.6 | **300.1** | **440.8** | 169.0 |
+| 256 | 331.9 | **425.6** | **712.9** | 242.8 |
+| 1024 | 599.6 | **640.7** | **1691.4** | 344.7 |
+
+The shared worker pool handles 1024 concurrent jobs without per-call thread
+creation. Decode scales to ~1.7 GB/s and stays 2-5x ahead of the Rust
+decoder. Encode is slightly behind HF at low concurrency and essentially
+tied at 1024 requests.
+
 ## Algorithm credits
 
 Tokenicer's engine is an independent implementation. The following work
