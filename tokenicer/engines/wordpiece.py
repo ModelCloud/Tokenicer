@@ -5,8 +5,7 @@ This is the encoder used by :func:`tokenicer.load` when a checkpoint's
 ``tokenizer.json`` describes a WordPiece model (BERT, ELECTRA, CamemBERT,
 ERNIE, BigBird, ...).  It implements the BERT normalizer, the BERT
 pre-tokenizer, greedy longest-match WordPiece, and the ``##`` continuation
-prefix.  It does not import ``transformers`` or the Hugging Face
-``tokenizers`` runtime.
+prefix.  It has no dependency on a tokenizer framework.
 """
 
 from __future__ import annotations

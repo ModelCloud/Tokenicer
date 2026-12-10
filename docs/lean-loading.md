@@ -1,8 +1,8 @@
 # Lean loading
 
-`tokenicer.load()` reads a checkpoint's own Hugging Face-format tokenizer files
-and builds a Tokenicer engine. It does not import `transformers` or the
-Hugging Face `tokenizers` runtime, and it does not call `from_pretrained`.
+`tokenicer.load()` reads a checkpoint's own tokenizer files and builds a
+Tokenicer engine. It does not call `from_pretrained` or any framework
+tokenizer API.
 
 ```python
 from tokenicer import load

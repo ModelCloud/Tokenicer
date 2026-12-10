@@ -40,10 +40,6 @@ chat = ["jinja2>=3.1.6"]
 corpus = ["datashoal>=0.1.0"]
 moses = ["sacremoses>=0.2"]
 roformer = ["rjieba"]
-transformers = [
-    "transformers>=5.20.2; python_version < '3.11'",
-    "transformers>=5.23.0; python_version >= '3.11'",
-]
 
 [project.urls]
 Homepage = "https://github.com/ModelCloud/Tokenicer"

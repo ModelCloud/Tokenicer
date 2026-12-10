@@ -1,7 +1,6 @@
 # Copyright 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-import os
 import subprocess
 import sys
 from email.parser import BytesParser
@@ -101,24 +100,3 @@ def test_native_asset_loaders_require_local_files(tmp_path):
         load_sentencepiece(tmp_path)
     with pytest.raises(ValueError, match="explicit local tokenizer file"):
         load_tiktoken("https://example.invalid/vocab.tiktoken", pattern=".", special_tokens={})
-
-
-def test_real_checkpoint_serialized_parity():
-    checkpoint = os.getenv("TOKENICER_TEST_SERIALIZED_CHECKPOINT")
-    if not checkpoint:
-        pytest.skip("Set TOKENICER_TEST_SERIALIZED_CHECKPOINT to a local checkpoint directory")
-    from transformers import AutoTokenizer
-
-    from tokenicer import Tokenicer
-
-    asset = load_serialized(Path(checkpoint) / "tokenizer.json")
-    auto = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True, trust_remote_code=False)
-    wrapped = Tokenicer.load(checkpoint, local_files_only=True, trust_remote_code=False)
-    for text in ("", "Test Case String", " leading  spaces\n", "café e\u0301 日本語🙂", auto.eos_token):
-        for add in (True, False):
-            ids = asset.encode(text, add_special_tokens=add)
-            assert ids == auto.encode(text, add_special_tokens=add) == wrapped.encode(text, add_special_tokens=add)
-            for skip in (True, False):
-                expected = auto.decode(ids, skip_special_tokens=skip, clean_up_tokenization_spaces=False)
-                assert asset.decode(ids, skip_special_tokens=skip) == expected
-                assert wrapped.decode(ids, skip_special_tokens=skip, clean_up_tokenization_spaces=False) == expected
