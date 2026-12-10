@@ -130,6 +130,31 @@ The native decoder is a straight byte-concatenation pass with the GIL
 released; it is roughly 2x faster than the Rust 1.0rc decoder at every
 long-context size.
 
+### Why this can beat a general Rust tokenizer
+
+The comparison is deliberately narrow: byte-level BPE, the same vocabulary
+and pre-tokenizer, ID-only output, one thread. `tokenizers` 1.0rc is a
+general-purpose library. `encode()` builds an `Encoding` with offsets, type
+ids, attention and special-token masks, and runs a configurable
+normalizer/pre-tokenizer/model/post-processor pipeline. That generality is
+why it wins at 4 KiB, where fixed per-call work dominates.
+
+At long context the per-byte work dominates, and the specialized path pulls
+ahead:
+
+- PCRE2 JIT through PyPcre instead of the generic regex backend.
+- A thread-local piece cache, so repeated BPE pieces skip the merge loop.
+- Direct one-/two-byte rank tables and a compact heap merge.
+- No per-token object; the C path writes ids into a flat buffer.
+- Decode is a precomputed offset/length concatenation, not a decoder
+  pipeline.
+
+The ~1.3x encode gap at 128K-1M is real but modest. The ~2x decode gap is
+larger because the reference decoder does more work per token. Neither result
+says the Rust library is slow: it is SOTA for its general feature set. The
+specialized engine is faster for the ID-only long-context workload that LLM
+serving uses.
+
 ## Algorithm credits
 
 Tokenicer's engine is an independent implementation. The following work
