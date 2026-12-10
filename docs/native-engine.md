@@ -194,7 +194,7 @@ Single core, Qwen1.5 vocabulary, best of N on a shared 32-CPU host. `GB/s` is
 decimal (10^9 bytes/s) and counts UTF-8 input bytes for encode and decoded
 bytes for decode. "Speedup" is the other engine's time divided by Tokenicer's.
 
-![Encode and decode throughput and speedup](assets/speedup.png)
+![Encode and decode throughput and speedup](assets/speedup.svg)
 
 `x` is the other engine's time divided by Tokenicer's; `%` is the percentage
 reduction in wall time (`x - 1`), so `3.58x` is `258%` faster.
@@ -228,7 +228,7 @@ Reproduce with:
 
 ```bash
 python benchmarks/bench_vs_tiktoken_hf.py /path/to/checkpoint > bench.txt
-python benchmarks/plot_speedup.py bench.txt docs/assets/speedup.png
+python benchmarks/plot_speedup.py bench.txt docs/assets/speedup.svg
 ```
 
 ### Why this can beat a general Rust tokenizer
@@ -316,6 +316,8 @@ shared 32-CPU host:
 | 512 | **2162.3** | 1123.9 | **2232.5** | 1341.8 |
 | 1024 | **2309.4** | 1242.3 | **2832.6** | 1524.4 |
 
+![Encode and decode throughput and speedup vs concurrency](assets/concurrency.svg)
+
 The shared worker pool handles 1024 concurrent jobs without per-call thread
 creation. Encode at one request is 2.5x the Rust `tokenizers` 1.0rc path and
 decode is 3.5x. Above ~16 concurrent Python threads the benchmark's dispatch
@@ -329,6 +331,14 @@ the padded single-word decoder, and the fused scanner below.
 
 These numbers are best-of-N on a shared 32-CPU host, so absolute values move
 with background load; the ratios are the stable part.
+
+Reproduce with:
+
+```bash
+python benchmarks/bench_concurrency.py /path/to/checkpoint > conc1.txt
+python benchmarks/bench_concurrency.py /path/to/checkpoint > conc2.txt
+python benchmarks/plot_concurrency.py docs/assets/concurrency.svg conc1.txt conc2.txt
+```
 
 ## Algorithm credits
 

@@ -1,13 +1,14 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Render the small/medium/large speedup chart from benchmark output.
+"""Render the small/medium/large speedup charts from benchmark output.
 
 Usage:
     python benchmarks/bench_vs_tiktoken_hf.py /path/to/checkpoint > bench.txt
-    python benchmarks/plot_speedup.py bench.txt docs/assets/speedup.png
+    python benchmarks/plot_speedup.py bench.txt docs/assets/speedup.svg
 
 The chart is generated from the text tables the benchmark already prints, so
-the figure and the numbers in the docs come from the same run.
+the figure and the numbers in the docs come from the same run.  The output
+format follows the destination suffix (``.svg`` or ``.png``).
 """
 
 from __future__ import annotations
@@ -68,83 +69,90 @@ def main(argv: list[str]) -> int:
     encode_cases = ordered(encode, ENCODE_ORDER)
     decode_cases = ordered(decode, DECODE_ORDER)
 
-    fig, axes = plt.subplots(2, 2, figsize=(15, 10), constrained_layout=True)
+    # One full-width panel per chart, stacked vertically.  Every panel uses the
+    # same x positions and limits, so bars line up from row to row.
+    fig, axes = plt.subplots(4, 1, figsize=(15, 22), constrained_layout=True)
     colors = {"tokenicer": "#1f77b4", "hf-rust": "#ff7f0e", "tiktoken": "#7f7f7f"}
     names = {
         "tokenicer": "Tokenicer",
         "hf-rust": "HF tokenizers 1.0rc",
         "tiktoken": "tiktoken",
     }
-
-    for column, (cases, table, title) in enumerate(
-        (
-            (encode_cases, encode, "Encode"),
-            (decode_cases, decode, "Decode"),
-        )
-    ):
+    panels = (
+        (encode_cases, encode, "Encode", "throughput"),
+        (encode_cases, encode, "Encode", "speedup"),
+        (decode_cases, decode, "Decode", "throughput"),
+        (decode_cases, decode, "Decode", "speedup"),
+    )
+    for axis, (cases, table, title, kind) in zip(axes, panels):
         labels = [short(case) for case in cases]
-        width = 0.26
-        for offset, engine in enumerate(("tokenicer", "hf-rust", "tiktoken")):
-            values = [table[case][engine]["mbs"] / 1000.0 for case in cases]
-            positions = [x + (offset - 1) * width for x in range(len(cases))]
-            axes[0][column].bar(
-                positions, values, width, label=names[engine], color=colors[engine]
-            )
-        axes[0][column].set_xticks(range(len(cases)))
-        axes[0][column].set_xticklabels(labels)
-        axes[0][column].set_ylabel("GB/s (decimal)")
-        axes[0][column].set_title(f"{title} throughput, one core")
-        axes[0][column].legend()
-        axes[0][column].grid(axis="y", alpha=0.25)
-
-        # Bar height is Tokenicer's speedup over that engine, so a taller bar
-        # always means Tokenicer is faster.  The earlier layout plotted the
-        # competitors' time ratio under competitor-colored bars, which read as
-        # "the competitor is faster" even though every value was above 1.
-        for offset, engine in enumerate(("hf-rust", "tiktoken")):
-            values = [
-                table[case][engine]["ms"] / table[case]["tokenicer"]["ms"]
-                for case in cases
-            ]
-            positions = [x + (offset - 0.5) * 0.34 for x in range(len(cases))]
-            axes[1][column].bar(
-                positions,
-                values,
-                0.34,
-                label=f"Tokenicer vs {names[engine]}",
-                color=colors[engine],
-            )
-            for x, value in zip(positions, values):
-                axes[1][column].text(
-                    x, value, f"{value:.2f}x", ha="center", va="bottom", fontsize=9
+        if kind == "throughput":
+            width = 0.26
+            for offset, engine in enumerate(("tokenicer", "hf-rust", "tiktoken")):
+                values = [table[case][engine]["mbs"] / 1000.0 for case in cases]
+                positions = [x + (offset - 1) * width for x in range(len(cases))]
+                axis.bar(
+                    positions,
+                    values,
+                    width,
+                    label=names[engine],
+                    color=colors[engine],
                 )
-        axes[1][column].axhline(1.0, color="black", linewidth=1, linestyle="--")
-        axes[1][column].text(
-            0.01,
-            1.02,
-            "parity",
-            transform=axes[1][column].get_yaxis_transform(),
-            fontsize=8,
-            va="bottom",
-        )
-        axes[1][column].set_xticks(range(len(cases)))
-        axes[1][column].set_xticklabels(labels)
-        axes[1][column].set_ylabel("Tokenicer speedup (x, higher is better)")
-        axes[1][column].set_title(f"{title}: Tokenicer is Nx faster")
-        axes[1][column].legend(loc="best")
-        axes[1][column].grid(axis="y", alpha=0.25)
+            axis.set_ylabel("GB/s (decimal)")
+            axis.set_title(f"{title} throughput, one core (higher is better)")
+        else:
+            # Bar height is Tokenicer's speedup over that engine, so a taller
+            # bar always means Tokenicer is faster.
+            for offset, engine in enumerate(("hf-rust", "tiktoken")):
+                values = [
+                    table[case][engine]["ms"] / table[case]["tokenicer"]["ms"]
+                    for case in cases
+                ]
+                positions = [x + (offset - 0.5) * 0.34 for x in range(len(cases))]
+                axis.bar(
+                    positions,
+                    values,
+                    0.34,
+                    label=f"Tokenicer vs {names[engine]}",
+                    color=colors[engine],
+                )
+                for x, value in zip(positions, values):
+                    axis.text(
+                        x,
+                        value,
+                        f"{value:.2f}x",
+                        ha="center",
+                        va="bottom",
+                        fontsize=9,
+                    )
+            axis.axhline(1.0, color="black", linewidth=1, linestyle="--")
+            axis.text(
+                0.01,
+                1.02,
+                "parity",
+                transform=axis.get_yaxis_transform(),
+                fontsize=8,
+                va="bottom",
+            )
+            axis.set_ylabel("Tokenicer speedup (x, higher is better)")
+            axis.set_title(f"{title}: Tokenicer is Nx faster")
+        axis.set_xticks(range(len(cases)))
+        axis.set_xticklabels(labels)
+        axis.set_xlim(-0.5, len(cases) - 0.5)
+        axis.legend(loc="best")
+        axis.grid(axis="y", alpha=0.25)
 
     fig.suptitle(
         "Tokenicer native engine vs tiktoken and HF tokenizers 1.0rc", fontsize=16
     )
     fig.supxlabel(
-        "Bottom row: bar height is how many times faster Tokenicer is "
+        "Speedup rows: bar height is how many times faster Tokenicer is "
         "(higher is better).",
         fontsize=10,
     )
     output = Path(argv[2])
     output.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output, dpi=140)
+    fig.savefig(output)
     print(f"wrote {output}")
     return 0
 
