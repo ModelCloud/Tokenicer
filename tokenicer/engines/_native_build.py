@@ -16,7 +16,6 @@ import sys
 import sysconfig
 from pathlib import Path
 
-
 _SOURCE_DIR = Path(__file__).resolve().parent.parent / "_native"
 _SOURCES = (
     "tc_bpe.c",
@@ -33,7 +32,9 @@ def _pypcre_include() -> Path:
 
     include = Path(pcre.__file__).resolve().parent / "include"
     if not (include / "pypcre_abi.h").is_file():
-        raise RuntimeError("PyPcre does not ship pypcre_abi.h; install a PyPcre release with the native ABI")
+        raise RuntimeError(
+            "PyPcre does not ship pypcre_abi.h; install a PyPcre release with the native ABI"
+        )
     return include
 
 
@@ -41,7 +42,7 @@ def _compiler() -> str:
     return os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or "cc"
 
 
-def _command(output: Path, openmp: bool) -> list[str]:
+def _command(output: Path) -> list[str]:
     command = [
         _compiler(),
         "-O3",
@@ -57,8 +58,6 @@ def _command(output: Path, openmp: bool) -> list[str]:
         "-I",
         str(_pypcre_include()),
     ]
-    if openmp:
-        command.append("-fopenmp")
     if sys.platform == "darwin":
         command.extend(["-undefined", "dynamic_lookup"])
     command.extend(str(_SOURCE_DIR / name) for name in _SOURCES)
@@ -68,18 +67,14 @@ def _command(output: Path, openmp: bool) -> list[str]:
 
 def build(output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
-    errors: list[str] = []
-    for openmp in (True, False):
-        result = subprocess.run(
-            _command(output, openmp),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        if result.returncode == 0:
-            return
-        errors.append(result.stdout[-2000:])
-    raise RuntimeError("native tokenizer build failed:\n" + "\n".join(errors))
+    result = subprocess.run(
+        _command(output),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("native tokenizer build failed:\n" + result.stdout[-2000:])
 
 
 def main() -> int:

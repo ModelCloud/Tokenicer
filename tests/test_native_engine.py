@@ -4,17 +4,19 @@
 
 from __future__ import annotations
 
+import os
 import random
 from concurrent.futures import ThreadPoolExecutor
 
 import pcre
 import pytest
 
-from tokenicer.engines import Encoding, EngineConfig
+from tokenicer.engines import Encoding, EngineConfig, RuntimeConfig
 from tokenicer.engines._jit import native
 
-
-pytestmark = pytest.mark.skipif(native(EngineConfig()) is None, reason="native tokenizer engine is unavailable")
+pytestmark = pytest.mark.skipif(
+    native(EngineConfig()) is None, reason="native tokenizer engine is unavailable"
+)
 
 
 def _reference_bpe(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
@@ -86,7 +88,9 @@ def test_native_matches_reference_pretokenization():
     ranks[b"hello"] = 300
     ranks[b" world"] = 301
     pattern = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
-    encoding = Encoding("ref", pat_str=pattern, mergeable_ranks=ranks, special_tokens={})
+    encoding = Encoding(
+        "ref", pat_str=pattern, mergeable_ranks=ranks, special_tokens={}
+    )
     random.seed(11)
     alphabet = list("abcXYZ 0123.,!?\n\t") + ["é", "你", "😀", "\u00a0"]
     for _ in range(400):
@@ -96,21 +100,28 @@ def test_native_matches_reference_pretokenization():
 
 def test_native_batch_matches_sequential():
     ranks = {bytes([value]): value for value in range(256)}
-    encoding = Encoding("batch", pat_str=r"\p{L}+|\s+", mergeable_ranks=ranks, special_tokens={})
+    encoding = Encoding(
+        "batch", pat_str=r"\p{L}+|\s+", mergeable_ranks=ranks, special_tokens={}
+    )
     texts = [f"word {index} " * (index % 7) for index in range(300)]
     expected = [encoding.encode_ordinary(text) for text in texts]
     for threads in (1, 2, 4, 8):
-        assert encoding.encode_ordinary_batch(texts, num_threads=threads) == expected
+        assert encoding.encode_ordinary_batch(texts, threads=threads) == expected
 
 
 def test_native_is_thread_safe():
     ranks = {bytes([value]): value for value in range(256)}
-    encoding = Encoding("threads", pat_str=r"\p{L}+|\s+", mergeable_ranks=ranks, special_tokens={})
+    encoding = Encoding(
+        "threads", pat_str=r"\p{L}+|\s+", mergeable_ranks=ranks, special_tokens={}
+    )
     texts = [f"thread {index} café 你好 😀 " * (index % 5) for index in range(200)]
     expected = [encoding.encode_ordinary(text) for text in texts]
 
     def run(worker):
-        return [encoding.encode_ordinary(texts[(worker + step) % len(texts)]) for step in range(200)]
+        return [
+            encoding.encode_ordinary(texts[(worker + step) % len(texts)])
+            for step in range(200)
+        ]
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(run, range(8)))
@@ -122,8 +133,17 @@ def test_native_is_thread_safe():
 def test_native_encoder_lifecycle_is_stable():
     ranks = {bytes([value]): value for value in range(256)}
     for _ in range(200):
-        encoding = Encoding("life", pat_str=r"\p{L}+", mergeable_ranks=ranks, special_tokens={})
-        assert encoding.encode_ordinary("stable") == [ord("s"), ord("t"), ord("a"), ord("b"), ord("l"), ord("e")]
+        encoding = Encoding(
+            "life", pat_str=r"\p{L}+", mergeable_ranks=ranks, special_tokens={}
+        )
+        assert encoding.encode_ordinary("stable") == [
+            ord("s"),
+            ord("t"),
+            ord("a"),
+            ord("b"),
+            ord("l"),
+            ord("e"),
+        ]
         del encoding
 
 
@@ -137,6 +157,77 @@ def test_native_reports_missing_byte():
     with pytest.raises(KeyError) as error:
         encoding.encode_ordinary("ab")
     assert error.value.args == (b"b",)
+
+
+def test_runtime_config_defaults_and_validation():
+    assert RuntimeConfig().threads == 0
+    assert RuntimeConfig(threads=4).threads == 4
+    with pytest.raises(ValueError):
+        RuntimeConfig(threads=-1)
+    with pytest.raises(TypeError):
+        RuntimeConfig(threads=True)
+
+
+def test_default_threads_uses_physical_cores_with_cap():
+    backend = native(EngineConfig())
+    default = backend.default_threads()
+    physical = backend.physical_cores()
+    assert 1 <= default <= physical
+    assert default <= 8
+    assert default <= backend.cpu_count()
+
+
+def test_runtime_config_selects_batch_workers():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "runtime",
+        pat_str=r"\p{L}+|\s+",
+        mergeable_ranks=ranks,
+        special_tokens={},
+        runtime_config=RuntimeConfig(threads=2),
+    )
+    texts = [f"runtime {index} " * (index % 5) for index in range(200)]
+    expected = [encoding.encode_ordinary(text) for text in texts]
+    assert encoding.encode_ordinary_batch(texts) == expected
+    assert encoding.encode_ordinary_batch(texts, threads=1) == expected
+    with pytest.raises(ValueError):
+        encoding.encode_ordinary_batch(texts, threads=-1)
+
+
+@pytest.mark.skipif(
+    not os.path.isdir("/proc/self/task"), reason="needs /proc task accounting"
+)
+def test_batch_reuses_pool_threads():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "pool", pat_str=r"\p{L}+|\s+", mergeable_ranks=ranks, special_tokens={}
+    )
+    texts = [f"pool {index} " * (index % 7) for index in range(300)]
+    encoding.encode_ordinary_batch(texts, threads=4)
+    before = len(os.listdir("/proc/self/task"))
+    for _ in range(20):
+        encoding.encode_ordinary_batch(texts, threads=4)
+    assert len(os.listdir("/proc/self/task")) == before
+
+
+def test_concurrent_batch_calls_are_thread_safe():
+    ranks = {bytes([value]): value for value in range(256)}
+    encoding = Encoding(
+        "concurrent-batch",
+        pat_str=r"\p{L}+|\s+",
+        mergeable_ranks=ranks,
+        special_tokens={},
+        runtime_config=RuntimeConfig(threads=4),
+    )
+    texts = [f"batch {index} café 你好 😀 " * (index % 5) for index in range(200)]
+    expected = [encoding.encode_ordinary(text) for text in texts]
+
+    def run(_):
+        return encoding.encode_ordinary_batch(texts)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for rows in pool.map(run, range(16)):
+            assert rows == expected
 
 
 def test_native_special_tokens_round_trip():

@@ -15,7 +15,11 @@ from transformers import LlamaConfig, PreTrainedTokenizerFast
 
 from tokenicer import EngineConfig, Tokenicer
 from tokenicer.engines import Encoding, SentencePieceProcessor, _jit, _kernels, tiktoken
-from tokenicer.engines.sentencepiece_model_pb2 import ModelProto, SentencePiece, TrainerSpec
+from tokenicer.engines.sentencepiece_model_pb2 import (
+    ModelProto,
+    SentencePiece,
+    TrainerSpec,
+)
 
 
 def model(words, model_type):
@@ -31,10 +35,18 @@ def model(words, model_type):
 @pytest.mark.parametrize("jit", [False, True])
 def test_shared_engines_during_reload_and_cache_eviction(monkeypatch, jit):
     config = EngineConfig(jit=jit)
-    raw = (model(["a", "b", "ab"], TrainerSpec.BPE), model(["ab", "b", "a"], TrainerSpec.UNIGRAM))
+    raw = (
+        model(["a", "b", "ab"], TrainerSpec.BPE),
+        model(["ab", "b", "a"], TrainerSpec.UNIGRAM),
+    )
     processor = SentencePieceProcessor(model_proto=raw[0], engine_config=config)
-    encoding = Encoding("test", pat_str=r".+", mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2},
-                        special_tokens={}, engine_config=config)
+    encoding = Encoding(
+        "test",
+        pat_str=r".+",
+        mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2},
+        special_tokens={},
+        engine_config=config,
+    )
     monkeypatch.setattr(tiktoken, "_CACHE_LIMIT", 2)
     workers = 6
     start = Barrier(workers)
@@ -62,6 +74,7 @@ def test_shared_engines_during_reload_and_cache_eviction(monkeypatch, jit):
 
 def test_compiler_failure_and_explicit_modes(monkeypatch):
     calls = []
+
     def unavailable():
         calls.append(1)
         raise OSError("no compiler")
@@ -81,8 +94,13 @@ def test_python_engine_after_native_initialization():
     config = EngineConfig(jit=False)
     raw = model(["a", "b", "ab"], TrainerSpec.BPE)
     processor = SentencePieceProcessor(model_proto=raw, engine_config=config)
-    encoding = Encoding("test", pat_str=r".+", mergeable_ranks={b"a": 0, b"b": 1},
-                        special_tokens={}, engine_config=config)
+    encoding = Encoding(
+        "test",
+        pat_str=r".+",
+        mergeable_ranks={b"a": 0, b"b": 1},
+        special_tokens={},
+        engine_config=config,
+    )
     for obj in (processor, pickle.loads(pickle.dumps(processor))):
         obj.LoadFromSerializedProto(raw)
         assert type(obj._model.encoder) is _kernels._BPEEncoder
@@ -95,7 +113,10 @@ def test_python_engine_after_native_initialization():
 def test_wrappers_sharing_provider_keep_per_call_padding():
     backend = Tokenizer(WordLevel({"x": 0, "?": 1}, unk_token="?"))
     provider = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="?")
-    wrappers = [Tokenicer.load(provider, model_config=LlamaConfig(pad_token_id=1)) for _ in range(2)]
+    wrappers = [
+        Tokenicer.load(provider, model_config=LlamaConfig(pad_token_id=1))
+        for _ in range(2)
+    ]
     start = Barrier(6)
 
     def encode(worker):
@@ -115,9 +136,16 @@ def test_unigram_rounds_viterbi_scores_like_sentencepiece():
     # These mT5 pieces have a segmentation tie after binary32 rounding.
     proto = ModelProto()
     proto.pieces.add(piece="<unk>", type=SentencePiece.UNKNOWN)
-    for piece, score in [("▁", -2.32035947), ("a", -4.59451246), ("aaa", -11.96974659),
-                         ("aaaa", -13.01285839), ("aaaaa", -13.75344944), ("aaaaaa", -13.58113956),
-                         ("a" * 10, -14.52010345), ("a" * 16, -14.62978268)]:
+    for piece, score in [
+        ("▁", -2.32035947),
+        ("a", -4.59451246),
+        ("aaa", -11.96974659),
+        ("aaaa", -13.01285839),
+        ("aaaaa", -13.75344944),
+        ("aaaaaa", -13.58113956),
+        ("a" * 10, -14.52010345),
+        ("a" * 16, -14.62978268),
+    ]:
         proto.pieces.add(piece=piece, score=score)
     processor = SentencePieceProcessor(model_proto=proto.SerializeToString())
     assert processor.encode("a" * 25, out_type=str) == ["▁", "aaa", "a" * 16, "aaaaaa"]
@@ -125,18 +153,25 @@ def test_unigram_rounds_viterbi_scores_like_sentencepiece():
 
 def test_batch_results_and_errors_with_automatic_and_explicit_workers():
     sp = SentencePieceProcessor(model_proto=model(["a", "b", "ab"], TrainerSpec.BPE))
-    encoding = Encoding("test", pat_str=".+", mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2}, special_tokens={"<s>": 3})
+    encoding = Encoding(
+        "test",
+        pat_str=".+",
+        mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2},
+        special_tokens={"<s>": 3},
+    )
     texts = ["ab" * (i % 3 + 1) for i in range(65)] + [""]
-    for threads in (-1, 1, 4):
-        ids = sp.encode(texts, num_threads=threads)
+    for threads in (0, 1, 4):
+        ids = sp.encode(texts, threads=threads)
         assert ids == [sp.encode(t) for t in texts]
-        assert sp.decode(ids, num_threads=threads) == texts
-        ids = encoding.encode_ordinary_batch(texts, num_threads=threads)
+        assert sp.decode(ids, threads=threads) == texts
+        ids = encoding.encode_ordinary_batch(texts, threads=threads)
         assert ids == [encoding.encode_ordinary(t) for t in texts]
-        assert encoding.decode_batch(ids, num_threads=threads) == texts
-        assert encoding.encode_batch(texts + ["<s>"], allowed_special="all", num_threads=threads) == ids + [[3]]
+        assert encoding.decode_batch(ids, threads=threads) == texts
+        assert encoding.encode_batch(
+            texts + ["<s>"], allowed_special="all", threads=threads
+        ) == ids + [[3]]
         with pytest.raises(ValueError, match="disallowed special token"):
-            encoding.encode_batch(texts + ["<s>"], num_threads=threads)
+            encoding.encode_batch(texts + ["<s>"], threads=threads)
 
 
 def _wait_for_build_lock(path, started, acquired, finish):
@@ -151,8 +186,12 @@ def test_build_lock_survives_holder_termination(tmp_path):
     path = tmp_path / "build.lock"
     held, waiting, acquired, finish = (ctx.Event() for _ in range(4))
     holder_started, holder_finish = ctx.Event(), ctx.Event()
-    holder = ctx.Process(target=_wait_for_build_lock, args=(path, holder_started, held, holder_finish))
-    waiter = ctx.Process(target=_wait_for_build_lock, args=(path, waiting, acquired, finish))
+    holder = ctx.Process(
+        target=_wait_for_build_lock, args=(path, holder_started, held, holder_finish)
+    )
+    waiter = ctx.Process(
+        target=_wait_for_build_lock, args=(path, waiting, acquired, finish)
+    )
     holder.start()
     try:
         assert held.wait(30)

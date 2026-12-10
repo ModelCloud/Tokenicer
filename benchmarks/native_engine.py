@@ -37,7 +37,9 @@ def main(argv: list[str]) -> int:
     ranks = load_tiktoken_bpe(argv[1])
     texts = corpus()
     blob = "\n".join(texts)
-    ours = Encoding("bench", pat_str=_QWEN_PRETOKENIZE, mergeable_ranks=ranks, special_tokens={})
+    ours = Encoding(
+        "bench", pat_str=_QWEN_PRETOKENIZE, mergeable_ranks=ranks, special_tokens={}
+    )
     print(f"native engine: {ours._native_encoder is not None}")
     print(f"documents: {len(texts)}  characters: {len(blob)}")
 
@@ -45,7 +47,9 @@ def main(argv: list[str]) -> int:
     try:
         import tiktoken
 
-        reference = tiktoken.Encoding("bench", pat_str=_QWEN_PRETOKENIZE, mergeable_ranks=ranks, special_tokens={})
+        reference = tiktoken.Encoding(
+            "bench", pat_str=_QWEN_PRETOKENIZE, mergeable_ranks=ranks, special_tokens={}
+        )
         assert ours.encode_ordinary(blob) == reference.encode_ordinary(blob)
     except ImportError:
         pass
@@ -61,15 +65,28 @@ def main(argv: list[str]) -> int:
         for _ in range(5):
             count = len(function(blob))
         elapsed = (time.perf_counter() - start) / 5
-        print(f"{name:9s} {elapsed * 1000:8.2f} ms  {len(blob) / elapsed / 1e6:7.2f} MB/s  {count} tokens")
+        print(
+            f"{name:9s} {elapsed * 1000:8.2f} ms  {len(blob) / elapsed / 1e6:7.2f} MB/s  {count} tokens"
+        )
 
-    for threads in (1, 2, 4, 8):
-        ours.encode_ordinary_batch(texts, num_threads=threads)
+    if ours._native_encoder is not None:
+        from tokenicer.engines import EngineConfig
+        from tokenicer.engines._jit import native
+
+        backend = native(EngineConfig())
+        print(
+            f"cpu {backend.cpu_count()}  physical {backend.physical_cores()}  "
+            f"default threads {backend.default_threads()}"
+        )
+    for threads in (0, 1, 2, 4, 8, 16, 32):
+        ours.encode_ordinary_batch(texts, threads=threads)
         start = time.perf_counter()
         for _ in range(3):
-            ours.encode_ordinary_batch(texts, num_threads=threads)
+            ours.encode_ordinary_batch(texts, threads=threads)
         elapsed = (time.perf_counter() - start) / 3
-        print(f"batch {threads:2d}  {elapsed * 1000:8.2f} ms  {len(blob) / elapsed / 1e6:7.2f} MB/s")
+        print(
+            f"batch {threads:2d}  {elapsed * 1000:8.2f} ms  {len(blob) / elapsed / 1e6:7.2f} MB/s"
+        )
     return 0
 
 

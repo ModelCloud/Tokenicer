@@ -23,7 +23,7 @@ kernels.
 | BPE table | `tc_bpe.c` | Immutable open-addressed vocabulary index, direct one- and two-byte rank tables, heap and short-piece mergers. |
 | Pre-tokenizer | `tc_regex.c` | Thin wrapper over PyPcre's `compile`/`next_match` ABI. PyPcre owns PCRE2, JIT, and per-thread match state. |
 | Cache | `tc_cache.c` | Thread-local bounded piece cache keyed by an encoder id. |
-| Fan-out | `tc_parallel.c` | OpenMP when available, otherwise POSIX threads, otherwise inline. |
+| Fan-out | `tc_parallel.c` | Persistent POSIX worker pool with dynamic work claiming; the calling thread participates. Threads are created lazily once, never per batch. |
 | Binding | `tokenicer_native.c` | Immutable `Encoder` type, GIL release, batch API, error mapping. |
 
 ### GIL and free-threading
@@ -55,6 +55,24 @@ compiler.
 - The test suite runs the engine under AddressSanitizer and under both
   `PYTHON_GIL=1` and `PYTHON_GIL=0`.
 
+### Threads and `RuntimeConfig`
+
+`encode_ordinary_batch`, `encode_batch`, and `decode_batch` accept a `threads`
+keyword. `RuntimeConfig(threads=N)` sets the default for an `Encoding`,
+`SentencePieceProcessor`, or `tokenicer.load(...)` instance; the per-call
+keyword overrides it. There is no environment-variable switch.
+
+`threads=0` (the default) selects the optimal count: the number of physical
+cores touched by the process' CPU affinity mask, capped at 8. SMT siblings are
+not counted, because the per-item regex and merge work is smaller than the
+cost of a second hyperthread. `threads=1` runs inline. Explicit values are
+honored up to the number of items.
+
+The C fan-out uses a process-wide worker pool. A batch registers a job and the
+calling thread also claims items, so small batches never pay for wake-ups and
+repeated batches never create threads. The pool grows only when a caller asks
+for a larger fan-out than it has seen before.
+
 ### Performance
 
 Measured on the Tokenicer corpus (12,305 documents, ~1 MB, Qwen vocabulary)
@@ -65,10 +83,26 @@ with the Qwen pre-tokenization pattern, one core:
 | Tokenicer native | ~22 ms | ~44 MB/s |
 | `tiktoken` 0.14 | ~79 ms | ~12 MB/s |
 
-`encode_ordinary_batch` fans the same work across cores. On an 8-core host the
-corpus encodes in ~17-21 ms. The remaining gap to GB/s engines is dominated by
-the general PCRE2 pre-tokenizer; the roadmap below lists the specialized
-pre-tokenizers and wider caches that close it.
+`encode_ordinary_batch` fans the same work across cores. On the benchmark host
+(32 logical CPUs, 30 physical cores visible, 8 chosen by default) the ~1 MB
+corpus scales as follows:
+
+| Workers | Time | Throughput |
+| ---: | ---: | ---: |
+| 1 | 22.4 ms | 44 MB/s |
+| 2 | 18.1 ms | 54 MB/s |
+| 4 | 13.9 ms | 71 MB/s |
+| 6 | 12.0 ms | 82 MB/s |
+| **8 (default)** | **11.6 ms** | **85 MB/s** |
+| 12 | 12.7 ms | 77 MB/s |
+| 16 | 12.7 ms | 77 MB/s |
+| 32 | 13.3 ms | 74 MB/s |
+
+More workers than physical cores lose time to scheduling and cache traffic,
+which is why the default is capped instead of using every logical CPU. The
+remaining gap to GB/s engines is dominated by the general PCRE2
+pre-tokenizer; the roadmap below lists the specialized pre-tokenizers and
+wider caches that close it.
 
 ### Long-context benchmark
 
@@ -122,6 +156,11 @@ informed the design; no source code was copied.
   <https://arxiv.org/abs/2603.02597>; Aditya Kovilur, Varun Chandra Shekar,
   and Ariful Azad, *LLBPE: Linked-List Based GPU-Parallel BPE Tokenizer*,
   2026. <https://arxiv.org/abs/2610.04951>
+- **Dynamic work scheduling.** Robert D. Blumofe and Charles E. Leiserson,
+  *Scheduling Multithreaded Computations by Work Stealing*, Journal of the
+  ACM, 1999. <https://doi.org/10.1145/324133.324234>. The pool uses the same
+  idea in a simpler form: idle workers claim the next unclaimed batch item
+  instead of receiving a fixed partition.
 - **Online and incremental tokenization.** Mina Dalirrooyfard and Christopher
   Ye, *Online Tokenization with Optimal Delay in Linear Time*, 2026.
   <https://arxiv.org/abs/2610.19139>; Shenghu Jiang and Ruihao Gong,

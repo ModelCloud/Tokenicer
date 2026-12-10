@@ -29,6 +29,16 @@ int tc_parallel_for(size_t count, int threads, tc_parallel_fn fn, void *context,
 /* Number of CPUs usable for tokenization, or 1 when unknown. */
 int tc_cpu_count(void);
 
+/* Number of physical cores touched by the process' CPU affinity mask. */
+int tc_physical_core_count(void);
+
+/*
+ * Optimal worker count for batch work when the caller did not choose one.
+ * Uses physical cores (not SMT siblings) and caps the fan-out so extra
+ * workers do not oversubscribe the host.
+ */
+int tc_default_threads(void);
+
 #ifdef __cplusplus
 }
 #endif

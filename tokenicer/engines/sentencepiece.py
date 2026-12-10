@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from . import _kernels
 from ._batch import map_batch
 from ._jit import kernels
-from .config import EngineConfig
+from .config import EngineConfig, RuntimeConfig
 from .sentencepiece_model_pb2 import (
     BYTE,
     CONTROL,
@@ -56,10 +56,11 @@ class SentencePieceProcessor:
         enable_sampling: bool = False,
         nbest_size: int = -1,
         alpha: float = 0.1,
-        num_threads: int = -1,
+        threads: int = 0,
         return_type=None,
         *,
         engine_config: EngineConfig = EngineConfig(),
+        runtime_config: RuntimeConfig = RuntimeConfig(),
         **kwargs,
     ):
         self._model = _Model()
@@ -71,8 +72,13 @@ class SentencePieceProcessor:
         self._enable_sampling = enable_sampling
         self._nbest_size = nbest_size
         self._alpha = alpha
-        self._num_threads = num_threads
-        self._return_type = return_type if return_type is not None else (out_type if out_type is not None else int)
+        self._runtime_config = runtime_config
+        self._threads = threads if threads else runtime_config.threads
+        self._return_type = (
+            return_type
+            if return_type is not None
+            else (out_type if out_type is not None else int)
+        )
         if model_file is not None or model_proto is not None:
             self.Load(model_file=model_file, model_proto=model_proto)
 
@@ -106,8 +112,12 @@ class SentencePieceProcessor:
     def _load_proto(self, proto: ModelProto, raw: bytes) -> None:
         impl = kernels(self._engine_config)
         vocab = impl._Vocab(proto)
-        user_defined = [piece.piece.encode() for piece in proto.pieces if piece.type == USER_DEFINED]
-        normalizer = impl._Normalizer(proto.normalizer_spec, proto.trainer_spec, user_defined)
+        user_defined = [
+            piece.piece.encode() for piece in proto.pieces if piece.type == USER_DEFINED
+        ]
+        normalizer = impl._Normalizer(
+            proto.normalizer_spec, proto.trainer_spec, user_defined
+        )
         denormalizer = (
             impl._Normalizer(proto.denormalizer_spec, proto.trainer_spec)
             if proto.denormalizer_spec.precompiled_charsmap
@@ -203,18 +213,30 @@ class SentencePieceProcessor:
                     unknown.extend(piece)
                 continue
             if unknown:
-                output.append(model.vocab.pieces[unk_id].piece if emit_unk else unknown.decode("utf-8", "replace"))
+                output.append(
+                    model.vocab.pieces[unk_id].piece
+                    if emit_unk
+                    else unknown.decode("utf-8", "replace")
+                )
                 unknown.clear()
             output.append(piece.decode("utf-8", "replace"))
         if unknown:
-            output.append(model.vocab.pieces[unk_id].piece if emit_unk else unknown.decode("utf-8", "replace"))
+            output.append(
+                model.vocab.pieces[unk_id].piece
+                if emit_unk
+                else unknown.decode("utf-8", "replace")
+            )
         return output
 
     def encode(self, text: str, out_type=None, **kwargs) -> list:
         model = self._model
         if isinstance(text, list):
-            return map_batch(lambda item: self._encode(model, item, out_type, kwargs), text,
-                             kwargs.get("num_threads", self._num_threads), auto_parallel=True)
+            return map_batch(
+                lambda item: self._encode(model, item, out_type, kwargs),
+                text,
+                kwargs.get("threads", self._threads),
+                auto_parallel=True,
+            )
         return self._encode(model, text, out_type, kwargs)
 
     def _encode(self, model, text, out_type, kwargs):
@@ -227,18 +249,30 @@ class SentencePieceProcessor:
         add_eos = kwargs.get("add_eos", self._add_eos)
         reverse = kwargs.get("reverse", self._reverse)
         as_pieces = out_type in (str, bytes)
-        result = self._encode_result(model, text, as_pieces, kwargs.get("emit_unk_piece", self._emit_unk_piece))
+        result = self._encode_result(
+            model, text, as_pieces, kwargs.get("emit_unk_piece", self._emit_unk_piece)
+        )
         if reverse:
             result.reverse()
         if add_bos:
             bos = model.proto.trainer_spec.bos_id
-            if not 0 <= bos < len(model.vocab.pieces) or model.vocab.types[bos] != CONTROL:
-                raise ValueError("BOS token is not defined as a control symbol in this model")
+            if (
+                not 0 <= bos < len(model.vocab.pieces)
+                or model.vocab.types[bos] != CONTROL
+            ):
+                raise ValueError(
+                    "BOS token is not defined as a control symbol in this model"
+                )
             result = [model.vocab.pieces[bos].piece if as_pieces else bos] + result
         if add_eos:
             eos = model.proto.trainer_spec.eos_id
-            if not 0 <= eos < len(model.vocab.pieces) or model.vocab.types[eos] != CONTROL:
-                raise ValueError("EOS token is not defined as a control symbol in this model")
+            if (
+                not 0 <= eos < len(model.vocab.pieces)
+                or model.vocab.types[eos] != CONTROL
+            ):
+                raise ValueError(
+                    "EOS token is not defined as a control symbol in this model"
+                )
             result.append(model.vocab.pieces[eos].piece if as_pieces else eos)
         if out_type is bytes:
             return [item.encode("utf-8") for item in result]
@@ -254,8 +288,15 @@ class SentencePieceProcessor:
         return self._decode_pieces(self._model, pieces)
 
     def _decode_pieces(self, model, pieces):
-        pieces = [piece.decode("utf-8", "replace") if isinstance(piece, bytes) else piece for piece in pieces]
-        return self._decode_ids(model, [model.vocab.piece_to_id.get(p, model.vocab.unk_id) for p in pieces], pieces)
+        pieces = [
+            piece.decode("utf-8", "replace") if isinstance(piece, bytes) else piece
+            for piece in pieces
+        ]
+        return self._decode_ids(
+            model,
+            [model.vocab.piece_to_id.get(p, model.vocab.unk_id) for p in pieces],
+            pieces,
+        )
 
     def DecodeIds(self, ids) -> str:
         return self._decode_ids(self._model, list(ids))
@@ -263,8 +304,12 @@ class SentencePieceProcessor:
     def decode(self, tokens, **kwargs) -> str:
         model = self._model
         if isinstance(tokens, list) and tokens and isinstance(tokens[0], list):
-            return map_batch(lambda item: self._decode(model, item), tokens,
-                             kwargs.get("num_threads", self._num_threads), auto_parallel=False)
+            return map_batch(
+                lambda item: self._decode(model, item),
+                tokens,
+                kwargs.get("threads", self._threads),
+                auto_parallel=False,
+            )
         return self._decode(model, tokens)
 
     def _decode(self, model, tokens):
@@ -278,7 +323,9 @@ class SentencePieceProcessor:
             return self._decode_pieces(model, tokens)
         return self._decode_ids(model, list(tokens))
 
-    def _decode_ids(self, model, ids: list[int], surfaces: list[str] | None = None) -> str:
+    def _decode_ids(
+        self, model, ids: list[int], surfaces: list[str] | None = None
+    ) -> str:
         return model.vocab.decode_ids(ids, surfaces, model.denormalizer)
 
     def __len__(self) -> int:
@@ -288,10 +335,20 @@ class SentencePieceProcessor:
         return self.PieceToId(piece)
 
     def __getstate__(self):
-        return dict(model_proto=self._model.raw or None, out_type=self._return_type, add_bos=self._add_bos,
-                    add_eos=self._add_eos, reverse=self._reverse, emit_unk_piece=self._emit_unk_piece,
-                    enable_sampling=self._enable_sampling, nbest_size=self._nbest_size,
-                    alpha=self._alpha, num_threads=self._num_threads, engine_config=self._engine_config)
+        return dict(
+            model_proto=self._model.raw or None,
+            out_type=self._return_type,
+            add_bos=self._add_bos,
+            add_eos=self._add_eos,
+            reverse=self._reverse,
+            emit_unk_piece=self._emit_unk_piece,
+            enable_sampling=self._enable_sampling,
+            nbest_size=self._nbest_size,
+            alpha=self._alpha,
+            threads=self._threads,
+            engine_config=self._engine_config,
+            runtime_config=self._runtime_config,
+        )
 
     def __setstate__(self, state):
         self.__init__(**state)

@@ -7,6 +7,8 @@
 - Add a native decode path that concatenates token bytes with the GIL released. At 1M tokens it is roughly 2x faster than Rust `tokenizers` 1.0rc and 6x faster than `tiktoken`; special-token ids fall back to the Python decoder.
 - Add `docs/native-engine.md` with the design, memory-safety rules, and algorithm credits, plus a native-vs-tiktoken benchmark.
 - Add `tokenicer.load()`, a lean loader that reads Hugging Face-format `tokenizer.json`, `tokenizer.model`, and `tokenizer_config.json` without importing `transformers` or the Hugging Face `tokenizers` runtime. It supports byte-level BPE, SentencePiece BPE/unigram, special tokens, padding, truncation, and chat templates.
+- Add `RuntimeConfig(threads=...)` for batch parallelism and rename the batch keyword from `num_threads` to `threads`. The default (`threads=0`) picks the optimal count from physical cores, capped at 8, instead of using every logical CPU. No environment variable selects behavior.
+- Replace per-batch thread creation with a persistent C worker pool. Threads are created lazily once and reused; the calling thread also claims items. Concurrent batch calls are safe, and repeated batches do not grow the process' thread set.
 
 ## 0.0.29 (unreleased)
 

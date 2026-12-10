@@ -273,7 +273,7 @@ static void tc_batch_worker(void *raw, size_t index) {
 
 static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     PyObject *texts_obj;
-    int num_threads = 0;
+    int threads = 0;
     PyObject *sequence;
     Py_ssize_t count;
     Py_ssize_t index;
@@ -283,9 +283,8 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     PyObject *result = NULL;
     TcBatchContext context;
     _Atomic int status;
-    int threads;
 
-    if (!PyArg_ParseTuple(args, "O|i", &texts_obj, &num_threads)) {
+    if (!PyArg_ParseTuple(args, "O|i", &texts_obj, &threads)) {
         return NULL;
     } 
     if (self->encoder == NULL) {
@@ -324,7 +323,13 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
         lengths[index] = (size_t)length;
         tc_buffer_init(&buffers[index]);
     } 
-    threads = num_threads > 0 ? num_threads : tc_cpu_count();
+    if (threads <= 0) {
+        /*
+         * Auto mode: a handful of items is faster inline than paying for
+         * worker wake-up and cache traffic.
+         */
+        threads = count < 8 ? 1 : tc_default_threads();
+    }
     if (threads > (int)count) {
         threads = (int)count;
     } 
@@ -458,6 +463,18 @@ static PyObject *tc_module_cpu_count(PyObject *module, PyObject *args) {
     return PyLong_FromLong((long)tc_cpu_count());
 }
 
+static PyObject *tc_module_physical_cores(PyObject *module, PyObject *args) {
+    (void)module;
+    (void)args;
+    return PyLong_FromLong((long)tc_physical_core_count());
+}
+
+static PyObject *tc_module_default_threads(PyObject *module, PyObject *args) {
+    (void)module;
+    (void)args;
+    return PyLong_FromLong((long)tc_default_threads());
+}
+
 static PyObject *tc_abi_version(PyObject *module, PyObject *args) {
     (void)module;
     (void)args;
@@ -466,6 +483,10 @@ static PyObject *tc_abi_version(PyObject *module, PyObject *args) {
 
 static PyMethodDef module_methods[] = {
     {"cpu_count", tc_module_cpu_count, METH_NOARGS, "Usable CPU count."},
+    {"physical_cores", tc_module_physical_cores, METH_NOARGS,
+     "Physical cores available to the process."},
+    {"default_threads", tc_module_default_threads, METH_NOARGS,
+     "Optimal batch worker count for this host."},
     {"abi_version", tc_abi_version, METH_NOARGS, "Native ABI version."},
     {NULL, NULL, 0, NULL},
 };

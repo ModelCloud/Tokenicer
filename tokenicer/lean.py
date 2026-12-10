@@ -16,16 +16,20 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from .engines.config import RuntimeConfig
 from .engines.sentencepiece import SentencePieceProcessor
 from .engines.tiktoken import Encoding
 
-
-_GPT2_PATTERN = r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"
+_GPT2_PATTERN = (
+    r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"
+)
 
 
 def _bytes_to_unicode() -> dict[int, str]:
     values = (
-        list(range(ord("!"), ord("~") + 1)) + list(range(ord("¡"), ord("¬") + 1)) + list(range(ord("®"), ord("ÿ") + 1))
+        list(range(ord("!"), ord("~") + 1))
+        + list(range(ord("¡"), ord("¬") + 1))
+        + list(range(ord("®"), ord("ÿ") + 1))
     )
     chars = values[:]
     extra = 0
@@ -120,7 +124,15 @@ def _special_tokens(graph: dict[str, Any], config: dict[str, Any]) -> dict[str, 
     for entry in graph.get("added_tokens", []):
         if entry.get("special"):
             special[str(entry["content"])] = int(entry["id"])
-    for field in ("bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token"):
+    for field in (
+        "bos_token",
+        "eos_token",
+        "unk_token",
+        "sep_token",
+        "pad_token",
+        "cls_token",
+        "mask_token",
+    ):
         value = config.get(field)
         content = value.get("content") if isinstance(value, dict) else value
         if isinstance(content, str) and content:
@@ -128,13 +140,20 @@ def _special_tokens(graph: dict[str, Any], config: dict[str, Any]) -> dict[str, 
     return {token: token_id for token, token_id in special.items() if token_id >= 0}
 
 
-def _bpe_encoding(graph: dict[str, Any], config: dict[str, Any], name: str) -> Encoding:
+def _bpe_encoding(
+    graph: dict[str, Any],
+    config: dict[str, Any],
+    name: str,
+    runtime_config: RuntimeConfig,
+) -> Encoding:
     model = graph.get("model") or {}
     vocab: dict[str, int] = model.get("vocab") or {}
     merges = model.get("merges") or []
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
     if pattern is None:
-        raise ValueError("Tokenicer: tokenizer.json has no usable pre-tokenizer pattern")
+        raise ValueError(
+            "Tokenicer: tokenizer.json has no usable pre-tokenizer pattern"
+        )
 
     token_ids: dict[bytes, int] = {}
     for token, token_id in vocab.items():
@@ -162,16 +181,24 @@ def _bpe_encoding(graph: dict[str, Any], config: dict[str, Any], name: str) -> E
         mergeable_ranks=merge_ranks,
         token_ids=token_ids,
         special_tokens=_special_tokens(graph, config),
+        runtime_config=runtime_config,
     )
 
 
 class LeanTokenizer:
     """A small tokenizer facade backed by Tokenicer's engines."""
 
-    def __init__(self, backend, config: dict[str, Any], normalizer: Any = None):
+    def __init__(
+        self,
+        backend,
+        config: dict[str, Any],
+        normalizer: Any = None,
+        runtime_config: RuntimeConfig = RuntimeConfig(),
+    ):
         self._backend = backend
         self.config = config
         self._normalizer = normalizer
+        self.runtime_config = runtime_config
         self._bos = self._token_id(config.get("bos_token"))
         self._eos = self._token_id(config.get("eos_token"))
         self._pad = self._token_id(config.get("pad_token"))
@@ -208,7 +235,11 @@ class LeanTokenizer:
 
     def decode(self, ids: Sequence[int], *, skip_special_tokens: bool = False) -> str:
         if skip_special_tokens:
-            special = {value for value in (self._bos, self._eos, self._pad) if value is not None}
+            special = {
+                value
+                for value in (self._bos, self._eos, self._pad)
+                if value is not None
+            }
             ids = [token for token in ids if token not in special]
         return self._backend.decode(ids)
 
@@ -255,35 +286,56 @@ def _local_files(path: str | os.PathLike[str]) -> Path:
     if root.is_file():
         return root
     if not root.is_dir():
-        raise ValueError(f"Tokenicer: expected a local tokenizer directory, got {path!r}")
+        raise ValueError(
+            f"Tokenicer: expected a local tokenizer directory, got {path!r}"
+        )
     return root
 
 
-def load(path: str | os.PathLike[str], *, name: str | None = None) -> LeanTokenizer:
+def load(
+    path: str | os.PathLike[str],
+    *,
+    name: str | None = None,
+    runtime_config: RuntimeConfig = RuntimeConfig(),
+) -> LeanTokenizer:
     """Load a tokenizer from a local Hugging Face-format checkpoint directory."""
     root = _local_files(path)
     graph_path = root / "tokenizer.json" if root.is_dir() else root
-    config_path = root / "tokenizer_config.json" if root.is_dir() else root.with_name("tokenizer_config.json")
+    config_path = (
+        root / "tokenizer_config.json"
+        if root.is_dir()
+        else root.with_name("tokenizer_config.json")
+    )
     config = _read_json(config_path) if config_path.is_file() else {}
     graph = _read_json(graph_path)
     model_type = (graph.get("model") or {}).get("type")
     label = name or root.name
     model_file = root / "tokenizer.model" if root.is_dir() else None
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
-    if model_file is not None and model_file.is_file() and (model_type != "BPE" or pattern is None):
-        backend = SentencePieceProcessor(model_file=model_file)
+    if (
+        model_file is not None
+        and model_file.is_file()
+        and (model_type != "BPE" or pattern is None)
+    ):
+        backend = SentencePieceProcessor(
+            model_file=model_file, runtime_config=runtime_config
+        )
         normalizer = None
     elif model_type == "BPE":
-        backend = _bpe_encoding(graph, config, label)
+        backend = _bpe_encoding(graph, config, label, runtime_config)
         normalizer = graph.get("normalizer")
     elif model_type == "Unigram":
         if model_file is None or not model_file.is_file():
-            raise ValueError("Tokenicer: Unigram tokenizer.json requires tokenizer.model")
-        backend = SentencePieceProcessor(model_file=model_file)
+            raise ValueError(
+                "Tokenicer: Unigram tokenizer.json requires tokenizer.model"
+            )
+        backend = SentencePieceProcessor(
+            model_file=model_file, runtime_config=runtime_config
+        )
         normalizer = None
     else:
         raise ValueError(f"Tokenicer: unsupported tokenizer model type {model_type!r}")
-    return LeanTokenizer(backend, config, normalizer)
+    return LeanTokenizer(backend, config, normalizer, runtime_config)
 
 
 __all__ = ["LeanTokenizer", "load"]
