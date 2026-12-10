@@ -2,7 +2,7 @@
  * SPDX-FileCopyrightText: 2026 ModelCloud.ai
  * SPDX-License-Identifier: Apache-2.0
  *
- * Clean-room byte-pair-merge encoder.
+ * Byte-pair-merge encoder.
  *
  * The vocabulary is an immutable open-addressed table of byte spans.  A piece
  * is merged with a binary min-heap over adjacent spans, the same merge order

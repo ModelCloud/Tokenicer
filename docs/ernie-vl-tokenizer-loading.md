@@ -30,7 +30,7 @@ flowchart TD
 
 Pinned source: [baidu/ERNIE-4.5-VL-28B-A3B-PT,
 e3815e65c607ea211bfe21b46ab0cd264b76731c](https://huggingface.co/baidu/ERNIE-4.5-VL-28B-A3B-PT/tree/e3815e65c607ea211bfe21b46ab0cd264b76731c)
-(Apache-2.0). No checkpoint Python is copied or imported. Public metadata
+(Apache-2.0). No checkpoint Python is imported or executed. Public metadata
 tests download only five tokenizer assets, never weights.
 
 The public bundle retains image ID `100295` and adds video ID `103367`, matching
