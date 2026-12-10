@@ -530,3 +530,49 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
     *out_len = written;
     return 0;
 }
+
+int tc_bpe_encode_trivial(const tc_bpe *table, const uint8_t *piece,
+                          size_t length, uint32_t *out, size_t out_cap,
+                          size_t *out_len) {
+    uint32_t index;
+
+    if (table == NULL || out == NULL || out_len == NULL || piece == NULL) {
+        return 0;
+    }
+    if (length == 1) {
+        if (out_cap < 1) {
+            return 0;
+        }
+        index = table->single[piece[0]];
+        if (index == TC_NO_INDEX) {
+            return 0;
+        }
+        out[0] = table->token_ids[index];
+        *out_len = 1;
+        return 1;
+    }
+    if (length == 2) {
+        if (out_cap < 2) {
+            return 0;
+        }
+        index = table->pair[((uint32_t)piece[0] << 8) | piece[1]];
+        if (index != TC_NO_INDEX) {
+            out[0] = table->token_ids[index];
+            *out_len = 1;
+            return 1;
+        }
+        index = table->single[piece[0]];
+        if (index == TC_NO_INDEX) {
+            return 0;
+        }
+        out[0] = table->token_ids[index];
+        index = table->single[piece[1]];
+        if (index == TC_NO_INDEX) {
+            return 0;
+        }
+        out[1] = table->token_ids[index];
+        *out_len = 2;
+        return 1;
+    }
+    return 0;
+}

@@ -67,6 +67,23 @@ typedef struct {
     uint32_t shared_count;
 } TcEncoderObject;
 
+/*
+ * Reusable per-thread buffers for encode/decode.  Both paths run once per
+ * request and a fresh malloc/free per call is a measurable share of the cost.
+ */
+typedef struct {
+    uint8_t *bytes;
+    size_t capacity;
+    uint32_t *ids;
+    size_t ids_capacity;
+} tc_decode_scratch;
+
+static tc_decode_scratch *tc_decode_scratch_get(void);
+static int tc_decode_scratch_reserve(tc_decode_scratch *scratch,
+                                     size_t capacity);
+static int tc_scratch_ids_reserve(tc_decode_scratch *scratch,
+                                  size_t capacity);
+
 static void tc_shared_ids_clear(TcEncoderObject *self) {
     free(self->shared_ids);
     self->shared_ids = NULL;
@@ -300,17 +317,25 @@ static PyObject *TcEncoder_encode_ordinary(TcEncoderObject *self,
     if (text == NULL) {
         return NULL;
     }
-    tc_buffer_init(&buffer);
+    {
+        tc_decode_scratch *scratch = tc_decode_scratch_get();
+        if (scratch == NULL ||
+            tc_scratch_ids_reserve(scratch, length ? (size_t)length : 1) != 0) {
+            PyErr_NoMemory();
+            return NULL;
+        }
+        buffer.ids = scratch->ids;
+        buffer.length = 0;
+        buffer.capacity = length ? (size_t)length : 1;
+    }
     Py_BEGIN_ALLOW_THREADS
     result = tc_encode_ordinary(self->encoder, (const uint8_t *)text,
                                 (size_t)length, &buffer);
     Py_END_ALLOW_THREADS
     if (result != 0) {
-        tc_buffer_free(&buffer);
         return tc_error_from_code(result);
     }
     list = tc_ids_to_list(self, buffer.ids, buffer.length);
-    tc_buffer_free(&buffer);
     return list;
 }
 
@@ -657,6 +682,7 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     PyObject *result = NULL;
     TcBatchContext context;
     _Atomic int status;
+    int arena_external = 0;
 
     if (!PyArg_ParseTuple(args, "O|i", &texts_obj, &threads)) {
         return NULL;
@@ -703,11 +729,16 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
      * Give every item a slice of one arena instead of allocating a buffer per
      * item; this removes per-item malloc/realloc from the batch hot path.
      */
-    arena = (uint32_t *)malloc((total_bytes ? total_bytes : 1) *
-                               sizeof(*arena));
-    if (arena == NULL) {
-        PyErr_NoMemory();
-        goto done;
+    {
+        tc_decode_scratch *scratch = tc_decode_scratch_get();
+        if (scratch == NULL ||
+            tc_scratch_ids_reserve(scratch, total_bytes ? total_bytes : 1) !=
+                0) {
+            PyErr_NoMemory();
+            goto done;
+        }
+        arena = scratch->ids;
+        arena_external = 1;
     }
     {
         size_t arena_offset = 0;
@@ -792,9 +823,9 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     }
 
 done:
-    if (arena != NULL) {
+    if (arena != NULL && !arena_external) {
         free(arena);
-    } else if (buffers != NULL) {
+    } else if (arena == NULL && buffers != NULL) {
         for (index = 0; index < count; index++) {
             tc_buffer_free(&buffers[index]);
         }
@@ -827,8 +858,31 @@ static int tc_parse_ids(PyObject *tokens_obj, uint32_t **ids_out,
         return -1;
     }
     for (index = 0; index < count; index++) {
-        unsigned long value = PyLong_AsUnsignedLong(
-            PySequence_Fast_GET_ITEM(sequence, index));
+        PyObject *item = PySequence_Fast_GET_ITEM(sequence, index);
+        unsigned long value;
+        if (!PyLong_Check(item)) {
+            free(ids);
+            Py_DECREF(sequence);
+            PyErr_SetString(PyExc_TypeError, "tokens must be integers");
+            return -1;
+        }
+#if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_LIMITED_API)
+        /*
+         * Token ids are small non-negative ints, which CPython stores in a
+         * single compact digit.  Reading that digit avoids the general
+         * overflow-checked conversion for every token.
+         */
+        if (PyLong_CheckExact(item) &&
+            PyUnstable_Long_IsCompact((PyLongObject *)item)) {
+            Py_ssize_t compact =
+                PyUnstable_Long_CompactValue((PyLongObject *)item);
+            if (compact >= 0 && (unsigned long)compact <= 0xfffffffful) {
+                ids[index] = (uint32_t)compact;
+                continue;
+            }
+        }
+#endif
+        value = PyLong_AsUnsignedLongMask(item);
         if (value == (unsigned long)-1 && PyErr_Occurred()) {
             free(ids);
             Py_DECREF(sequence);
@@ -848,11 +902,104 @@ static int tc_parse_ids(PyObject *tokens_obj, uint32_t **ids_out,
     return 0;
 }
 
+#if defined(_WIN32)
+static DWORD tc_decode_index = FLS_OUT_OF_INDEXES;
+#else
+static pthread_key_t tc_decode_key;
+static pthread_once_t tc_decode_once = PTHREAD_ONCE_INIT;
+#endif
+
+static void tc_decode_scratch_free(void *value) {
+    tc_decode_scratch *scratch = (tc_decode_scratch *)value;
+    if (scratch != NULL) {
+        free(scratch->bytes);
+        free(scratch->ids);
+        free(scratch);
+    }
+}
+
+#if defined(_WIN32)
+static void WINAPI tc_decode_thread_exit(void *value) {
+    tc_decode_scratch_free(value);
+}
+#else
+static void tc_decode_thread_exit(void *value) {
+    tc_decode_scratch_free(value);
+}
+
+static void tc_decode_key_init(void) {
+    (void)pthread_key_create(&tc_decode_key, tc_decode_thread_exit);
+}
+#endif
+
+static tc_decode_scratch *tc_decode_scratch_get(void) {
+    tc_decode_scratch *scratch;
+
+#if defined(_WIN32)
+    if (tc_decode_index == FLS_OUT_OF_INDEXES) {
+        tc_decode_index = FlsAlloc(tc_decode_thread_exit);
+        if (tc_decode_index == FLS_OUT_OF_INDEXES) {
+            return NULL;
+        }
+    }
+    scratch = (tc_decode_scratch *)FlsGetValue(tc_decode_index);
+#else
+    (void)pthread_once(&tc_decode_once, tc_decode_key_init);
+    scratch = (tc_decode_scratch *)pthread_getspecific(tc_decode_key);
+#endif
+    if (scratch != NULL) {
+        return scratch;
+    }
+    scratch = (tc_decode_scratch *)calloc(1, sizeof(*scratch));
+    if (scratch == NULL) {
+        return NULL;
+    }
+#if defined(_WIN32)
+    (void)FlsSetValue(tc_decode_index, scratch);
+#else
+    (void)pthread_setspecific(tc_decode_key, scratch);
+#endif
+    return scratch;
+}
+
+static int tc_decode_scratch_reserve(tc_decode_scratch *scratch,
+                                     size_t capacity) {
+    uint8_t *grown;
+
+    if (capacity <= scratch->capacity) {
+        return 0;
+    }
+    grown = (uint8_t *)realloc(scratch->bytes, capacity);
+    if (grown == NULL) {
+        return -1;
+    }
+    scratch->bytes = grown;
+    scratch->capacity = capacity;
+    return 0;
+}
+
+static int tc_scratch_ids_reserve(tc_decode_scratch *scratch,
+                                  size_t capacity) {
+    uint32_t *grown;
+
+    if (capacity <= scratch->ids_capacity) {
+        return 0;
+    }
+    grown = (uint32_t *)realloc(scratch->ids,
+                                capacity * sizeof(uint32_t));
+    if (grown == NULL) {
+        return -1;
+    }
+    scratch->ids = grown;
+    scratch->ids_capacity = capacity;
+    return 0;
+}
+
 static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
                               size_t *length) {
     uint32_t *ids = NULL;
     Py_ssize_t count = 0;
-    uint8_t *bytes = NULL;
+    tc_decode_scratch *scratch;
     int result;
 
     if (self->encoder == NULL) {
@@ -862,17 +1009,33 @@ static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
     if (tc_parse_ids(tokens_obj, &ids, &count) != 0) {
         return NULL;
     }
+    scratch = tc_decode_scratch_get();
+    if (scratch == NULL ||
+        tc_decode_scratch_reserve(scratch, (size_t)count * 4 + 16) != 0) {
+        free(ids);
+        PyErr_NoMemory();
+        return NULL;
+    }
     Py_BEGIN_ALLOW_THREADS
-    result = tc_encoder_decode(self->encoder, ids, (size_t)count, &bytes,
-                               length);
+    for (;;) {
+        result = tc_encoder_decode_into(self->encoder, ids, (size_t)count,
+                                        scratch->bytes, scratch->capacity,
+                                        length);
+        if (result != -3) {
+            break;
+        }
+        if (tc_decode_scratch_reserve(scratch, scratch->capacity * 2) != 0) {
+            result = -1;
+            break;
+        }
+    }
     Py_END_ALLOW_THREADS
     free(ids);
     if (result != 0) {
-        free(bytes);
         tc_error_from_code(result);
         return NULL;
     }
-    return bytes;
+    return scratch->bytes;
 }
 
 static PyObject *TcEncoder_decode_bytes(TcEncoderObject *self, PyObject *args) {
@@ -889,7 +1052,6 @@ static PyObject *TcEncoder_decode_bytes(TcEncoderObject *self, PyObject *args) {
         return NULL;
     }
     output = PyBytes_FromStringAndSize((const char *)bytes, (Py_ssize_t)length);
-    free(bytes);
     return output;
 }
 
@@ -909,7 +1071,6 @@ static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
     }
     output = PyUnicode_DecodeUTF8((const char *)bytes, (Py_ssize_t)length,
                                   errors);
-    free(bytes);
     return output;
 }
 

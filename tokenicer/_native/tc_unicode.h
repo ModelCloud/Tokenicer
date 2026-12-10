@@ -19,6 +19,19 @@ extern "C" {
 /* BMP classification bitmap; valid after tc_unicode_prepare(). */
 extern uint8_t tc_unicode_bmp[0x10000];
 
+/*
+ * Classification of the ASCII range.  The scanner reads this table directly
+ * so a plain byte never pays for UTF-8 decoding or a BMP lookup.
+ */
+extern uint8_t tc_ascii_class[0x80];
+
+/*
+ * Classification of the two-byte UTF-8 range U+0080..U+07FF.  Keeping this
+ * window in its own 2 KiB table lets the common non-Latin scripts stay in L1
+ * instead of reaching into the 64 KiB BMP bitmap.
+ */
+extern uint8_t tc_class2[0x800 - 0x80];
+
 /* Build the BMP bitmap once.  Safe to call from any thread. */
 void tc_unicode_prepare(void);
 

@@ -132,13 +132,34 @@ runtime does not export `_Py_SetImmortal`, the engine falls back to ordinary
 
 ### Adaptive piece cache
 
-The thread-local piece cache starts at 16k slots (~640 KiB per thread) so a
+The thread-local piece cache starts at 4k slots (~160 KiB per thread) so a
 process with hundreds of short-lived request threads does not pay megabytes
-per thread. A thread that encodes a document of 256 KiB or more grows its own
+per thread. A thread that encodes a document of 128 KiB or more grows its own
 cache to 32k or 128k slots; large-document encoding is normally a single
 thread, so the extra memory is not multiplied by request concurrency. This
-keeps the 1 MiB single-document path at ~17 ms while the 1024-concurrent
+keeps the 1 MiB single-document path at ~9 ms while the 1024-concurrent
 small-document path uses the small tier.
+
+Pieces of eight bytes or fewer keep their bytes inline in the cache entry, so
+a hit is one key compare and no second read into the key blob. The encoder
+acquires the thread cache once per call instead of once per piece, and
+one- and two-byte pieces are emitted straight from the direct rank tables
+without touching the cache at all.
+
+### Class tables and fused scan
+
+The scanner classifies ASCII bytes and the two-byte UTF-8 range
+U+0080..U+07FF from two small tables that stay in L1; only three- and
+four-byte sequences reach the 64 KiB BMP bitmap. The scanner itself lives in
+`tc_scan.h`, so the encoder instantiates it with its piece handler inlined
+and pays no indirect call per piece.
+
+Decode packs each token's byte offset and length into one 32-bit word when
+the blob fits 24 bits and every token is shorter than 256 bytes (the common
+case), halving the lookup table, and reuses a per-thread output buffer so a
+row decode does not allocate. Token ids are read from CPython's compact
+integer digit when available, avoiding the general overflow-checked
+conversion for every id.
 
 ### Long-context benchmark
 
@@ -148,19 +169,19 @@ checkpoint's merge priorities back to its token ids.
 
 | Input | Tokenicer encode | tiktoken encode | HF Rust 1.0rc encode |
 | --- | ---: | ---: | ---: |
-| 32 B | 0.0008 ms | 0.0032 ms | 0.0010 ms |
-| 4 KiB | 0.029 ms | 0.372 ms | 0.045 ms |
-| 128K chars | 1.20 ms (109 MB/s) | 14.71 ms | 3.32 ms |
-| 512K chars | 5.32 ms (99 MB/s) | 74.36 ms | 14.76 ms |
-| 1M chars | 11.64 ms (90 MB/s) | 146.60 ms | 30.50 ms |
+| 32 B | 0.0004 ms | 0.0032 ms | 0.0010 ms |
+| 4 KiB | 0.020 ms | 0.378 ms | 0.046 ms |
+| 128K chars | 0.92 ms (142 MB/s) | 14.70 ms | 3.33 ms |
+| 512K chars | 4.15 ms (126 MB/s) | 74.23 ms | 14.69 ms |
+| 1M chars | 9.25 ms (113 MB/s) | 147.15 ms | 30.34 ms |
 
 | Output | Tokenicer decode | tiktoken decode | HF Rust 1.0rc decode |
 | --- | ---: | ---: | ---: |
-| 8 tokens | 0.0003 ms | 0.0009 ms | 0.0003 ms |
-| 1K tokens | 0.0105 ms (451 MB/s) | 0.0667 ms | 0.0229 ms |
-| 128K tokens | 1.95 ms (246 MB/s) | 10.92 ms | 4.05 ms |
-| 512K tokens | 8.08 ms (240 MB/s) | 53.50 ms | 17.18 ms |
-| 1M tokens | 16.68 ms (232 MB/s) | 103.22 ms | 34.14 ms |
+| 8 tokens | 0.0002 ms | 0.0009 ms | 0.0003 ms |
+| 1K tokens | 0.0081 ms (584 MB/s) | 0.0678 ms | 0.0229 ms |
+| 128K tokens | 1.64 ms (293 MB/s) | 10.94 ms | 3.81 ms |
+| 512K tokens | 6.80 ms (285 MB/s) | 51.37 ms | 16.13 ms |
+| 1M tokens | 13.86 ms (279 MB/s) | 107.30 ms | 32.49 ms |
 
 The native decoder is a straight byte-concatenation pass with the GIL
 released; it is roughly 2x faster than the Rust 1.0rc decoder at every
@@ -177,21 +198,21 @@ Encode (ms):
 
 | Batch | Tokenicer | Tokenicer 1 thread | tiktoken | HF Rust 1.0rc |
 | --- | ---: | ---: | ---: | ---: |
-| 256 x 4 KiB | **2.27** | 7.64 | 44.2 | 5.57 |
-| 64 x 16 KiB | **3.44** | 8.40 | 55.9 | 5.48 |
-| 16 x 64 KiB | **4.86** | 8.82 | 54.6 | 8.22 |
-| 4 x 256 KiB | **5.49** | 9.16 | 70.6 | 9.80 |
-| 1 x 1 MiB | **11.06** | 11.08 | 126.5 | 30.88 |
+| 256 x 4 KiB | **2.01** | 5.37 | 41.8 | 5.73 |
+| 64 x 16 KiB | **2.94** | 5.93 | 51.6 | 5.53 |
+| 16 x 64 KiB | **3.65** | 6.78 | 55.6 | 7.16 |
+| 4 x 256 KiB | **5.57** | 6.67 | 61.6 | 9.74 |
+| 1 x 1 MiB | **5.17** | 8.73 | 122.9 | 30.71 |
 
 Decode (ms):
 
 | Batch | Tokenicer | Tokenicer 1 thread | tiktoken | HF Rust 1.0rc |
 | --- | ---: | ---: | ---: | ---: |
-| 256 x 4 KiB | **2.49** | 4.52 | 19.9 | 10.3 |
-| 64 x 16 KiB | **2.86** | 4.83 | 22.0 | 11.7 |
-| 16 x 64 KiB | **3.19** | 5.85 | 24.6 | 12.3 |
-| 4 x 256 KiB | **4.47** | 4.47 | 24.3 | 8.83 |
-| 1 x 1 MiB | **6.04** | 6.05 | 40.6 | 12.1 |
+| 256 x 4 KiB | **2.68** | 3.67 | 20.2 | 10.2 |
+| 64 x 16 KiB | **2.92** | 4.03 | 22.0 | 11.8 |
+| 16 x 64 KiB | **3.50** | 4.98 | 25.3 | 12.3 |
+| 4 x 256 KiB | **3.76** | 3.78 | 30.7 | 8.81 |
+| 1 x 1 MiB | **5.20** | 5.17 | 37.9 | 12.2 |
 
 Tokenicer now wins every encode and decode case in this table, including the
 many-medium-document batches that the Rust batch pipeline previously led.
@@ -211,18 +232,25 @@ thread pools. Throughput in MB/s, best of three runs per level:
 
 | Concurrency | Tokenicer encode | HF Rust encode | Tokenicer decode | HF Rust decode |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | **146.3** | 83.5 | **282.3** | 102.5 |
-| 8 | **405.6** | 361.0 | **972.4** | 620.5 |
-| 64 | **337.2** | 284.0 | **1597.2** | 645.4 |
-| 256 | **947.2** | 609.3 | **1443.2** | 942.2 |
-| 1024 | **1666.8** | 976.5 | **2360.7** | 1346.0 |
+| 1 | **214.0** | 82.8 | **349.0** | 102.5 |
+| 8 | **1023.5** | 462.1 | **1613.1** | 388.8 |
+| 64 | **1129.4** | 446.8 | **1547.2** | 448.6 |
+| 256 | **970.0** | 653.5 | **1314.0** | 1065.1 |
+| 1024 | **2148.3** | 991.6 | **2848.9** | 1292.7 |
 
 The shared worker pool handles 1024 concurrent jobs without per-call thread
-creation. Encode at 1024 requests is about 2.6x the previous engine
-(599.6 MB/s) and now leads the Rust `tokenizers` 1.0rc batch path; decode at
-1024 is about 1.4x the previous engine (1691.4 MB/s) and about 1.8x the Rust
-decoder. The gains come from the fast pre-tokenizer, immortal token-id
-objects, the adaptive piece cache, and the single-pass decoder.
+creation. Encode at one request is about 1.5x the previous engine (146 MB/s)
+and 2.6x the Rust `tokenizers` 1.0rc path; decode at one request is about
+1.2x the previous engine and 3.4x the Rust decoder. At 1024 concurrent
+requests the encode number is bounded by the Python thread-pool dispatch in
+the benchmark, not by the engine: a no-op task at that level tops out near
+42k requests/s, and the engine reaches ~33k. Decode at 1024 is about 1.2x the
+previous engine and 2.2x the Rust decoder. The gains come from the fast
+pre-tokenizer, immortal token-id objects, the smaller adaptive piece cache,
+the single-pass packed decoder, and the fused scanner below.
+
+These numbers are best-of-N on a shared 32-CPU host, so absolute values move
+with background load; the ratios are the stable part.
 
 ## Algorithm credits
 
