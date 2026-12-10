@@ -13,12 +13,14 @@ from __future__ import annotations
 import json
 import os
 import unicodedata
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 from .engines.config import RuntimeConfig
 from .engines.sentencepiece import SentencePieceProcessor
 from .engines.tiktoken import Encoding
+from .engines.wordpiece import WordPieceProcessor
 
 _GPT2_PATTERN = (
     r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"
@@ -185,6 +187,174 @@ def _bpe_encoding(
     )
 
 
+def _wordpiece_post_processor(graph: dict[str, Any], vocab: dict[str, int]):
+    node = graph.get("post_processor")
+    if not isinstance(node, dict) or node.get("type") != "TemplateProcessing":
+        return None
+    single = node.get("single")
+    if not isinstance(single, list):
+        return None
+
+    def post_process(ids: list[int]) -> list[int]:
+        output: list[int] = []
+        for entry in single:
+            if not isinstance(entry, dict):
+                continue
+            if "SpecialToken" in entry:
+                token = entry["SpecialToken"].get("id")
+                token_id = vocab.get(str(token))
+                if token_id is not None:
+                    output.append(token_id)
+            elif "Sequence" in entry:
+                output.extend(ids)
+        return output
+
+    return post_process
+
+
+def _json_vocab(graph: dict[str, Any]) -> dict[str, int]:
+    model = graph.get("model") or {}
+    vocab = model.get("vocab")
+    if isinstance(vocab, dict):
+        return {str(token): int(index) for token, index in vocab.items()}
+    if isinstance(vocab, list):
+        output: dict[str, int] = {}
+        for index, entry in enumerate(vocab):
+            if isinstance(entry, (list, tuple)) and entry:
+                output.setdefault(str(entry[0]), index)
+        return output
+    return {}
+
+
+def _post_processor(graph: dict[str, Any], vocab: dict[str, int] | None = None):
+    vocab = vocab or _json_vocab(graph)
+    node = graph.get("post_processor")
+    if not isinstance(node, dict):
+        return None
+    kind = node.get("type")
+    if kind == "TemplateProcessing":
+        single = node.get("single")
+        if not isinstance(single, list):
+            return None
+
+        def template(ids: list[int]) -> list[int]:
+            output: list[int] = []
+            for entry in single:
+                if not isinstance(entry, dict):
+                    continue
+                if "SpecialToken" in entry:
+                    value = entry["SpecialToken"].get("id")
+                    if isinstance(value, int):
+                        output.append(value)
+                    elif isinstance(value, str) and value in vocab:
+                        output.append(vocab[value])
+                elif "Sequence" in entry:
+                    output.extend(ids)
+            return output
+
+        return template
+    if kind == "RobertaProcessing":
+        cls = node.get("cls")
+        sep = node.get("sep")
+
+        def roberta(ids: list[int]) -> list[int]:
+            output: list[int] = []
+            if isinstance(cls, (list, tuple)) and len(cls) == 2:
+                output.append(int(cls[1]))
+            output.extend(ids)
+            if isinstance(sep, (list, tuple)) and len(sep) == 2:
+                output.append(int(sep[1]))
+            return output
+
+        return roberta
+    return None
+
+
+class _RemappedSentencePiece:
+    """Map a SentencePiece model's ids onto a tokenizer.json vocabulary."""
+
+    def __init__(self, backend, vocab: dict[str, int]):
+        self.backend = backend
+        self.to_json: dict[int, int] = {}
+        self.to_sp: dict[int, int] = {}
+        piece_to_id = getattr(getattr(backend, "_model", None), "vocab", None)
+        piece_to_id = getattr(piece_to_id, "piece_to_id", {})
+        for token, json_id in vocab.items():
+            sp_id = piece_to_id.get(token)
+            if sp_id is not None:
+                self.to_json[int(sp_id)] = int(json_id)
+                self.to_sp[int(json_id)] = int(sp_id)
+        self.unk_id = vocab.get("<unk>")
+        self.sp_unk_id = (
+            self.to_sp.get(self.unk_id) if self.unk_id is not None else None
+        )
+
+    def encode(self, text: str, **kwargs) -> list[int]:
+        return [
+            self.to_json.get(int(i), int(i))
+            for i in self.backend.encode(text, **kwargs)
+        ]
+
+    def decode(self, ids, **kwargs) -> str:
+        mapped = [self.to_sp.get(int(i), int(i)) for i in ids]
+        if self.sp_unk_id is not None:
+            mapped = [i for i in mapped if i != self.sp_unk_id]
+        return self.backend.decode(mapped, **kwargs)
+
+
+def _wordpiece_encoding(
+    graph: dict[str, Any],
+    config: dict[str, Any],
+    name: str,
+) -> WordPieceProcessor:
+    model = graph.get("model") or {}
+    vocab = {
+        str(token): int(index) for token, index in (model.get("vocab") or {}).items()
+    }
+    if not vocab:
+        raise ValueError("Tokenicer: WordPiece tokenizer.json has no vocabulary")
+    normalizer = graph.get("normalizer") or {}
+    if normalizer.get("type") != "BertNormalizer":
+        normalizer = {}
+    special = _special_tokens(graph, config)
+    decoder = graph.get("decoder") or {}
+    return WordPieceProcessor(
+        vocab,
+        unk_token=str(model.get("unk_token", "[UNK]")),
+        continuing_subword_prefix=str(model.get("continuing_subword_prefix", "##")),
+        max_input_chars_per_word=int(model.get("max_input_chars_per_word", 100)),
+        lowercase=bool(normalizer.get("lowercase", True)),
+        strip_accents=normalizer.get("strip_accents"),
+        clean_text=bool(normalizer.get("clean_text", True)),
+        handle_chinese_chars=bool(normalizer.get("handle_chinese_chars", True)),
+        special_tokens=special,
+        post_processor=_wordpiece_post_processor(graph, vocab),
+        cleanup=bool(decoder.get("cleanup", True)),
+    )
+
+
+def _wordpiece_from_vocab(
+    vocab_path: Path,
+    config: dict[str, Any],
+    name: str,
+) -> WordPieceProcessor:
+    vocab: dict[str, int] = {}
+    for index, line in enumerate(vocab_path.read_text(encoding="utf-8").splitlines()):
+        vocab[line] = index
+    return WordPieceProcessor(
+        vocab,
+        unk_token=str(_token_content(config.get("unk_token")) or "[UNK]"),
+        continuing_subword_prefix=str(config.get("continuing_subword_prefix") or "##"),
+        lowercase=bool(config.get("do_lower_case", True)),
+        strip_accents=config.get("strip_accents"),
+        special_tokens=_special_tokens({}, config),
+    )
+
+
+def _token_content(value: Any) -> Any:
+    return value.get("content") if isinstance(value, dict) else value
+
+
 class LeanTokenizer:
     """A small tokenizer facade backed by Tokenicer's engines."""
 
@@ -194,10 +364,14 @@ class LeanTokenizer:
         config: dict[str, Any],
         normalizer: Any = None,
         runtime_config: RuntimeConfig = RuntimeConfig(),
+        post_processor=None,
+        special_ids: Iterable[int] | None = None,
     ):
         self._backend = backend
         self.config = config
         self._normalizer = normalizer
+        self._post_processor = post_processor
+        self._special_ids = set(special_ids or ())
         self.runtime_config = runtime_config
         self._bos = self._token_id(config.get("bos_token"))
         self._eos = self._token_id(config.get("eos_token"))
@@ -222,24 +396,34 @@ class LeanTokenizer:
 
     def encode(self, text: str, *, add_special_tokens: bool = True) -> list[int]:
         normalized = self._normalize(text)
+        if getattr(self._backend, "handles_special_tokens", False):
+            return self._backend.encode(
+                normalized,
+                allowed_special=self._special,
+                add_special_tokens=add_special_tokens,
+            )
         if hasattr(self._backend, "special_tokens_set"):
             ids = self._backend.encode(normalized, allowed_special=self._special)
         else:
             ids = self._encode_ordinary(normalized)
         if add_special_tokens:
-            if self._add_bos and self._bos is not None:
-                ids = [self._bos] + ids
-            if self._add_eos and self._eos is not None:
-                ids = ids + [self._eos]
+            if self._post_processor is not None:
+                ids = self._post_processor(ids)
+            else:
+                if self._add_bos and self._bos is not None:
+                    ids = [self._bos] + ids
+                if self._add_eos and self._eos is not None:
+                    ids = ids + [self._eos]
         return ids
 
     def decode(self, ids: Sequence[int], *, skip_special_tokens: bool = False) -> str:
         if skip_special_tokens:
-            special = {
+            special = set(self._special_ids)
+            special.update(
                 value
                 for value in (self._bos, self._eos, self._pad)
                 if value is not None
-            }
+            )
             ids = [token for token in ids if token not in special]
         return self._backend.decode(ids)
 
@@ -307,11 +491,35 @@ def load(
         else root.with_name("tokenizer_config.json")
     )
     config = _read_json(config_path) if config_path.is_file() else {}
-    graph = _read_json(graph_path)
-    model_type = (graph.get("model") or {}).get("type")
+    graph = _read_json(graph_path) if graph_path.is_file() else {}
+    model = graph.get("model") or {}
+    model_type = model.get("type")
+    if model_type is None:
+        if "merges" in model:
+            model_type = "BPE"
+        elif "continuing_subword_prefix" in model:
+            model_type = "WordPiece"
+        elif "unk_id" in model or "scores" in model:
+            model_type = "Unigram"
+    if model_type is None and (graph.get("decoder") or {}).get("type") == "WordPiece":
+        model_type = "WordPiece"
     label = name or root.name
-    model_file = root / "tokenizer.model" if root.is_dir() else None
+    model_file = None
+    if root.is_dir():
+        for candidate in (
+            "tokenizer.model",
+            "spiece.model",
+            "sentencepiece.bpe.model",
+            "sentencepiece.model",
+        ):
+            path = root / candidate
+            if path.is_file():
+                model_file = path
+                break
+    vocab_file = root / "vocab.txt" if root.is_dir() else None
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
+    json_vocab = _json_vocab(graph)
+    special_ids = _special_tokens(graph, config).values()
     if (
         model_file is not None
         and model_file.is_file()
@@ -320,10 +528,15 @@ def load(
         backend = SentencePieceProcessor(
             model_file=model_file, runtime_config=runtime_config
         )
+        if json_vocab:
+            backend = _RemappedSentencePiece(backend, json_vocab)
         normalizer = None
     elif model_type == "BPE":
         backend = _bpe_encoding(graph, config, label, runtime_config)
         normalizer = graph.get("normalizer")
+    elif model_type == "WordPiece":
+        backend = _wordpiece_encoding(graph, config, label)
+        normalizer = None
     elif model_type == "Unigram":
         if model_file is None or not model_file.is_file():
             raise ValueError(
@@ -332,10 +545,24 @@ def load(
         backend = SentencePieceProcessor(
             model_file=model_file, runtime_config=runtime_config
         )
+        if json_vocab:
+            backend = _RemappedSentencePiece(backend, json_vocab)
+        normalizer = None
+    elif vocab_file is not None and vocab_file.is_file():
+        backend = _wordpiece_from_vocab(vocab_file, config, label)
         normalizer = None
     else:
         raise ValueError(f"Tokenicer: unsupported tokenizer model type {model_type!r}")
-    return LeanTokenizer(backend, config, normalizer, runtime_config)
+    return LeanTokenizer(
+        backend,
+        config,
+        normalizer,
+        runtime_config,
+        post_processor=(
+            None if model_type == "WordPiece" else _post_processor(graph, json_vocab)
+        ),
+        special_ids=special_ids,
+    )
 
 
 __all__ = ["LeanTokenizer", "load"]

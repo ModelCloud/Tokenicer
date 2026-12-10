@@ -24,7 +24,9 @@ def _write_checkpoint(root):
         "added_tokens": [{"id": 5, "content": "<|end|>", "special": True}],
     }
     (root / "tokenizer.json").write_text(json.dumps(graph))
-    (root / "tokenizer_config.json").write_text(json.dumps({"add_bos_token": False, "add_eos_token": False}))
+    (root / "tokenizer_config.json").write_text(
+        json.dumps({"add_bos_token": False, "add_eos_token": False})
+    )
 
 
 def test_lean_load_reads_hf_format_without_hf_apis(tmp_path):
@@ -54,3 +56,55 @@ def test_lean_loader_does_not_import_transformers_or_tokenizers(tmp_path):
         check=True,
     )
     assert result.stdout.strip() == "False False"
+
+
+def test_lean_load_wordpiece_checkpoint(tmp_path):
+    vocab = {
+        "[PAD]": 0,
+        "[UNK]": 1,
+        "[CLS]": 2,
+        "[SEP]": 3,
+        "hello": 4,
+        "world": 5,
+        "##ing": 6,
+        "!": 7,
+        "play": 8,
+    }
+    graph = {
+        "model": {
+            "unk_token": "[UNK]",
+            "continuing_subword_prefix": "##",
+            "max_input_chars_per_word": 100,
+            "vocab": vocab,
+        },
+        "normalizer": {
+            "type": "BertNormalizer",
+            "clean_text": True,
+            "handle_chinese_chars": True,
+            "strip_accents": None,
+            "lowercase": True,
+        },
+        "pre_tokenizer": {"type": "BertPreTokenizer"},
+        "post_processor": {
+            "type": "TemplateProcessing",
+            "single": [
+                {"SpecialToken": {"id": "[CLS]", "type_id": 0}},
+                {"Sequence": {"id": "A", "type_id": 0}},
+                {"SpecialToken": {"id": "[SEP]", "type_id": 0}},
+            ],
+        },
+        "decoder": {"type": "WordPiece", "prefix": "##", "cleanup": True},
+        "added_tokens": [
+            {"id": 0, "content": "[PAD]", "special": True},
+            {"id": 1, "content": "[UNK]", "special": True},
+            {"id": 2, "content": "[CLS]", "special": True},
+            {"id": 3, "content": "[SEP]", "special": True},
+        ],
+    }
+    (tmp_path / "tokenizer.json").write_text(json.dumps(graph))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({}))
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("Hello world!") == [2, 4, 5, 7, 3]
+    assert tokenizer.encode("Hello world!", add_special_tokens=False) == [4, 5, 7]
+    assert tokenizer.encode("playing") == [2, 8, 6, 3]
+    assert tokenizer.decode([2, 4, 5, 7, 3]) == "hello world!"
