@@ -1,5 +1,4 @@
-# Copyright 2025 ModelCloud.ai
-# Copyright 2025 qubitium@modelcloud.ai
+# Copyright 2025 ModelCloud.ai, Qubitium, and contributors
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 #
 # Licensed under the Apache License, Version 2.0 (the "License");

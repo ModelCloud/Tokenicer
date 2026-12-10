@@ -32,16 +32,15 @@ def load_encoding(rank_file, pattern, special_tokens):
 
 Use `encoding.encode_ordinary_batch(texts)` to treat special-token spellings as ordinary text. Use `encoding.encode_batch(texts, allowed_special={"<|endoftext|>"})` when the checkpoint defines that token and the caller wants it interpreted. Both return lists of token IDs in input order. Use `encoding.decode_batch(ids)` to decode the batch.
 
-## Standalone wheel
+## Local assets
 
-Build the standalone wheel with `python scripts/build_serialized_wheel.py`. Install it with the `native` extra to load local SentencePiece model files or BPE rank files. Substitute the filename from your build in the command below.
-
-```sh
-python -m pip install 'dist/tokenicer_serialized-0.0.29-py3-none-any.whl[native]'
-```
+The base distribution loads local SentencePiece models, BPE rank files, and
+explicit chat templates without a model runtime. `load_sentencepiece` and
+`load_tiktoken` live in `tokenicer.local_asset`; `load_qwen_bpe` and
+`load_chat_template` are exported from `tokenicer`.
 
 ```python
-from tokenicer_serialized import load_sentencepiece, load_tiktoken
+from tokenicer.local_asset import load_sentencepiece, load_tiktoken
 
 processor = load_sentencepiece("/path/to/tokenizer.model", add_bos=True)
 ids = processor.encode("Hello")
@@ -51,17 +50,25 @@ def load_checkpoint_bpe(rank_file, pattern, special_tokens):
     return load_tiktoken(rank_file, pattern=pattern, special_tokens=special_tokens)
 ```
 
-`load_sentencepiece` reads the model's own vocabulary and normalizer and supports BPE and unigram. `add_bos` and `add_eos` select the special tokens to insert. `load_tiktoken` uses the supplied pre-tokenization pattern and the checkpoint's special-token IDs. Both functions return the raw engines with the batch APIs above and are also available from `tokenicer.local_asset` in the regular distribution. `EngineConfig` is available from `tokenicer_serialized.engines.config`. Both wheels use the same CPython JIT. The serialized wheel’s base installation provides `load_serialized` for `tokenizer.json`.
+`load_sentencepiece` reads the model's own vocabulary and normalizer and
+supports BPE and unigram. `add_bos` and `add_eos` select the special tokens to
+insert. `load_tiktoken` uses the supplied pre-tokenization pattern and the
+checkpoint's special-token IDs. Both return the raw engines with the batch
+APIs above.
 
 ### Render a local chat template
 
-Install the serialized wheel with the `chat` extra. Load the local `.jinja` file once, then render each conversation with the compiled template. The renderer uses Jinja's immutable sandbox and accepts message dictionaries and JSON-like template variables. Structured image and video blocks can produce the placeholder strings expected by a multimodal processor.
+Load the local `.jinja` file once, then render each conversation with the
+compiled template. The renderer uses Jinja's immutable sandbox and accepts
+message dictionaries and JSON-like template variables. Structured image and
+video blocks can produce the placeholder strings expected by a multimodal
+processor.
 
 ```python
-from tokenicer_serialized import load_chat_template, load_serialized
+from tokenicer import load, load_chat_template
 
 template = load_chat_template("checkpoint/chat_template.jinja")
-tokenizer = load_serialized("checkpoint/tokenizer.json")
+tokenizer = load("checkpoint/tokenizer.json")
 messages = [{"role": "user", "content": "Explain the result."}]
 prompt = template.render(messages, add_generation_prompt=True)
 ids = tokenizer.encode(prompt, add_special_tokens=False)
@@ -73,7 +80,7 @@ Dream-v0 Base and Instruct publish separate vocabulary and merge files. Pass the
 
 ```python
 from pathlib import Path
-from tokenicer_serialized import load_qwen_bpe
+from tokenicer import load_qwen_bpe
 
 checkpoint = Path("dream-checkpoint")
 tokenizer = load_qwen_bpe(
@@ -88,4 +95,4 @@ ids = tokenizer.encode("Continue this text.", add_special_tokens=False)
 
 Tokenicer enables JIT compilation by default. Building the extension requires a C compiler and Python development headers. Tokenicer caches the compiled extension under `~/.cache/tokenicer/jit` and falls back to Python if compilation fails. To select Python for a single engine, pass `engine_config=EngineConfig(jit=False)` to `SentencePieceProcessor` or `Encoding`. Import `EngineConfig` from `tokenicer`.
 
-Large SentencePiece encode batches and tiktoken decode batches can use multiple CPU cores automatically on free-threaded CPython. Pass `threads=1` on a batch call to force serial execution, or set the instance default with `RuntimeConfig(threads=N)`. The default (`threads=0`) uses physical cores up to a small cap. Wrappers sharing one tokenizer coordinate calls that change padding and truncation settings. Calls made directly through the raw `.tokenizer` object bypass that coordination. [Batch thresholds, accuracy checks, and benchmarks](../benchmarks/corpus/README.md)
+Large SentencePiece encode batches and tiktoken decode batches can use multiple CPU cores automatically on free-threaded CPython. Pass `threads=1` on a batch call to force serial execution, or set the instance default with `runtime=RuntimeConfig(threads=N)`. The default (`threads=0`) uses physical cores up to a small cap. [Batch thresholds, accuracy checks, and benchmarks](../benchmarks/corpus/README.md)

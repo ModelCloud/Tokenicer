@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 """Ordered chunks for CPU-bound tokenization on free-threaded CPython."""
 

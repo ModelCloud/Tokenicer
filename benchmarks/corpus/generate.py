@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
+# SPDX-License-Identifier: Apache-2.0
 """Build the offline fixture from a clean Comprehensive Rust checkout (polib 1.2.0)."""
 
 import gzip

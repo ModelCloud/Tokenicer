@@ -85,9 +85,42 @@ templates. See [checkpoint loading](docs/lean-loading.md).
 - [Checkpoint loading](docs/lean-loading.md)
 - [Changelog](CHANGELOG.md) and [published releases](https://github.com/ModelCloud/Tokenicer/releases)
 
+## Load a serialized tokenizer graph
+
+`load()` accepts either a checkpoint directory or a `tokenizer.json` file.
+Given a file, it applies the normalizer, pre-tokenizer, vocabulary,
+post-processor and decoder stored in that graph. Use `load_chat_template` for
+an explicit local Jinja file.
+
+```python
+from tokenicer import load
+
+tokenizer = load("/path/to/checkpoint/tokenizer.json")
+ids = tokenizer.encode("Hello", add_special_tokens=True)
+text = tokenizer.decode(ids, skip_special_tokens=True)
+```
+
+A graph whose model type the lean engines do not implement is read with the
+`tokenizers` runtime. Local SentencePiece and BPE loaders are available from
+`tokenicer.local_asset`.
+
 ## Attributions and citations
 
 Please cite Tokenicer and the upstream tokenizer you use.
+
+### Tokenicer
+
+ModelCloud.ai, Qubitium, and the Tokenicer contributors. If you use Tokenicer,
+please cite it.
+
+```bibtex
+@misc{modelcloud2025tokenicer,
+  author = {{ModelCloud.ai} and Qubitium and {Tokenicer contributors}},
+  title = {Tokenicer},
+  year = {2025},
+  url = {https://github.com/ModelCloud/Tokenicer}
+}
+```
 
 ### SentencePiece
 
@@ -162,40 +195,3 @@ is in [docs/native-engine.md](docs/native-engine.md#algorithm-credits).
   year = {2026}
 }
 ```
-
-### Tokenicer
-
-```bibtex
-@misc{modelcloud2025tokenicer,
-  author = {{ModelCloud.ai} and {Tokenicer contributors}},
-  title = {Tokenicer},
-  year = {2025},
-  url = {https://github.com/ModelCloud/Tokenicer}
-}
-```
-
-### Load a serialized tokenizer graph
-
-`load()` accepts either a checkpoint directory or a `tokenizer.json` file. Given a file, it applies the normalizer, pre-tokenizer, vocabulary, post-processor and decoder stored in that graph. Use `load_chat_template` for an explicit local Jinja file.
-
-```python
-from tokenicer import load
-
-tokenizer = load("/path/to/checkpoint/tokenizer.json")
-ids = tokenizer.encode("Hello", add_special_tokens=True)
-text = tokenizer.decode(ids, skip_special_tokens=True)
-```
-
-The separate `tokenicer-serialized` wheel exposes `from tokenicer_serialized import load_serialized` and depends directly on `tokenizers`. Build and install it from a Tokenicer source checkout with a supported version of Setuptools.
-
-```sh
-python -m pip install 'setuptools>=84.2.1,<85'
-python scripts/build_serialized_wheel.py
-python -m pip install dist/tokenicer_serialized-*.whl
-```
-
-Install the wheel with the `chat` extra to render a local chat template. [Standalone chat rendering](docs/tokenizer-engines.md#render-a-local-chat-template)
-
-The base Tokenicer distribution loads the same graphs through `load()`; a graph whose model type the lean engines do not implement is read with the `tokenizers` runtime. Its local SentencePiece and BPE loaders are available from `tokenicer.local_asset`.
-
-Install the wheel with its `native` extra to encode directly from local SentencePiece models and BPE rank files. [Local assets and the CPython JIT](docs/tokenizer-engines.md#standalone-wheel)

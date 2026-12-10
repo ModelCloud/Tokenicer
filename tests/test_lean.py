@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 """The lean loader reads checkpoint files without Transformers tokenizer APIs."""
 
@@ -119,10 +119,3 @@ def test_lean_load_accepts_a_tokenizer_json_file(tmp_path):
         text, add_special_tokens=False
     )
     assert from_file.decode([2, 3, 0, 1]) == "ab ab"
-
-
-def test_package_exposes_one_loader():
-    import tokenicer
-
-    assert callable(tokenicer.load)
-    assert not hasattr(tokenicer, "load_serialized")
