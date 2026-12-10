@@ -12,6 +12,7 @@
 
 #include "tc_bpe.h"
 #include "tc_cache.h"
+#include "tc_fast_split.h"
 #include "tc_regex.h"
 
 struct tc_encoder {
@@ -22,9 +23,38 @@ struct tc_encoder {
     uint32_t max_id;
     const uint8_t *dec_blob;
     uint64_t id;
+    int fast_digits; /* 0 = PCRE2 only, else \p{N}{1,fast_digits} */
 };
 
 static _Atomic uint64_t tc_encoder_counter = 1;
+
+/*
+ * The fast scanner reproduces exactly these two pattern spellings.  Any
+ * other pattern (including future model families) keeps using PCRE2, so the
+ * fast path can never change token ids for a pattern it was not written for.
+ */
+static int tc_fast_pattern_digits(const char *pattern, size_t length) {
+#if defined(TC_DISABLE_FAST)
+    (void)pattern;
+    (void)length;
+    return 0;
+#else
+    static const char qwen[] =
+        "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}|"
+        " ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
+    static const char llama[] =
+        "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}|"
+        " ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
+
+    if (length == sizeof(qwen) - 1 && memcmp(pattern, qwen, length) == 0) {
+        return 1;
+    }
+    if (length == sizeof(llama) - 1 && memcmp(pattern, llama, length) == 0) {
+        return 3;
+    }
+    return 0;
+#endif
+}
 
 void tc_buffer_init(tc_buffer *buffer) {
     if (buffer != NULL) {
@@ -96,6 +126,8 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
         free(encoder);
         return NULL;
     }
+    encoder->fast_digits =
+        tc_fast_pattern_digits(pattern, pattern_length);
     encoder->bpe =
         tc_bpe_create(blob, blob_length, offsets, count, ranks, token_ids);
     if (encoder->bpe == NULL) {
@@ -142,9 +174,17 @@ void tc_encoder_free(tc_encoder *encoder) {
     free(encoder);
 }
 
+uint32_t tc_encoder_max_id(const tc_encoder *encoder) {
+    return encoder == NULL ? 0 : encoder->max_id;
+}
+
+uint64_t tc_encoder_identity(const tc_encoder *encoder) {
+    return encoder == NULL ? 0 : encoder->id;
+}
+
 int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
                       size_t count, uint8_t **out, size_t *out_len) {
-    size_t total = 0;
+    size_t capacity;
     size_t index;
     uint8_t *buffer;
     size_t position = 0;
@@ -155,27 +195,52 @@ int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
     }
     *out = NULL;
     *out_len = 0;
-    for (index = 0; index < count; index++) {
-        uint32_t token_id = ids[index];
-        if (token_id > encoder->max_id ||
-            encoder->dec_offsets[token_id] == 0xffffffffu) {
-            return -2;
-        }
-        total += encoder->dec_lengths[token_id];
+    /*
+     * One pass instead of two: most byte-level BPE tokens are 1-4 bytes, so a
+     * 4-bytes-per-token estimate covers the common case and avoids a full
+     * table-lookup pass over the ids.  Grow only when a token is longer.
+     */
+    if (count > (SIZE_MAX - 16) / 4) {
+        return -1;
     }
-    buffer = (uint8_t *)malloc(total ? total : 1);
+    capacity = count * 4 + 16;
+    buffer = (uint8_t *)malloc(capacity);
     if (buffer == NULL) {
         return -1;
     }
     for (index = 0; index < count; index++) {
         uint32_t token_id = ids[index];
-        uint32_t length = encoder->dec_lengths[token_id];
+        uint32_t length;
+        if (token_id > encoder->max_id ||
+            encoder->dec_offsets[token_id] == 0xffffffffu) {
+            free(buffer);
+            return -2;
+        }
+        length = encoder->dec_lengths[token_id];
+        if (length > capacity - position) {
+            size_t next = capacity;
+            uint8_t *grown;
+            while (next - position < length) {
+                if (next > (SIZE_MAX - 16) / 2) {
+                    free(buffer);
+                    return -1;
+                }
+                next *= 2;
+            }
+            grown = (uint8_t *)realloc(buffer, next);
+            if (grown == NULL) {
+                free(buffer);
+                return -1;
+            }
+            buffer = grown;
+            capacity = next;
+        }
         memcpy(buffer + position,
                encoder->dec_blob + encoder->dec_offsets[token_id], length);
         position += length;
     }
     *out = buffer;
-    *out_len = total;
+    *out_len = position;
     return 0;
 }
 
@@ -235,6 +300,18 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
     context.text = text;
     context.out = out;
     context.error = 0;
+    tc_cache_hint(encoder->id, length);
+    if (encoder->fast_digits > 0) {
+        size_t saved = out->length;
+        result = tc_fast_for_each(text, length, encoder->fast_digits,
+                                  tc_encode_piece, &context);
+        if (result == 0) {
+            return context.error;
+        }
+        /* Invalid UTF-8: discard partial work and let PCRE2 decide. */
+        out->length = saved;
+        context.error = 0;
+    }
     result = tc_regex_for_each(encoder->regex, text, length, tc_encode_piece,
                                &context);
     if (result != 0) {
@@ -297,11 +374,25 @@ int tc_encode_segments(const tc_encoder *encoder, const uint8_t *text,
     context.max_segments = max_segments;
     context.count = 0;
     context.overflow = 0;
+    if (encoder->fast_digits > 0) {
+        result = tc_fast_for_each(text, length, encoder->fast_digits,
+                                  tc_split_piece, &context);
+        if (result == 0) {
+            goto finish;
+        }
+        /* Invalid UTF-8: restart the split with PCRE2. */
+        context.seen = 0;
+        context.segment_start = 0;
+        context.segment_end = 0;
+        context.count = 0;
+        context.overflow = 0;
+    }
     result = tc_regex_for_each(encoder->regex, text, length, tc_split_piece,
                                &context);
     if (result != 0) {
         return result;
     }
+finish:
     if (context.overflow) {
         return -1;
     }

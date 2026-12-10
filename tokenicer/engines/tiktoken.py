@@ -521,6 +521,11 @@ class Encoding:
         return self._decode_bytes(tokens, self._decoder)
 
     def decode(self, tokens: Sequence[int], errors: str = "replace") -> str:
+        if self._native_encoder is not None:
+            try:
+                return self._native_encoder.decode_str(tokens, errors)
+            except KeyError:
+                pass  # Special tokens live only in the Python decoder.
         return self.decode_bytes(tokens).decode("utf-8", errors=errors)
 
     def decode_single_token_bytes(self, token: int) -> bytes:

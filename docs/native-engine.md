@@ -80,29 +80,65 @@ with the Qwen pre-tokenization pattern, one core:
 
 | Engine | Time | Throughput |
 | --- | ---: | ---: |
-| Tokenicer native | ~22 ms | ~44 MB/s |
-| `tiktoken` 0.14 | ~79 ms | ~12 MB/s |
+| Tokenicer native | ~11.6 ms | ~90 MB/s |
+| `tiktoken` 0.14 | ~147 ms | ~7 MB/s |
 
 `encode_ordinary_batch` fans the same work across cores. On the benchmark host
-(32 logical CPUs, 30 physical cores visible, 8 chosen by default) the ~1 MB
-corpus scales as follows:
+(32 logical CPUs, 16 physical cores visible, 8 chosen by default), the long-
+context and concurrent-request tables below show the scaling. More workers
+than physical cores lose time to scheduling and cache traffic, which is why
+the default is capped instead of using every logical CPU.
 
-| Workers | Time | Throughput |
-| ---: | ---: | ---: |
-| 1 | 22.4 ms | 44 MB/s |
-| 2 | 18.1 ms | 54 MB/s |
-| 4 | 13.9 ms | 71 MB/s |
-| 6 | 12.0 ms | 82 MB/s |
-| **8 (default)** | **11.6 ms** | **85 MB/s** |
-| 12 | 12.7 ms | 77 MB/s |
-| 16 | 12.7 ms | 77 MB/s |
-| 32 | 13.3 ms | 74 MB/s |
+### Fast pre-tokenizer
 
-More workers than physical cores lose time to scheduling and cache traffic,
-which is why the default is capped instead of using every logical CPU. The
-remaining gap to GB/s engines is dominated by the general PCRE2
-pre-tokenizer; the roadmap below lists the specialized pre-tokenizers and
-wider caches that close it.
+PCRE2 is excellent at finding one match, but a tokenizer needs one match per
+piece: a 64 KiB document is about 14k JIT entries, and the per-entry overhead
+dominates. For the two pattern spellings used by the GPT-2/Qwen family and the
+Llama-3 family, the engine walks the UTF-8 subject once with a hand-written
+scanner that applies the same alternation in the same order:
+
+```
+(?i:'s|'t|'re|'ve|'m|'ll|'d)
+|[^\r\n\p{L}\p{N}]?\p{L}+
+|\p{N}{1,max_digits}
+| ?[^\s\p{L}\p{N}]+[\r\n]*
+|\s*[\r\n]+
+|\s+(?!\S)
+|\s+
+```
+
+`max_digits` is 1 for Qwen/GPT-2 and 3 for Llama-3. Unicode `\p{L}` and
+`\p{N}` come from a compact BMP bitmap plus a binary search for supplementary
+planes; the ranges are generated from the Unicode Character Database and
+verified against PCRE2 over every code point. The scanner reproduces PCRE2's
+backtracking for `\s+(?!\S)` (it leaves the final whitespace character for the
+next branch) and its Unicode case folding for `'s` (including U+017F).
+
+Any other pattern, and any subject that is not valid UTF-8, falls back to
+PCRE2. The fast path is selected by an exact pattern match, so it cannot
+change token ids for a pattern it was not written for. Tests compare the
+scanner with PCRE2 on the corpus and on 25k randomized Unicode documents for
+both pattern families.
+
+### Shared token-id objects
+
+Building a Python list of token ids is one allocation per token. On CPython
+3.12+ the engine publishes one immortal `int` per id and reuses it: an
+immortal object's refcount never changes, so any number of threads can share
+it without touching a cache line. After warm-up, list construction is a
+pointer store instead of an allocation. On older runtimes, or when the
+runtime does not export `_Py_SetImmortal`, the engine falls back to ordinary
+`PyLong` allocation.
+
+### Adaptive piece cache
+
+The thread-local piece cache starts at 16k slots (~640 KiB per thread) so a
+process with hundreds of short-lived request threads does not pay megabytes
+per thread. A thread that encodes a document of 256 KiB or more grows its own
+cache to 32k or 128k slots; large-document encoding is normally a single
+thread, so the extra memory is not multiplied by request concurrency. This
+keeps the 1 MiB single-document path at ~17 ms while the 1024-concurrent
+small-document path uses the small tier.
 
 ### Long-context benchmark
 
@@ -113,10 +149,10 @@ checkpoint's merge priorities back to its token ids.
 | Input | Tokenicer encode | tiktoken encode | HF Rust 1.0rc encode |
 | --- | ---: | ---: | ---: |
 | 32 B | 0.0008 ms | 0.0032 ms | 0.0010 ms |
-| 4 KiB | 0.070 ms | 0.394 ms | 0.047 ms |
-| 128K chars | 2.56 ms (51 MB/s) | 15.07 ms | 3.41 ms |
-| 512K chars | 11.05 ms (47 MB/s) | 73.84 ms | 14.72 ms |
-| 1M chars | 23.04 ms (46 MB/s) | 153.13 ms | 30.63 ms |
+| 4 KiB | 0.029 ms | 0.372 ms | 0.045 ms |
+| 128K chars | 1.20 ms (109 MB/s) | 14.71 ms | 3.32 ms |
+| 512K chars | 5.32 ms (99 MB/s) | 74.36 ms | 14.76 ms |
+| 1M chars | 11.64 ms (90 MB/s) | 146.60 ms | 30.50 ms |
 
 | Output | Tokenicer decode | tiktoken decode | HF Rust 1.0rc decode |
 | --- | ---: | ---: | ---: |
@@ -173,20 +209,22 @@ documents per worker so each thread-local piece cache stays warm.
 
 Each request encodes a 64 KiB batch (16 x 4 KiB documents) on one thread; the
 outer concurrency provides the parallelism. This avoids multiplying internal
-thread pools. Throughput in MB/s:
+thread pools. Throughput in MB/s, best of three runs per level:
 
 | Concurrency | Tokenicer encode | HF Rust encode | Tokenicer decode | HF Rust decode |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 66.6 | **82.0** | **255.5** | 88.0 |
-| 8 | 138.9 | **256.8** | **728.1** | 259.4 |
-| 64 | 196.6 | **300.1** | **440.8** | 169.0 |
-| 256 | 331.9 | **425.6** | **712.9** | 242.8 |
-| 1024 | 599.6 | **640.7** | **1691.4** | 344.7 |
+| 1 | **146.3** | 83.5 | **282.3** | 102.5 |
+| 8 | **405.6** | 361.0 | **972.4** | 620.5 |
+| 64 | **337.2** | 284.0 | **1597.2** | 645.4 |
+| 256 | **947.2** | 609.3 | **1443.2** | 942.2 |
+| 1024 | **1666.8** | 976.5 | **2360.7** | 1346.0 |
 
 The shared worker pool handles 1024 concurrent jobs without per-call thread
-creation. Decode scales to ~1.7 GB/s and stays 2-5x ahead of the Rust
-decoder. Encode is slightly behind HF at low concurrency and essentially
-tied at 1024 requests.
+creation. Encode at 1024 requests is about 2.6x the previous engine
+(599.6 MB/s) and now leads the Rust `tokenizers` 1.0rc batch path; decode at
+1024 is about 1.4x the previous engine (1691.4 MB/s) and about 1.8x the Rust
+decoder. The gains come from the fast pre-tokenizer, immortal token-id
+objects, the adaptive piece cache, and the single-pass decoder.
 
 ## Algorithm credits
 
@@ -239,8 +277,9 @@ informed the design; no source code was copied.
 The current engine is the correctness and concurrency foundation. The
 following are the highest-value next steps, each with an independent oracle:
 
-1. A table-driven, SIMD-assisted pre-tokenizer for the GPT-2, cl100k, o200k,
-   Qwen, and Llama-3 pattern families, with PyPcre as the exact fallback.
+1. Extend the table-driven pre-tokenizer (already exact for the GPT-2/Qwen and
+   Llama-3 families) to cl100k and o200k, and add optional SIMD kernels for
+   UTF-8 classification, always with PyPcre as the exact fallback.
 2. A wider shared cache with clock eviction, plus zero-copy `bytes` and buffer
    inputs to remove the Python `str` conversion.
 3. A whole-corpus batch path that splits on document separators and encodes

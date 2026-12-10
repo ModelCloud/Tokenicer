@@ -2,6 +2,11 @@
 
 ## 0.0.31 (unreleased)
 
+- Add a clean-room, table-driven pre-tokenizer for the GPT-2/Qwen and Llama-3 pattern families. It walks UTF-8 once, reproduces PCRE2's alternation order, `\s+(?!\S)` backtracking, and Unicode case folding, and falls back to PyPcre for any other pattern or invalid UTF-8. Exact-parity tests cover the corpus and 25k randomized Unicode documents per family. A 64 KiB document drops from ~0.95 ms to ~0.61 ms on one core.
+- Reuse one immortal `int` object per token id on CPython 3.12+, so list construction after warm-up is a pointer store instead of an allocation. Falls back to ordinary `PyLong` allocation when the runtime does not export `_Py_SetImmortal`.
+- Make the thread-local piece cache adaptive: 16k slots by default, growing to 32k/128k for documents of 256 KiB/1 MiB. This keeps 1024-way concurrent small-document encoding on the small tier while restoring ~17 ms for a 1 MiB single document.
+- Decode in one pass: allocate a 4-bytes-per-token estimate and grow only for unusually long tokens, removing a full table-lookup pass over the ids.
+- Add a 1-1024 concurrent-request benchmark. With the fast pre-tokenizer, encode throughput at 1024 concurrent 64 KiB requests roughly doubles versus the previous engine and edges out the Rust `tokenizers` 1.0rc batch path; decode improves by roughly a quarter.
 - Add a clean-room native C BPE engine for tiktoken-compatible vocabularies. It compiles on first use into the JIT cache (source wheels only), releases the GIL for the full regex + merge path, declares `Py_MOD_GIL_NOT_USED` on free-threaded CPython, and exposes a parallel `encode_ordinary_batch`.
 - Consume PyPcre's stable C ABI (`pypcre._abi`, PyPcre 0.7.0+) instead of linking or binding PCRE2. PyPcre owns compilation, JIT, and per-thread match state. The engine adds a thread-local piece cache, direct one-/two-byte rank tables, and heap-based merging. It matches `tiktoken` ids on the corpus and is roughly 3.5x faster on one core. Older PyPcre releases use the compiled Cython fallback.
 - Add a native decode path that concatenates token bytes with the GIL released. At 1M tokens it is roughly 2x faster than Rust `tokenizers` 1.0rc and 6x faster than `tiktoken`; special-token ids fall back to the Python decoder.
