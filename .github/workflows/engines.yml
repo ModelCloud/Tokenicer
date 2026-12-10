@@ -41,5 +41,5 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install .
-      - run: python -I tests/standalone_native_wheel_smoke.py --package tokenicer
+      - run: python -I tests/standalone_native_wheel_smoke.py
 
