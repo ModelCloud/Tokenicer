@@ -626,10 +626,18 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
         } else {
             size_t average = total_bytes / (size_t)count;
             int optimal = tc_default_threads();
-            if (average >= 8192 && count > 8) {
+            if (average >= 65536 && count <= 8) {
+                /* Few large documents: the piece-run split needs a wider
+                 * pool than the document count. */
+                optimal = tc_default_threads();
+            } else if (average >= 32768) {
+                /* Each worker should keep several documents in its cache. */
+                optimal = count < 4 ? (int)count : 4;
+            } else if (average >= 8192) {
+                /* Medium documents: more workers win despite colder caches. */
                 int wide = tc_cpu_count();
-                if (wide > 24) {
-                    wide = 24;
+                if (wide > 32) {
+                    wide = 32;
                 }
                 if (wide > optimal) {
                     optimal = wide;

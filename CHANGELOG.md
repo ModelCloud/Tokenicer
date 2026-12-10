@@ -12,6 +12,8 @@
 - Speed up batch encode with atomic range claims in the worker pool, one shared output arena per batch, a byte-aware inline threshold, and an adaptive fan-out for large documents. The 1 MiB / 256-document batch drops from ~12 ms to ~6 ms.
 - Consume PyPcre's streaming match callback (`for_each_match`, ABI 2) when available, removing one ABI call per pre-tokenized piece. PyPcre 0.7.0 (ABI 1) keeps the existing per-match fallback.
 - Split few-large-document batches at exact pre-tokenizer piece boundaries, encode contiguous piece runs in parallel, and concatenate in order. The 4 x 256 KiB batch drops from ~17 ms to ~9 ms, now faster than the Rust `tokenizers` 1.0rc batch path, with identical token ids.
+- Make the batch fan-out size-aware: small documents keep the 8-worker default, medium documents widen to 32 workers, and large documents keep several documents per worker so each thread-local piece cache stays warm. The 64 x 16 KiB batch drops from ~9 ms to ~8 ms and 16 x 64 KiB is now close to the Rust 1.0rc batch path.
+- PyPcre ABI 2 also caches up to four per-thread match states keyed by pattern id, so a thread serving several tokenizers no longer rebuilds match data and JIT stacks on every pattern switch.
 
 ## 0.0.29 (unreleased)
 
