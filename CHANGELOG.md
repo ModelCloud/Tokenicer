@@ -2,6 +2,7 @@
 
 ## 0.0.31 (unreleased)
 
+- Extend `tokenicer.load()` to the remaining gptqmodel tokenizer families: WordPiece (BERT, ELECTRA, CamemBERT, ERNIE, BigBird) from `tokenizer.json` or `vocab.txt`, `spiece.model` / `sentencepiece.bpe.model` / `sentencepiece.model` filenames, Unigram id remapping onto the `tokenizer.json` vocabulary, and `TemplateProcessing` / `RobertaProcessing` post-processors. Verified against the Hugging Face `tokenizers` reference on BERT, ELECTRA, RoBERTa, T5, XLM-R, and CamemBERT over 2,000 randomized texts each for encode and decode.
 - Fuse the fast pre-tokenizer into the encoder: the scanner moved to `tc_scan.h` and the piece handler is inlined, removing one indirect call per piece. One-core 64 KiB encode drops from ~0.44 ms to ~0.30 ms and 1 MiB from ~11.6 ms to ~9.3 ms.
 - Classify ASCII and the two-byte UTF-8 range U+0080..U+07FF from two small L1 tables; only three- and four-byte sequences reach the 64 KiB BMP bitmap.
 - Speed up the piece cache: eight-byte-and-shorter keys stay inline in the entry (no second read or `memcmp`), the thread cache is acquired once per call, one- and two-byte pieces bypass the cache via the direct rank tables, and the default tier drops to 4k slots with growth at 32 KiB/128 KiB/512 KiB. This keeps the per-thread footprint small for many short-lived request threads without regressing large documents.

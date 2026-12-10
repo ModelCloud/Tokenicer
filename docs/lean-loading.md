@@ -15,9 +15,13 @@ batch = tokenizer(["Hello", "How are you?"], padding=True)
 
 ## What it reads
 
-- `tokenizer.json`: the BPE model, merge list, pre-tokenizer regex, normalizer,
-  decoder, and added tokens.
-- `tokenizer.model`: SentencePiece BPE or unigram models.
+- `tokenizer.json`: the BPE, WordPiece, or Unigram model, merge list or
+  vocabulary, pre-tokenizer, normalizer, decoder, post-processor, and added
+  tokens.
+- `tokenizer.model`, `spiece.model`, `sentencepiece.bpe.model`, or
+  `sentencepiece.model`: SentencePiece BPE or unigram models.
+- `vocab.txt`: WordPiece vocabularies for BERT-family checkpoints that do not
+  ship `tokenizer.json`.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /
   `add_eos_token`.
 
@@ -25,8 +29,16 @@ batch = tokenizer(["Hello", "How are you?"], padding=True)
 
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
   DeepSeek, GPT-2, and compatible checkpoints).
+- WordPiece with the BERT normalizer and pre-tokenizer, `##` continuations,
+  `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
+  CamemBERT, ERNIE, BigBird, and compatible checkpoints).
 - SentencePiece BPE and unigram models loaded from `tokenizer.model`
-  (Llama-2, Mistral, TinyLlama, Gemma, and compatible checkpoints).
+  (Llama-2, Mistral, TinyLlama, Gemma, T5, BART, XLM-R, and compatible
+  checkpoints). Unigram ids are remapped onto the `tokenizer.json`
+  vocabulary when the checkpoint ships both, so ids match the serialized
+  tokenizer exactly.
+- `TemplateProcessing` and `RobertaProcessing` post-processors, including
+  `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`.
 - NFC/NFKC/NFD/NFKD, lowercase, strip, prepend, and simple replace
   normalizers.
 - Added and special tokens, padding, truncation, and chat templates through
