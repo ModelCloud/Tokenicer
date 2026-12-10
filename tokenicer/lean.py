@@ -480,8 +480,15 @@ def load(
     *,
     name: str | None = None,
     runtime_config: RuntimeConfig = RuntimeConfig(),
-) -> LeanTokenizer:
-    """Load a tokenizer from a local Hugging Face-format checkpoint directory."""
+) -> Any:
+    """Load a tokenizer from a checkpoint directory or a ``tokenizer.json`` file.
+
+    This is the single loading entry point.  A directory is read as a
+    checkpoint (``tokenizer.json``, ``tokenizer.model`` or ``spiece.model``,
+    ``tokenizer_config.json``); a file path is read as a serialized tokenizer
+    graph.  A graph whose model type the lean engines do not implement is
+    loaded with the serialized backend.
+    """
     root = _local_files(path)
     graph_path = root / "tokenizer.json" if root.is_dir() else root
     config_path = (
@@ -489,6 +496,13 @@ def load(
         if root.is_dir()
         else root.with_name("tokenizer_config.json")
     )
+    vocab_file = root / "vocab.txt" if root.is_dir() else None
+    if not graph_path.is_file() and not (
+        vocab_file is not None and vocab_file.is_file()
+    ):
+        raise ValueError(
+            f"Tokenicer: {path!r} is not a checkpoint directory or a tokenizer graph file"
+        )
     config = _read_json(config_path) if config_path.is_file() else {}
     graph = _read_json(graph_path) if graph_path.is_file() else {}
     model = graph.get("model") or {}
@@ -502,7 +516,7 @@ def load(
             model_type = "Unigram"
     if model_type is None and (graph.get("decoder") or {}).get("type") == "WordPiece":
         model_type = "WordPiece"
-    label = name or root.name
+    label = name or (root.parent.name if root.is_file() else root.name)
     model_file = None
     if root.is_dir():
         for candidate in (
@@ -515,7 +529,6 @@ def load(
             if path.is_file():
                 model_file = path
                 break
-    vocab_file = root / "vocab.txt" if root.is_dir() else None
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
     json_vocab = _json_vocab(graph)
     special_ids = _special_tokens(graph, config).values()
@@ -551,7 +564,12 @@ def load(
         backend = _wordpiece_from_vocab(vocab_file, config, label)
         normalizer = None
     else:
-        raise ValueError(f"Tokenicer: unsupported tokenizer model type {model_type!r}")
+        # A serialized graph whose model type the lean engines do not
+        # implement (for example WordLevel).  Fall back to the graph backend,
+        # which reads the same file with the ``tokenizers`` runtime.
+        from .local_asset import load_serialized
+
+        return load_serialized(graph_path)
     return LeanTokenizer(
         backend,
         config,

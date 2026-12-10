@@ -11,7 +11,7 @@ import pytest
 from packaging.requirements import Requirement
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, processors
 
-from tokenicer import load_serialized
+from tokenicer.local_asset import load_serialized
 
 
 @pytest.fixture(scope="module")
@@ -71,7 +71,9 @@ class BlockModelDependencies:
             raise AssertionError(fullname)
 
 sys.meta_path.insert(0, BlockModelDependencies())
-tokenizer = import_module(package).load_serialized(sys.argv[1])
+runtime = import_module(package)
+loader = getattr(runtime, 'load_serialized', None) or runtime.load
+tokenizer = loader(sys.argv[1])
 assert tokenizer.encode('one') == [1, 2]
 assert tokenizer.encode('one', add_special_tokens=False) == [2]
 assert tokenizer.decode([1, 2]) == '<s>one'

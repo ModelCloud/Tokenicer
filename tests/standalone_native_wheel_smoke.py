@@ -45,7 +45,8 @@ def main():
         path = Path(directory)
         graph = path / "tokenizer.json"
         Tokenizer(WordLevel({"<unk>": 0, "hello": 1}, unk_token="<unk>")).save(str(graph))
-        serialized = runtime.load_serialized(graph)
+        loader = getattr(runtime, "load_serialized", None) or runtime.load
+        serialized = loader(graph)
         assert serialized.encode("hello") == [1]
         assert serialized.decode([1]) == "hello"
 

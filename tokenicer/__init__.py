@@ -16,7 +16,7 @@
 
 from importlib import import_module
 
-from .local_asset import load_chat_template, load_qwen_bpe, load_serialized
+from .local_asset import load_chat_template, load_qwen_bpe
 
 _EXPORT_MODULES = {
     "Encoding": ".engines",
@@ -64,5 +64,4 @@ __all__ = [
     "abi",
     "load_chat_template",
     "load_qwen_bpe",
-    "load_serialized",
 ]
