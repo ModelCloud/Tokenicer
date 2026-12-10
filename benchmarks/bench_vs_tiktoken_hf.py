@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import sys
 import time
 import unicodedata
@@ -19,8 +20,12 @@ from pathlib import Path
 
 from tokenicer.lean import load
 
+# Match Tokenicer's default fan-out so the batched comparison is like-for-like.
+# Set RAYON_NUM_THREADS explicitly to measure a different HF batch width.
+os.environ.setdefault("RAYON_NUM_THREADS", "8")
 
-def corpus_text() -> str:
+
+def corpus_documents() -> list[str]:
     path = Path(__file__).with_name("corpus") / "texts.jsonl.gz"
     parts: list[str] = []
     with gzip.open(path, "rt") as stream:
@@ -29,7 +34,11 @@ def corpus_text() -> str:
             text = item.get("text") or item.get("content") or ""
             if text:
                 parts.append(text)
-    return "\n".join(parts)
+    return parts
+
+
+def corpus_text() -> str:
+    return "\n".join(corpus_documents())
 
 
 def fit(text: str, size: int) -> str:
@@ -60,8 +69,13 @@ def main(argv: list[str]) -> int:
     import tiktoken
     from tokenizers import Tokenizer
 
-    id_by_priority = {priority: ours._token_ids[token] for token, priority in ours._mergeable_ranks.items()}
-    priority_by_id = {token_id: priority for priority, token_id in id_by_priority.items()}
+    id_by_priority = {
+        priority: ours._token_ids[token]
+        for token, priority in ours._mergeable_ranks.items()
+    }
+    priority_by_id = {
+        token_id: priority for priority, token_id in id_by_priority.items()
+    }
     reference = tiktoken.Encoding(
         "bench",
         pat_str=ours._pat_str,
@@ -70,10 +84,28 @@ def main(argv: list[str]) -> int:
     )
 
     def reference_encode(value):
-        return [id_by_priority[priority] for priority in reference.encode_ordinary(value)]
+        return [
+            id_by_priority[priority] for priority in reference.encode_ordinary(value)
+        ]
 
     def reference_decode(value):
         return reference.decode([priority_by_id[token_id] for token_id in value])
+
+    def reference_encode_batch(values):
+        rows = reference.encode_ordinary_batch(values, num_threads=8)
+        return [[id_by_priority[priority] for priority in row] for row in rows]
+
+    def reference_encode_batch_serial(values):
+        rows = reference.encode_ordinary_batch(values, num_threads=1)
+        return [[id_by_priority[priority] for priority in row] for row in rows]
+
+    def reference_decode_batch(values):
+        priorities = [[priority_by_id[token_id] for token_id in row] for row in values]
+        return reference.decode_batch(priorities, num_threads=8)
+
+    def reference_decode_batch_serial(values):
+        priorities = [[priority_by_id[token_id] for token_id in row] for row in values]
+        return reference.decode_batch(priorities, num_threads=1)
 
     hf = Tokenizer.from_file(str(checkpoint / "tokenizer.json"))
     # tokenizers 1.0rc exposes encode/decode on a compiled view; 0.x exposes
@@ -99,8 +131,14 @@ def main(argv: list[str]) -> int:
         number = 1 if size > 100_000 else (10 if size > 1000 else 200)
         for name, function in (
             ("tokenicer", lambda: ours.encode_ordinary(normalized)),
-            ("tiktoken", lambda: reference_encode(unicodedata.normalize("NFC", sample))),
-            ("hf-rust", lambda: hf_engine.encode(normalized, add_special_tokens=False).ids),
+            (
+                "tiktoken",
+                lambda: reference_encode(unicodedata.normalize("NFC", sample)),
+            ),
+            (
+                "hf-rust",
+                lambda: hf_engine.encode(normalized, add_special_tokens=False).ids,
+            ),
         ):
             function()
             elapsed = time_call(function, repeat=5, number=number)
@@ -109,7 +147,9 @@ def main(argv: list[str]) -> int:
                 f"{size / elapsed / 1e6:10.2f} {len(expected) / elapsed / 1e6:12.2f}"
             )
 
-    tokens = ours.encode_ordinary(unicodedata.normalize("NFC", fit(text, 4 << 20).replace("<|endoftext|>", " ")))
+    tokens = ours.encode_ordinary(
+        unicodedata.normalize("NFC", fit(text, 4 << 20).replace("<|endoftext|>", " "))
+    )
     decode_cases = {
         "small (8 tok)": 8,
         "medium (1K tok)": 1024,
@@ -136,6 +176,104 @@ def main(argv: list[str]) -> int:
             print(
                 f"{label:16s} {name:12s} {elapsed * 1000:10.4f} "
                 f"{output_bytes / elapsed / 1e6:10.2f} {count / elapsed / 1e6:12.2f}"
+            )
+
+    documents = corpus_documents()
+    batch_cases = (
+        ("256 x 4 KiB", 256, 4 * 1024),
+        ("64 x 16 KiB", 64, 16 * 1024),
+        ("16 x 64 KiB", 16, 64 * 1024),
+        ("4 x 256 KiB", 4, 256 * 1024),
+        ("1 x 1 MiB", 1, 1 << 20),
+    )
+
+    def document_at(index: int, size: int) -> str:
+        """Build a diverse document of `size` chars from consecutive corpus rows."""
+        parts: list[str] = []
+        total = 0
+        cursor = index
+        while total < size:
+            piece = documents[cursor % len(documents)]
+            parts.append(piece)
+            total += len(piece) + 1
+            cursor += 1
+        return unicodedata.normalize(
+            "NFC", "\n".join(parts)[:size].replace("<|endoftext|>", " ")
+        )
+
+    def batch_texts(count: int, size: int) -> list[str]:
+        return [document_at(index, size) for index in range(count)]
+
+    print("\nBATCH ENCODE")
+    print(f"{'case':16s} {'engine':12s} {'ms':>10s} {'MB/s':>10s} {'Mtokens/s':>12s}")
+    for label, count, size in batch_cases:
+        texts = batch_texts(count, size)
+        expected = [ours.encode_ordinary(value) for value in texts]
+        assert reference_encode_batch(texts) == expected
+        assert reference_encode_batch_serial(texts) == expected
+        assert [
+            row.ids for row in hf_engine.encode_batch(texts, add_special_tokens=False)
+        ] == expected
+        total_chars = sum(len(value) for value in texts)
+        total_tokens = sum(len(row) for row in expected)
+        for name, function in (
+            ("tokenicer", lambda: ours.encode_ordinary_batch(texts)),
+            (
+                "tokenicer-1t",
+                lambda: ours.encode_ordinary_batch(texts, threads=1),
+            ),
+            ("tiktoken", lambda: reference_encode_batch(texts)),
+            ("tiktoken-1t", lambda: reference_encode_batch_serial(texts)),
+            (
+                "hf-rust",
+                lambda: [
+                    row.ids
+                    for row in hf_engine.encode_batch(texts, add_special_tokens=False)
+                ],
+            ),
+        ):
+            function()
+            elapsed = time_call(function, repeat=5, number=1)
+            print(
+                f"{label:16s} {name:12s} {elapsed * 1000:10.4f} "
+                f"{total_chars / elapsed / 1e6:10.2f} "
+                f"{total_tokens / elapsed / 1e6:12.2f}"
+            )
+
+    print("\nBATCH DECODE")
+    print(f"{'case':16s} {'engine':12s} {'ms':>10s} {'MB/s':>10s} {'Mtokens/s':>12s}")
+    for label, count, size in batch_cases:
+        texts = batch_texts(count, size)
+        ids = [ours.encode_ordinary(value) for value in texts]
+        expected = [ours.decode(row) for row in ids]
+        assert reference_decode_batch(ids) == expected
+        assert reference_decode_batch_serial(ids) == expected
+        if hasattr(hf_engine, "decode_batch"):
+            assert hf_engine.decode_batch(ids, skip_special_tokens=False) == expected
+        else:
+            assert [
+                hf_engine.decode(row, skip_special_tokens=False) for row in ids
+            ] == expected
+        total_bytes = sum(len(value.encode()) for value in expected)
+        total_tokens = sum(len(row) for row in ids)
+        for name, function in (
+            ("tokenicer", lambda: ours.decode_batch(ids)),
+            ("tokenicer-1t", lambda: ours.decode_batch(ids, threads=1)),
+            ("tiktoken", lambda: reference_decode_batch(ids)),
+            ("tiktoken-1t", lambda: reference_decode_batch_serial(ids)),
+            (
+                "hf-rust",
+                lambda: [
+                    hf_engine.decode(row, skip_special_tokens=False) for row in ids
+                ],
+            ),
+        ):
+            function()
+            elapsed = time_call(function, repeat=5, number=1)
+            print(
+                f"{label:16s} {name:12s} {elapsed * 1000:10.4f} "
+                f"{total_bytes / elapsed / 1e6:10.2f} "
+                f"{total_tokens / elapsed / 1e6:12.2f}"
             )
     return 0
 

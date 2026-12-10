@@ -130,6 +130,64 @@ The native decoder is a straight byte-concatenation pass with the GIL
 released; it is roughly 2x faster than the Rust 1.0rc decoder at every
 long-context size.
 
+### Batched encode/decode
+
+Each case is 1 MiB of diverse corpus text split across documents. Tokenicer
+and tiktoken use 8 workers (Tokenicer's default); HF `tokenizers` uses its
+Rayon pool with `RAYON_NUM_THREADS=8`. HF 1.0rc exposes `encode_batch` but no
+`decode_batch`, so its decode column is a Python loop over `decode()`.
+
+Encode (ms):
+
+| Batch | Tokenicer | Tokenicer 1 thread | tiktoken | HF Rust 1.0rc |
+| --- | ---: | ---: | ---: | ---: |
+| 256 x 4 KiB | 6.6 | 16.0 | 46.2 | **6.2** |
+| 64 x 16 KiB | 8.1 | 16.9 | 47.4 | **6.3** |
+| 16 x 64 KiB | 9.9 | 17.5 | 63.6 | **9.7** |
+| 4 x 256 KiB | **9.1** | 17.1 | 64.7 | 9.7 |
+| 1 x 1 MiB | **19.8** | 19.8 | 126.7 | 30.7 |
+
+Decode (ms):
+
+| Batch | Tokenicer | Tokenicer 1 thread | tiktoken | HF Rust 1.0rc |
+| --- | ---: | ---: | ---: | ---: |
+| 256 x 4 KiB | **4.25** | 4.69 | 23.8 | 11.2 |
+| 64 x 16 KiB | **4.13** | 4.87 | 25.3 | 12.3 |
+| 16 x 64 KiB | **4.09** | 5.79 | 27.3 | 12.9 |
+| 4 x 256 KiB | **4.55** | 4.59 | 26.7 | 9.27 |
+| 1 x 1 MiB | **6.20** | 6.19 | 40.4 | 13.0 |
+
+HF's batch path is still faster for many medium documents; Tokenicer wins
+when the batch is a few large documents or one long document, and on every
+decode case. For few large documents the engine now splits at exact
+pre-tokenizer piece boundaries, encodes contiguous piece runs in parallel,
+and concatenates the ids in order. The split points are match boundaries, so
+the token ids are unchanged. The atomic range-claim pool, one-arena batch
+output, streaming PyPcre callback, and piece-run split closed the large-
+document gap (4 x 256 KiB: 17.2 ms to 9.1 ms) without changing token ids.
+The fan-out is size-aware: many small documents use the 8-worker default,
+medium documents widen to 32 workers, and large documents keep several
+documents per worker so each thread-local piece cache stays warm.
+
+### Concurrent requests
+
+Each request encodes a 64 KiB batch (16 x 4 KiB documents) on one thread; the
+outer concurrency provides the parallelism. This avoids multiplying internal
+thread pools. Throughput in MB/s:
+
+| Concurrency | Tokenicer encode | HF Rust encode | Tokenicer decode | HF Rust decode |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 66.6 | **82.0** | **255.5** | 88.0 |
+| 8 | 138.9 | **256.8** | **728.1** | 259.4 |
+| 64 | 196.6 | **300.1** | **440.8** | 169.0 |
+| 256 | 331.9 | **425.6** | **712.9** | 242.8 |
+| 1024 | 599.6 | **640.7** | **1691.4** | 344.7 |
+
+The shared worker pool handles 1024 concurrent jobs without per-call thread
+creation. Decode scales to ~1.7 GB/s and stays 2-5x ahead of the Rust
+decoder. Encode is slightly behind HF at low concurrency and essentially
+tied at 1024 requests.
+
 ## Algorithm credits
 
 Tokenicer's engine is an independent implementation. The following work

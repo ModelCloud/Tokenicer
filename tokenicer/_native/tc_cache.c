@@ -14,9 +14,9 @@
 #include <pthread.h>
 #endif
 
-#define TC_CACHE_SLOTS 65536u
-#define TC_CACHE_KEY_BYTES (1024u * 1024u)
-#define TC_CACHE_ID_BYTES (1024u * 1024u)
+#define TC_CACHE_SLOTS 131072u
+#define TC_CACHE_KEY_BYTES (2u * 1024u * 1024u)
+#define TC_CACHE_ID_BYTES (2u * 1024u * 1024u)
 #define TC_CACHE_MAX_KEY 255u
 #define TC_CACHE_MAX_IDS 255u
 

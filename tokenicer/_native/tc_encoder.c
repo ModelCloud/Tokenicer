@@ -179,51 +179,141 @@ int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
     return 0;
 }
 
+typedef struct {
+    const tc_encoder *encoder;
+    const uint8_t *text;
+    tc_buffer *out;
+    int error;
+} tc_encode_context;
+
+static int tc_encode_piece(void *raw, size_t start, size_t end) {
+    tc_encode_context *context = (tc_encode_context *)raw;
+    size_t piece_length;
+    size_t produced = 0;
+
+    if (end <= start) {
+        return 0;
+    }
+    piece_length = end - start;
+    if (tc_buffer_reserve(context->out,
+                          context->out->length + piece_length) != 0) {
+        context->error = -1;
+        return 1;
+    }
+    if (tc_cache_get(context->encoder->id, context->text + start, piece_length,
+                     context->out->ids + context->out->length,
+                     context->out->capacity - context->out->length,
+                     &produced)) {
+        context->out->length += produced;
+        return 0;
+    }
+    {
+        int result = tc_bpe_encode(
+            context->encoder->bpe, context->text + start, piece_length,
+            context->out->ids + context->out->length,
+            context->out->capacity - context->out->length, &produced);
+        if (result != 0) {
+            context->error = result;
+            return 1;
+        }
+    }
+    tc_cache_put(context->encoder->id, context->text + start, piece_length,
+                 context->out->ids + context->out->length, produced);
+    context->out->length += produced;
+    return 0;
+}
+
 int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
                        size_t length, tc_buffer *out) {
-    size_t offset = 0;
+    tc_encode_context context;
+    int result;
 
     if (encoder == NULL || out == NULL || (length && text == NULL)) {
         return -1;
     }
-    while (offset <= length) {
-        size_t start = 0;
-        size_t end = 0;
-        size_t piece_length;
-        size_t produced = 0;
-        int found = tc_regex_next(encoder->regex, text, length, &offset, &start,
-                                  &end);
-        if (found < 0) {
-            return -1;
-        }
-        if (found == 0) {
-            break;
-        }
-        if (end <= start) {
-            continue;
-        }
-        piece_length = end - start;
-        if (tc_buffer_reserve(out, out->length + piece_length) != 0) {
-            return -1;
-        }
-        if (tc_cache_get(encoder->id, text + start, piece_length,
-                         out->ids + out->length,
-                         out->capacity - out->length, &produced)) {
-            out->length += produced;
-            continue;
-        }
-        {
-            int result = tc_bpe_encode(
-                encoder->bpe, text + start, piece_length,
-                out->ids + out->length, out->capacity - out->length, &produced);
-            if (result != 0) {
-                return result;
-            }
-        }
-        tc_cache_put(encoder->id, text + start, piece_length,
-                     out->ids + out->length, produced);
-        out->length += produced;
+    context.encoder = encoder;
+    context.text = text;
+    context.out = out;
+    context.error = 0;
+    result = tc_regex_for_each(encoder->regex, text, length, tc_encode_piece,
+                               &context);
+    if (result != 0) {
+        return result;
     }
+    return context.error;
+}
+
+typedef struct {
+    size_t pieces_per_segment;
+    size_t seen;
+    size_t segment_start;
+    size_t segment_end;
+    tc_segment *segments;
+    size_t max_segments;
+    size_t count;
+    int overflow;
+} tc_split_context;
+
+static int tc_split_piece(void *raw, size_t start, size_t end) {
+    tc_split_context *context = (tc_split_context *)raw;
+
+    if (context->seen == 0) {
+        context->segment_start = start;
+    }
+    context->seen++;
+    context->segment_end = end;
+    if (context->seen >= context->pieces_per_segment) {
+        if (context->count >= context->max_segments) {
+            context->overflow = 1;
+            return 1;
+        }
+        context->segments[context->count].start = context->segment_start;
+        context->segments[context->count].end = context->segment_end;
+        context->count++;
+        context->seen = 0;
+    }
+    return 0;
+}
+
+int tc_encode_segments(const tc_encoder *encoder, const uint8_t *text,
+                       size_t length, size_t pieces_per_segment,
+                       tc_segment *segments, size_t max_segments,
+                       size_t *segment_count) {
+    tc_split_context context;
+    int result;
+
+    if (encoder == NULL || segments == NULL || segment_count == NULL ||
+        (length && text == NULL)) {
+        return -1;
+    }
+    if (pieces_per_segment == 0) {
+        pieces_per_segment = 1;
+    }
+    context.pieces_per_segment = pieces_per_segment;
+    context.seen = 0;
+    context.segment_start = 0;
+    context.segment_end = 0;
+    context.segments = segments;
+    context.max_segments = max_segments;
+    context.count = 0;
+    context.overflow = 0;
+    result = tc_regex_for_each(encoder->regex, text, length, tc_split_piece,
+                               &context);
+    if (result != 0) {
+        return result;
+    }
+    if (context.overflow) {
+        return -1;
+    }
+    if (context.seen > 0) {
+        if (context.count >= max_segments) {
+            return -1;
+        }
+        context.segments[context.count].start = context.segment_start;
+        context.segments[context.count].end = context.segment_end;
+        context.count++;
+    }
+    *segment_count = context.count;
     return 0;
 }
 
