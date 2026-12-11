@@ -417,6 +417,48 @@ def test_vocab_only_wordpiece_matches_legacy_added_tokens(tmp_path, modern_metad
 
 
 @pytest.mark.parametrize(
+    ("filename", "metadata"),
+    [
+        ("tokenizer_config.json", "plain"),
+        ("tokenizer_config.json", "flags"),
+        ("tokenizer_config.json", "id-override"),
+        ("special_tokens_map.json", "plain"),
+        ("special_tokens_map.json", "flags"),
+    ],
+)
+def test_vocab_only_wordpiece_honors_additional_special_tokens(
+    tmp_path, filename, metadata
+):
+    from tokenizers import AddedToken, BertWordPieceTokenizer
+
+    vocab = "[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\nhello\n[unused0]\n[tag]\n"
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_text(vocab, encoding="utf-8")
+    config = {"additional_special_tokens": ["[unused0]"]}
+    reference = BertWordPieceTokenizer(str(vocab_file))
+    reference.add_special_tokens(["[unused0]"])
+    if metadata != "plain":
+        tag = {"content": "[tag]", "normalized": True, "single_word": True}
+        config["additional_special_tokens"].append(tag)
+        descriptor = tag | {"special": True}
+        if metadata == "id-override":
+            descriptor["single_word"] = False
+            config["added_tokens_decoder"] = {"7": descriptor}
+        reference.add_special_tokens([AddedToken(**descriptor)])
+    (tmp_path / filename).write_text(json.dumps(config), encoding="utf-8")
+    texts = ["hello [unused0] [TAG]", "hello[TAG]", "hello 你好 [unused0]"]
+    tokenizer = load(tmp_path)
+
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    assert tokenizer(texts)["input_ids"] == expected
+    for text, ids in zip(texts, expected, strict=True):
+        assert tokenizer.encode(text) == ids
+        assert tokenizer.decode(ids, skip_special_tokens=True) == reference.decode(
+            ids, skip_special_tokens=True
+        )
+
+
+@pytest.mark.parametrize(
     "named_extras", [["<extra>", "tag"], {"extra_token": "<extra>", "tag_token": "tag"}]
 )
 def test_vocab_only_wordpiece_matches_plain_configured_special_tokens(
@@ -2144,6 +2186,48 @@ def test_chat_helpers_request_text_and_forward_external_encode_options():
     assert render_chat(tokenizer, messages, add_generation_prompt=True) == "hi!"
     assert encode_chat(tokenizer, messages, special_tokens=False) == [1]
     assert encode_chat(tokenizer, messages, special_tokens=True) == [0, 1]
+
+
+@pytest.mark.parametrize("add_boundaries", [False, True])
+def test_model_only_sentencepiece_uses_boundary_ids_from_model(tmp_path, add_boundaries):
+    sentencepiece = pytest.importorskip("sentencepiece")
+    from tokenicer.engines.sentencepiece_model_pb2 import (
+        CONTROL,
+        NORMAL,
+        UNKNOWN,
+        ModelProto,
+    )
+
+    proto = ModelProto()
+    proto.trainer_spec.bos_piece = "[start]"
+    proto.trainer_spec.eos_piece = "[stop]"
+    for piece, kind in (
+        ("<unk>", UNKNOWN),
+        ("[start]", CONTROL),
+        ("[stop]", CONTROL),
+        ("▁", NORMAL),
+        ("a", NORMAL),
+    ):
+        proto.pieces.add(piece=piece, type=kind)
+    model = tmp_path / "tokenizer.model"
+    raw = proto.SerializeToString()
+    model.write_bytes(raw)
+    config = {"add_bos_token": add_boundaries, "add_eos_token": add_boundaries}
+    config_path = tmp_path / "tokenizer_config.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    reference = sentencepiece.SentencePieceProcessor(model_proto=raw)
+    tokenizer = load(tmp_path)
+    texts = ["a", "", "a a"]
+    options = {"add_bos": add_boundaries, "add_eos": add_boundaries}
+    assert tokenizer(texts)["input_ids"] == reference.encode(texts, **options)
+    assert tokenizer.encode("a") == reference.encode("a", **options)
+    assert tokenizer.encode("a", special_tokens=False) == reference.encode("a")
+
+    if add_boundaries:
+        config.update(bos_token="[stop]", eos_token_id=1)
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        assert load(tmp_path).encode("a") == [2, *reference.encode("a"), 1]
 
 
 @pytest.mark.parametrize(

@@ -51,6 +51,8 @@ The filter reads integer-like token IDs through their `__index__` method.
 - `tokenizer.model`, `spiece.model`, `sentencepiece.bpe.model`, or
   `sentencepiece.model`: SentencePiece BPE or unigram models. Pass the
   directory containing the model to `load()`. The model file alone is enough.
+  When `add_bos_token` or `add_eos_token` is enabled, the loader uses the
+  model's corresponding control piece unless the config specifies that role.
 - `vocab.txt`: WordPiece vocabularies for BERT-family checkpoints that do not
   ship `tokenizer.json`. Files use LF records and ignore trailing Unicode
   whitespace on each line. The loader resolves the conventional BERT
@@ -59,8 +61,10 @@ The filter reads integer-like token IDs through their `__index__` method.
   Explicit special-token IDs that resolve in the vocabulary take precedence
   over configured names and defaults.
   For legacy metadata without `added_tokens_decoder`, the loader also reads
-  named special tokens from `special_tokens_map.json` and preserves the added
-  token IDs in `added_tokens.json`.
+  named and additional special tokens from `special_tokens_map.json` and
+  preserves the added token IDs in `added_tokens.json`.
+  `additional_special_tokens` entries already in the vocabulary retain their IDs
+  and matching options.
   When `tokenizer_config.json` declares `BertTokenizer` or
   `BertTokenizerFast`, `vocab.txt` takes precedence over sibling SentencePiece
   model files.
