@@ -3,6 +3,7 @@
 
 import json
 import pickle
+import pickletools
 
 import pytest
 from tokenizers import (
@@ -353,8 +354,18 @@ def test_wordpiece_boundary_processor_survives_pickle(tmp_path, bert):
         else _repeated_template()
     )
     reference = _write_checkpoint(tmp_path, processor)
+    (tmp_path / "chat_template.jinja").write_text(
+        "{{ messages[0].content }}", encoding="utf-8"
+    )
     original = load(tmp_path)
-    restored = pickle.loads(pickle.dumps(original))
+    serialized = pickle.dumps(original, protocol=4)
+    assert not any(
+        value in ("pathlib", "pathlib._local")
+        for operation, value, _ in pickletools.genops(serialized)
+        if operation.name == "SHORT_BINUNICODE"
+    )
+    restored = pickle.loads(serialized)
+    assert restored.apply_chat_template([{"role": "user", "content": "a b"}]) == "a b"
     assert restored.encode("a b") == reference.encode("a b").ids
     assert restored("a b", truncation=True, max_length=4) == original(
         "a b", truncation=True, max_length=4

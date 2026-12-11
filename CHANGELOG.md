@@ -155,6 +155,7 @@
 - Preserve boundary tokens from saved `BertProcessing` graphs in WordPiece encoding and truncation.
 - Keep WordPiece post-processors pickleable, budget repeated input slots during serialized truncation, and reuse checkpoint graph bytes when loading serialized backends.
 - Keep vocabulary-only WordPiece pickles compact after the Unicode fallback has been used.
+- Store checkpoint paths in pickles without depending on Python's private pathlib classes.
 - Apply saved WordPiece padding and truncation settings only when requested, including on the serialized fallback.
 - Preserve BERT special tokens and the reference vocabulary file's line boundaries when loading vocab.txt.
 - Honor saved WordPiece pre-tokenizer and decoder settings through the serialized backend when the lean engine cannot reproduce that pipeline.
