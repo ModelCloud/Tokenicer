@@ -161,7 +161,6 @@ def test_lean_resolves_named_bpe_boundary_tokens(tmp_path, monkeypatch):
     assert tokenizer.decode([4, 2, 5], skip_special_tokens=True) == "ab"
 
 
-
 def test_lean_load_accepts_a_tokenizer_json_file(tmp_path):
     _write_checkpoint(tmp_path)
     from_directory = load(tmp_path)
