@@ -15,6 +15,10 @@ capsule and the `pcre/include/pypcre_abi.h` header the engine consumes. If the
 JIT build fails for another reason (no compiler, unsupported platform),
 Tokenicer falls back to the compiled Cython kernels.
 
+Both JIT builders run in isolated subprocesses. If the parent interpreter has
+its user site enabled and on its import path, the builders can also load build
+dependencies from that site.
+
 The native JIT compiler honors `CC` with shell-style quoting and arguments,
 such as `CC="cc -pipe"` or `CC="ccache clang"`. The build starts the command
 directly. For sanitizer testing, `TOKENICER_NATIVE_MODULE` can point to a

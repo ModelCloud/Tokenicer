@@ -6,6 +6,7 @@
 - Preserve ordinary BPE added tokens by using the serialized graph for their normalization, word-boundary and whitespace rules.
 - Reject out-of-range IDs during native decoding and report unknown IDs by value.
 - Accept compiler arguments in `CC` for native JIT builds and fall back to the normal build when a testing override has an unsupported extension filename.
+- Make dependencies from the enabled Python user site available to both isolated JIT builders.
 - Honor the saved left and right flags on Strip normalizers.
 - Expose `tokenicer.chat_template.parse(source)` for static template inspection and `renderer_fingerprint()` for cache keys. Fix `lstrip_blocks` stripping a space before a mid-line block tag.
 - Resolve configured special token IDs from explicit IDs or checkpoint token names. Honor `max_length` when the lean batch call uses `padding="max_length"`.
