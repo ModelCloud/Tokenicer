@@ -158,9 +158,34 @@ def _to_text(value):
     kind = type(value)
     if kind is str:
         return value
-    if value is None or kind in (bool, int, float, list, tuple, dict):
+    if value is None or kind in (bool, int, float):
+        return str(value)
+    if kind in (list, tuple, dict):
+        _check_json(value)
         return str(value)
     raise TypeError("Tokenicer chat templates accept only JSON-like data")
+
+
+def _check_json(value):
+    """Raise ``TypeError`` if ``value`` contains a non-JSON object."""
+    stack = [value]
+    while stack:
+        current = stack.pop()
+        kind = type(current)
+        if current is None or kind in (str, bool, int, float):
+            continue
+        if kind in (list, tuple):
+            stack.extend(current)
+            continue
+        if kind is dict:
+            for key, item in current.items():
+                if type(key) is not str:
+                    raise TypeError(
+                        "Tokenicer chat templates accept only JSON-like data"
+                    )
+                stack.append(item)
+            continue
+        raise TypeError("Tokenicer chat templates accept only JSON-like data")
 
 
 def _truthy(value):

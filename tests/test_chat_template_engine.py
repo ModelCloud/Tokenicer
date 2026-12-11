@@ -131,6 +131,9 @@ class _Evil:
     def __str__(self):
         raise AssertionError("__str__ reached")
 
+    def __repr__(self):
+        raise AssertionError("__repr__ reached")
+
     def __getitem__(self, key):
         raise AssertionError("__getitem__ reached")
 
@@ -156,6 +159,10 @@ def test_non_json_context_is_never_called():
     for source in ("{{ x - 1 }}", "{{ x * 2 }}", "{{ x + 1 }}"):
         with pytest.raises(TemplateError):
             Template(source).render({"x": _Evil()})
+    # Rendering a container that holds a non-JSON object raises before
+    # ``str(list)`` can call its ``__repr__``.
+    with pytest.raises(TypeError):
+        Template("{{ x }}").render({"x": [_Evil()]})
 
 
 def test_top_level_context_must_be_json_like():
