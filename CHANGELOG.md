@@ -37,6 +37,7 @@
 - Add a reproducible small/medium/large speedup chart (`benchmarks/plot_speedup.py`) and refresh the encode/decode tables with raw milliseconds, decimal GB/s, `x` speedup, and percentage time reduction against tiktoken and Rust `tokenizers` 1.0rc.
 - Preserve boundary tokens from saved `BertProcessing` graphs in WordPiece encoding and truncation.
 - Apply saved WordPiece padding and truncation settings only when requested, including on the serialized fallback.
+- Preserve WordPiece added tokens and special-token matching rules from the saved graph.
 - Honor saved WordPiece pre-tokenizer and decoder settings through the serialized backend when the lean engine cannot reproduce that pipeline.
 - Fix a native-encoder memory-safety bug: a vocabulary id of `UINT32_MAX` wrapped the decode-table size to zero and then wrote past the empty allocation (a segfault reachable from a crafted `tokenizer.json`). The encoder now rejects ids that do not fit the table.
 - Fix `tokenicer.load()` crashing on `*_token_id: null` in `tokenizer_config.json`, on a BPE merge whose result is absent from the vocabulary, and on inline `chat_template` strings (it now compiles the Jinja source stored in the config instead of requiring a `.jinja` path).

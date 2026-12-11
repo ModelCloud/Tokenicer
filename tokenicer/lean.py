@@ -515,11 +515,20 @@ def _wordpiece_encoding(
     pre_tokenizer = graph.get("pre_tokenizer") or {}
     decoder = graph.get("decoder") or {}
     prefix = str(model.get("continuing_subword_prefix", "##"))
+    needs_serialized_added_tokens = any(
+        not entry.get("special")
+        or any(
+            entry.get(flag)
+            for flag in ("single_word", "lstrip", "rstrip", "normalized")
+        )
+        for entry in graph.get("added_tokens", [])
+    )
     if (
         (normalizer and normalizer.get("type") != "BertNormalizer")
         or pre_tokenizer.get("type") != "BertPreTokenizer"
         or decoder.get("type") != "WordPiece"
         or decoder.get("prefix", "##") != prefix
+        or needs_serialized_added_tokens
     ):
         return _load_serialized_content(graph)
     vocab = {

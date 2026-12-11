@@ -77,6 +77,8 @@ current messages, configuration, and keyword arguments.
   The lean path handles a BERT pre-tokenizer and a WordPiece decoder whose
   prefix matches the model. The serialized backend handles other pre-tokenizers
   or decoders, missing pre-tokenizers or decoders, and other normalizers.
+  It also handles ordinary added tokens and special added tokens with
+  word-boundary, whitespace, or normalization matching rules.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
   the continuation prefix on the first decoded token. The processor builds its
   ID-to-token lookup once when it loads the vocabulary.

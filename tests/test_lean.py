@@ -269,6 +269,58 @@ def test_wordpiece_checkpoint_normalization_matches_serialized_graph(
     assert tokenizer.encode(text) == reference.encode(text).ids
 
 
+@pytest.mark.parametrize("added_kind", ["ordinary", "single-word", "normalized"])
+def test_wordpiece_added_tokens_match_saved_graph(tmp_path, added_kind):
+    vocab = {
+        "[UNK]": 0,
+        "[CLS]": 1,
+        "[SEP]": 2,
+        "[PAD]": 3,
+        "x": 4,
+        "foo": 5,
+        "xfoo": 6,
+        "foox": 7,
+    }
+    reference = Tokenizer(models.WordPiece(vocab))
+    reference.normalizer = normalizers.BertNormalizer()
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
+    reference.add_special_tokens(["[CLS]", "[SEP]", "[PAD]"])
+    reference.post_processor = processors.BertProcessing(("[SEP]", 2), ("[CLS]", 1))
+    if added_kind == "ordinary":
+        reference.add_tokens([AddedToken("<tag>")])
+        texts = ["x<tag>x", "<TAG>", ""]
+    elif added_kind == "single-word":
+        reference.add_special_tokens([AddedToken("foo", single_word=True)])
+        texts = ["xfoo", "foox", "x foo", "foo"]
+    else:
+        reference.add_special_tokens([AddedToken("<tag>", normalized=True)])
+        texts = ["x<TAG>x", "<tag>", ""]
+    reference.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"pad_token": "[PAD]"}))
+    tokenizer = load(tmp_path)
+
+    for text in texts:
+        for special_tokens in (True, False):
+            ids = reference.encode(text, add_special_tokens=special_tokens).ids
+            assert tokenizer.encode(text, special_tokens=special_tokens) == ids
+            for skip_special_tokens in (True, False):
+                expected = reference.decode(
+                    ids, skip_special_tokens=skip_special_tokens
+                )
+                assert (
+                    tokenizer.decode(ids, skip_special_tokens=skip_special_tokens)
+                    == expected
+                )
+
+    reference.enable_padding(pad_token="[PAD]", pad_id=3, length=4)
+    reference.enable_truncation(4)
+    expected = reference.encode_batch(texts)
+    batch = tokenizer(texts, padding="max_length", truncation=True, max_length=4)
+    assert batch["input_ids"] == [row.ids for row in expected]
+    assert batch["attention_mask"] == [row.attention_mask for row in expected]
+
+
 @pytest.mark.parametrize("pre_tokenizer", ["whitespace", "whitespace-split", "none"])
 def test_wordpiece_respects_graph_pre_tokenizer(tmp_path, pre_tokenizer):
     vocab = {
