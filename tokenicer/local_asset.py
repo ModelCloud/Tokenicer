@@ -56,6 +56,23 @@ class _SerializedTokenizer:
         self._input_copies = input_copies
         self._input_template = input_template
 
+    def _register_special_tokens(self, entries):
+        from tokenizers import AddedToken
+
+        self._backend.add_special_tokens(
+            [
+                AddedToken(
+                    token,
+                    single_word=entry.get("single_word", False),
+                    lstrip=entry.get("lstrip", False),
+                    rstrip=entry.get("rstrip", False),
+                    normalized=entry.get("normalized", False),
+                    special=True,
+                )
+                for token, entry in entries.items()
+            ]
+        )
+
     def _detach_post_processor(self):
         self._detached_post_processor = self._backend.post_processor
         self._backend.post_processor = None

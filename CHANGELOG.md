@@ -159,6 +159,7 @@
 - Apply saved WordPiece padding and truncation settings only when requested, including on the serialized fallback.
 - Preserve BERT special tokens and the reference vocabulary file's line boundaries when loading vocab.txt.
 - Honor saved WordPiece pre-tokenizer and decoder settings through the serialized backend when the lean engine cannot reproduce that pipeline.
+- Match configured extra special tokens literally in saved WordPiece graphs when the vocabulary supplies their IDs.
 - Honor saved Unigram scores and normalizers over sibling model files, and preserve SentencePiece's leading-whitespace decoding rules.
 - Preserve the saved Unicode tables for WordPiece normalization and BPE property-based splitting while retaining the ASCII lean path.
 - Fix a native-encoder memory-safety bug: a vocabulary id of `UINT32_MAX` wrapped the decode-table size to zero and then wrote past the empty allocation (a segfault reachable from a crafted `tokenizer.json`). The encoder now rejects ids that do not fit the table.

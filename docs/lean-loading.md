@@ -234,6 +234,9 @@ Decoding with `skip_special_tokens=True` also skips configured
 Saved graphs also honor `extra_special_tokens` for vocabulary entries with no
 added-token declaration or one that marks them special. Explicit declarations
 in `tokenizer_config.json` supply the status for these entries when present.
+Saved WordPiece graphs also match configured extra special tokens literally
+when the vocabulary supplies their IDs and they lack a separate added-token
+declaration. The serialized matcher applies any configured matching flags.
 Serialized backends read unmarked UTF-8 graph bytes directly when the saved
 pipeline needs no legacy translation.
 
