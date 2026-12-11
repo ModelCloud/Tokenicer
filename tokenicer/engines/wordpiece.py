@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Iterable, Sequence
+from operator import index as integer_index
 
 import pcre
 
@@ -225,7 +226,7 @@ class WordPieceProcessor:
     def decode(self, ids: Sequence[int]) -> str:
         pieces: list[str] = []
         for token_id in ids:
-            token = self._id_to_token.get(int(token_id))
+            token = self._id_to_token.get(integer_index(token_id))
             if token is None:
                 continue
             if pieces:
