@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 - Run saved tokenizer graphs and legacy Qwen2 and Dream assets through TokeNicer's own engines. Remove Hugging Face Tokenizers from the installation and runtime.
 
