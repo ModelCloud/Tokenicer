@@ -98,9 +98,9 @@ typedef struct {
      * Encode ``count`` documents. An empty item may use NULL with length zero.
      *
      * ``threads`` <= 0 picks the optimal fan-out, 1 runs inline, and larger
-     * values are honored up to ``count``.  Returns 0, -1 on allocation
-     * failure, or -2 on an unrepresentable byte span.  ``out`` is zeroed on
-     * failure.
+     * values limit the participants, including the caller. Empty items have
+     * no scheduling work. Returns 0, -1 on allocation failure, or -2 on an
+     * unrepresentable byte span. ``out`` is zeroed on failure.
      */
     int (*encode_batch)(const tokenicer_encoder *encoder,
                         const uint8_t *const *texts, const size_t *lengths,
