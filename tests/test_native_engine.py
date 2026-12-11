@@ -59,6 +59,17 @@ def test_native_rejects_uint32_max_token_id():
         )
 
 
+def test_native_rejects_sparse_huge_token_id():
+    """A dense decode table must not be sized from an arbitrary sparse id."""
+    from array import array
+
+    backend = native(EngineConfig())
+    with pytest.raises(ValueError):
+        backend.Encoder(
+            r"\S+", b"a", array("I", [0, 1]), array("I", [0]), array("I", [1 << 31])
+        )
+
+
 def test_native_engine_is_active():
     encoding = Encoding(
         "native",

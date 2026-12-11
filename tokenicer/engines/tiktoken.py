@@ -112,7 +112,7 @@ def _translate_rust_class_intersection(pattern: str) -> str:
             if pattern.startswith("\\u{", index):
                 close = pattern.find("}", index + 3)
                 if close != -1:
-                    output.append(f"\\x{{{pattern[index + 3:close]}}}")
+                    output.append(f"\\x{{{pattern[index + 3 : close]}}}")
                     index = close + 1
                     continue
             if pattern.startswith("\\u", index) and index + 6 <= len(pattern):
@@ -154,6 +154,83 @@ def _translate_rust_class_intersection(pattern: str) -> str:
         output.append(character_class)
         index = end
     return "".join(output)
+
+
+def _parse_character_class(pattern: str, start: int):
+    """Parse ``[...]`` at ``start`` and flatten nested union classes.
+
+    Rust's regex crate accepts nested classes such as ``[^(\\s|[.,!?])]``
+    and treats the inner class as a union.  PCRE2 does not, so the inner
+    content is merged into the outer class.  Returns ``(text, end, nested)``
+    or ``None`` when the class uses set operations or is malformed.
+    """
+    index = start + 1
+    negated = False
+    if index < len(pattern) and pattern[index] == "^":
+        negated = True
+        index += 1
+    content: list[str] = []
+    first = True
+    nested = False
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            if index + 1 >= len(pattern):
+                return None
+            content.append(pattern[index : index + 2])
+            index += 2
+            first = False
+            continue
+        if char == "[":
+            if pattern.startswith("[:", index):
+                close = pattern.find(":]", index + 2)
+                if close == -1:
+                    return None
+                content.append(pattern[index : close + 2])
+                index = close + 2
+                first = False
+                continue
+            inner = _parse_character_class(pattern, index)
+            if inner is None:
+                return None
+            text, end, _ = inner
+            if text.startswith("[^"):
+                return None
+            content.append(text[1:-1])
+            index = end
+            nested = True
+            first = False
+            continue
+        if char == "]" and not first:
+            body = "".join(content)
+            if "&&" in body or "--" in body or "~~" in body:
+                return None
+            return ("[" + ("^" if negated else "") + body + "]", index + 1, nested)
+        content.append(char)
+        first = False
+        index += 1
+    return None
+
+
+def _flatten_nested_classes(pattern: str) -> str:
+    output: list[str] = []
+    index = 0
+    changed = False
+    while index < len(pattern):
+        if pattern[index] != "[":
+            output.append(pattern[index])
+            index += 1
+            continue
+        parsed = _parse_character_class(pattern, index)
+        if parsed is None:
+            output.append(pattern[index])
+            index += 1
+            continue
+        text, end, nested = parsed
+        output.append(text)
+        index = end
+        changed = changed or nested
+    return "".join(output) if changed else pattern
 
 
 class _LiteralMatch(NamedTuple):
@@ -224,6 +301,7 @@ class Encoding:
         engine_config: EngineConfig = EngineConfig(),
         runtime: RuntimeConfig = RuntimeConfig(),
         token_ids: dict[bytes, int] | None = None,
+        split_mode: str = "none",
     ):
         mergeable_ranks = dict(mergeable_ranks)
         special_tokens = dict(special_tokens)
@@ -238,7 +316,9 @@ class Encoding:
         self._engine_config = engine_config
         self._runtime = runtime
         self._mergeable_ranks = mergeable_ranks
-        translated = _translate_rust_class_intersection(pat_str)
+        translated = _translate_rust_class_intersection(
+            _flatten_nested_classes(pat_str)
+        )
         self._native_encoder = None
         native_backend = native(engine_config)
         self._default_threads = (
@@ -280,6 +360,13 @@ class Encoding:
         # Kimi's vocabulary uses Rust-style class intersection
         # (``[\p{Lu}&&[^\p{Han}]]``), which is rewritten for PCRE2.
         self._pat = pcre.compile(translated)
+        # A Split pre-tokenizer with "Isolated" behavior emits the gaps
+        # between matches too.  Patterns that match whitespace (the common
+        # full-coverage tokenizer patterns) have no gaps, so they keep the
+        # native fast path.
+        self._split_isolated = (
+            split_mode == "isolated" and self._pat.search(" ") is None
+        )
         # The tiktoken patterns have no capture groups, so findall() returns
         # the same full-match strings as finditer() on the fast C path.
         self._findall_full_matches = self._pat.groups == 0
@@ -329,6 +416,21 @@ class Encoding:
     ) -> None:
         if start >= end:
             return
+        if self._split_isolated:
+            # A Split pre-tokenizer with "Isolated" behavior emits both the
+            # matches and the gaps between them as separate pieces.
+            position = start
+            for match in self._pat.finditer(text, start, end):
+                if match.start() > position:
+                    output.extend(
+                        self.encode_single_piece(text[position : match.start()])
+                    )
+                if match.end() > match.start():
+                    output.extend(self.encode_single_piece(match.group()))
+                position = match.end()
+            if position < end:
+                output.extend(self.encode_single_piece(text[position:end]))
+            return
         if self._native_encoder is not None:
             output.extend(self._native_encoder.encode_ordinary(text[start:end]))
             return
@@ -374,6 +476,14 @@ class Encoding:
         self, text: list[str], *, threads: int | None = None
     ) -> list[list[int]]:
         threads = self._threads(threads)
+        if self._split_isolated:
+            return map_batch(
+                self.encode_ordinary,
+                text,
+                threads,
+                auto_parallel=False,
+                optimal=self._default_threads,
+            )
         if self._native_encoder is not None:
             return self._native_encoder.encode_batch(text, threads)
         return map_batch(

@@ -109,6 +109,10 @@ tc_bpe *tc_bpe_create(const uint8_t *blob, size_t blob_len,
             return NULL;
         }
     }
+    /* Keep 2u * count and count + 1 from overflowing. */
+    if (count > 0x3fffffffu) {
+        return NULL;
+    }
 
     capacity = 16;
     while (capacity < 2u * count) {

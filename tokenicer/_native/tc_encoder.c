@@ -165,6 +165,18 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
         tc_encoder_free(encoder);
         return NULL;
     }
+    /*
+     * Ids are normally dense (0..count-1).  A sparse id far beyond the
+     * vocabulary size would make the dense decode table enormous, so cap it
+     * instead of letting a crafted graph trigger a multi-gigabyte memset.
+     */
+    if ((size_t)encoder->max_id + 1 > (size_t)count * 16 + 4096) {
+        if (errbuf && errcap) {
+            snprintf(errbuf, errcap, "token id is too large");
+        }
+        tc_encoder_free(encoder);
+        return NULL;
+    }
     {
         size_t id_count = (size_t)encoder->max_id + 1;
         uint32_t max_span = 0;

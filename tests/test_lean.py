@@ -199,3 +199,78 @@ def test_encode_single_token_returns_emitted_id():
     )
     assert encoding.encode_single_token("ab") == 12
     assert encoding.encode_single_piece("ab") == [12]
+
+
+def test_nested_character_class_is_flattened():
+    from tokenicer.engines.tiktoken import _flatten_nested_classes
+
+    assert _flatten_nested_classes(r" ?[^(\s|[.,!?])]+") == r" ?[^(\s|.,!?)]+"
+
+
+def test_split_isolated_emits_the_gaps():
+    from tokenicer.engines.tiktoken import Encoding
+
+    encoding = Encoding(
+        "split",
+        pat_str=r"[a-z]+",
+        mergeable_ranks={b"a": 0, b"b": 1, b",": 2, b" ": 3},
+        special_tokens={},
+        split_mode="isolated",
+    )
+    assert encoding.encode_ordinary("a, b") == [0, 2, 3, 1]
+
+
+def test_sentencepiece_bpe_from_tokenizer_json(tmp_path):
+    graph = {
+        "model": {
+            "type": "BPE",
+            "byte_fallback": False,
+            "unk_token": "<unk>",
+            "vocab": {
+                "<unk>": 0,
+                "\u2581": 1,
+                "a": 2,
+                "b": 3,
+                "\u2581a": 4,
+                "\u2581b": 5,
+            },
+            "merges": ["\u2581 a", "\u2581 b"],
+        },
+        "normalizer": {
+            "type": "Sequence",
+            "normalizers": [
+                {"type": "Prepend", "prepend": "\u2581"},
+                {"type": "Replace", "pattern": {"String": " "}, "content": "\u2581"},
+            ],
+        },
+        "added_tokens": [{"id": 0, "content": "<unk>", "special": True}],
+    }
+    (tmp_path / "tokenizer.json").write_text(json.dumps(graph))
+    (tmp_path / "tokenizer_config.json").write_text("{}")
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("a b", add_special_tokens=False) == [4, 5]
+    assert tokenizer.decode([4, 5]) == "a b"
+
+
+def test_regex_replace_normalizer(tmp_path):
+    graph = {
+        "model": {
+            "type": "BPE",
+            "vocab": {"a": 0, "b": 1, "x": 2},
+            "merges": [],
+        },
+        "normalizer": {
+            "type": "Replace",
+            "pattern": {"Regex": "a+"},
+            "content": "x",
+        },
+        "pre_tokenizer": {
+            "type": "Split",
+            "pattern": {"Regex": r"\S+|\s+"},
+            "behavior": "Isolated",
+        },
+    }
+    (tmp_path / "tokenizer.json").write_text(json.dumps(graph))
+    (tmp_path / "tokenizer_config.json").write_text("{}")
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("aaab", add_special_tokens=False) == [2, 1]
