@@ -160,7 +160,10 @@ current messages, configuration, and keyword arguments.
   their declared normalization and decoding.
   A model-only Llama checkpoint that explicitly requests legacy fast
   tokenization uses the corresponding leading metaspace on compatible
-  identity-normalized BPE models.
+  identity-normalized BPE models. When a compatible model-only checkpoint
+  selects non-legacy fast Llama tokenization and declares added-token IDs,
+  the loader rebuilds the fast Llama pipeline, including its Metaspace
+  pre-tokenizer, matching flags, and byte fallback decoder.
 - `TemplateProcessing`, `BertProcessing`, and `RobertaProcessing`
   post-processors, including
   `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`. A template

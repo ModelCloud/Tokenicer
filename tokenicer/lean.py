@@ -28,10 +28,12 @@ from .engines.sentencepiece import (
     SentencePieceProcessor,
     TrainerSpec,
 )
+from .engines.sentencepiece_model_pb2 import CONTROL
 from .engines.tiktoken import Encoding, _saved_split_can_match_empty
 from .engines.wordpiece import WordPieceProcessor
 from .local_asset import (
     _QWEN_BPE_TOKENIZER_CLASSES,
+    _load_fast_llama_model,
     _load_serialized_graph,
     _load_wordpiece_backend,
     _SerializedTokenizer,
@@ -1288,14 +1290,23 @@ def _local_files(path: str | os.PathLike[str]) -> Path:
 
 def _sentencepiece_checkpoint(
     model_file: Path, config: dict[str, Any], runtime: RuntimeConfig
-) -> SentencePieceProcessor:
+) -> SentencePieceProcessor | _SerializedTokenizer:
     prefix = config.get("add_prefix_space")
-    if (
-        config.get("tokenizer_class") not in ("LlamaTokenizer", "LlamaTokenizerFast")
-        or config.get("use_fast") is not True
-        or config.get("legacy") is not True
-        or (prefix is not None and prefix is not True)
-    ):
+    if config.get("tokenizer_class") not in ("LlamaTokenizer", "LlamaTokenizerFast"):
+        return SentencePieceProcessor(model_file=model_file, runtime=runtime)
+    fast = config.get("use_fast")
+    legacy = config.get("legacy")
+    declarations = config.get("added_tokens_decoder")
+    convert_added = (
+        legacy is False
+        and fast is not False
+        and isinstance(declarations, dict)
+        and bool(declarations)
+    )
+    convert_prefix = (
+        fast is True and legacy is True and (prefix is None or prefix is True)
+    )
+    if not (convert_added or convert_prefix):
         return SentencePieceProcessor(model_file=model_file, runtime=runtime)
 
     payload = model_file.read_bytes()
@@ -1304,17 +1315,31 @@ def _sentencepiece_checkpoint(
     except ValueError as exc:
         raise RuntimeError(f"Failed to parse SentencePiece model: {exc}") from exc
     spec = proto.normalizer_spec
-    if (
+    compatible = (
         proto.trainer_spec.model_type == TrainerSpec.BPE
         and not proto.trainer_spec.treat_whitespace_as_suffix
         and spec.name in ("", "identity")
         and not spec.precompiled_charsmap
         and not spec.normalization_rule_tsv
-        and not spec.add_dummy_prefix
         and not spec.remove_extra_whitespaces
         and spec.escape_whitespaces
         and not proto.denormalizer_spec.precompiled_charsmap
-    ):
+    )
+    if compatible and convert_added:
+        tokenizer = _load_fast_llama_model(
+            proto, declarations, add_prefix_space=prefix is not False
+        )
+        controls = {piece.piece for piece in proto.pieces if piece.type == CONTROL}
+        trainer = proto.trainer_spec
+        for field, piece in (
+            ("bos_token", trainer.bos_piece),
+            ("eos_token", trainer.eos_piece),
+            ("pad_token", trainer.pad_piece),
+        ):
+            if piece in controls:
+                config.setdefault(field, piece)
+        return tokenizer
+    if compatible and convert_prefix and not spec.add_dummy_prefix:
         # The legacy fast Llama converter prepends ▁ and then replaces spaces
         # with ▁. A dummy prefix is equivalent for this model's normalizer.
         spec.add_dummy_prefix = True

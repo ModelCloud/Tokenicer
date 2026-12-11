@@ -211,6 +211,95 @@ def _load_wordpiece_backend(processor, *, added_tokens=None, post_processor=None
     return backend
 
 
+def _load_fast_llama_model(proto, declarations, *, add_prefix_space):
+    """Reconstruct the legacy-disabled Llama fast pipeline from local files."""
+    from .engines.sentencepiece_model_pb2 import CONTROL, USER_DEFINED
+
+    vocab = {piece.piece: index for index, piece in enumerate(proto.pieces)}
+    merges = []
+    for piece in vocab:
+        for split in range(1, len(piece)):
+            left, right = piece[:split], piece[split:]
+            if left in vocab and right in vocab:
+                merges.append([left, right])
+
+    def merge_priority(pair):
+        left, right = pair
+        piece_id = vocab[left + right]
+        # Match the fast converter's stable, score-first ordering.
+        return (
+            -proto.pieces[piece_id].score,
+            -len(left),
+            -len(right),
+            piece_id,
+            vocab[left],
+            vocab[right],
+        )
+
+    merges.sort(key=merge_priority)
+    tokens = {
+        index: {"content": piece.piece, "special": piece.type == CONTROL}
+        for index, piece in enumerate(proto.pieces)
+        if piece.type in (CONTROL, USER_DEFINED)
+    }
+    for key, entry in declarations.items():
+        if (
+            key.isascii()
+            and key.isdecimal()
+            and isinstance(entry, dict)
+            and isinstance(entry.get("content"), str)
+            and entry["content"]
+        ):
+            tokens[int(key)] = entry
+    descriptors = [
+        {
+            "id": token_id,
+            "content": entry["content"],
+            "special": entry.get("special", False),
+            "normalized": entry.get("normalized", False),
+            "single_word": entry.get("single_word", False),
+            "lstrip": entry.get("lstrip", False),
+            "rstrip": entry.get("rstrip", False),
+        }
+        for token_id, entry in sorted(tokens.items())
+    ]
+
+    decoders = [
+        {"type": "Replace", "pattern": {"String": "▁"}, "content": " "},
+        {"type": "ByteFallback"},
+        {"type": "Fuse"},
+    ]
+    if add_prefix_space:
+        decoders.append({"type": "Strip", "content": " ", "start": 1, "stop": 0})
+    graph = {
+        "version": "1.0",
+        "pre_tokenizer": {
+            "type": "Metaspace",
+            "replacement": "▁",
+            "prepend_scheme": "first" if add_prefix_space else "never",
+            "split": False,
+        },
+        "decoder": {"type": "Sequence", "decoders": decoders},
+        "model": {
+            "type": "BPE",
+            "vocab": vocab,
+            "merges": merges,
+            "unk_token": proto.trainer_spec.unk_piece,
+            "fuse_unk": True,
+            "byte_fallback": True,
+        },
+        "added_tokens": descriptors,
+    }
+    tokenizer = _load_serialized_graph(graph, apply_batch_defaults=False)
+    for entry in descriptors:
+        token = entry["content"]
+        if tokenizer._token_to_id(token) != entry["id"]:
+            raise ValueError(
+                f"Tokenicer: added token {token!r} does not occupy ID {entry['id']}"
+            )
+    return tokenizer
+
+
 def load_serialized(tokenizer_file):
     """Load the exact tokenizer.json graph. Only its serialized pipeline is applied."""
     path = Path(tokenizer_file)
