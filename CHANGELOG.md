@@ -68,6 +68,7 @@
 - Preserve BERT special tokens and the reference vocabulary file's line boundaries when loading vocab.txt.
 - Honor saved WordPiece pre-tokenizer and decoder settings through the serialized backend when the lean engine cannot reproduce that pipeline.
 - Honor saved Unigram scores and normalizers over sibling model files, and preserve SentencePiece's leading-whitespace decoding rules.
+- Preserve the saved Unicode tables for WordPiece normalization and BPE property-based splitting while retaining the ASCII lean path.
 - Fix a native-encoder memory-safety bug: a vocabulary id of `UINT32_MAX` wrapped the decode-table size to zero and then wrote past the empty allocation (a segfault reachable from a crafted `tokenizer.json`). The encoder now rejects ids that do not fit the table.
 - Fix `tokenicer.load()` crashing on `*_token_id: null` in `tokenizer_config.json`, on a BPE merge whose result is absent from the vocabulary, and on inline `chat_template` strings (it now compiles the Jinja source stored in the config instead of requiring a `.jinja` path).
 - Read the explicit token ID lists in serialized `TemplateProcessing` declarations, including tokens outside the model vocabulary.
