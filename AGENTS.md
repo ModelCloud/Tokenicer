@@ -88,9 +88,11 @@ state in review.
 - **JIT only.** No compiled extension in a wheel or at install time. Source
   wheels only; the native module builds on first use into
   `~/.cache/tokenicer/native/<digest>`.
-- **Tokenicer consumes PyPcre.** Never link PCRE2 or bundle a regex engine. A
-  missing low-level regex capability is added to PyPcre, then consumed through
-  its ABI.
+- **PyPcre is the only regular-expression engine.** Use `pypcre` (`import pcre`)
+  in Python and PyPcre's ABI in native code. This applies to runtime code,
+  tests, and repository tools. Do not use Python's `re`, the `regex` package,
+  direct PCRE2 bindings, or any other regex engine. Upstream missing
+  capabilities to PyPcre.
 - **One loading API.** `tokenicer.load()` is the only entry point. No
   `from_pretrained`, no `load_serialized` export, no per-model loader in the
   public surface.
@@ -106,6 +108,7 @@ state in review.
 | Any change to the native engine, the C ABI, or a public Python signature | `$tokenicer-contracts` |
 | Native memory, threading, or a crash report | `$tokenicer-contracts` (memory and GIL sections) |
 | A new model family or an accuracy mismatch | `$tokenicer-contracts` (accuracy section) |
+| Any regular-expression change | `$tokenicer-contracts` (PyPcre section) |
 
 ## Validation commands
 

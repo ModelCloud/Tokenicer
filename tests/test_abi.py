@@ -445,7 +445,7 @@ def test_abi_rejects_invalid_arguments(probe):
 
 def test_abi_header_and_module_versions_match():
     """Contract 1: the published header and the live table agree on the version."""
-    import re
+    import pcre
 
     header = (
         Path(__file__).resolve().parent.parent
@@ -453,7 +453,7 @@ def test_abi_header_and_module_versions_match():
         / "include"
         / "tokenicer_abi.h"
     )
-    match = re.search(
+    match = pcre.search(
         r"#define\s+TOKENICER_ABI_VERSION\s+(\d+)", header.read_text(encoding="utf-8")
     )
     assert match is not None

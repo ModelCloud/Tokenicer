@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
+
+import pcre
 
 from .engines.config import RuntimeConfig
 from .engines.sentencepiece import (
@@ -95,7 +96,7 @@ def _apply_normalizer(text: str, node: Any) -> str:
             if "String" in pattern:
                 text = text.replace(pattern["String"], str(step.get("content", "")))
             elif "Regex" in pattern:
-                text = re.sub(str(pattern["Regex"]), str(step.get("content", "")), text)
+                text = pcre.sub(str(pattern["Regex"]), str(step.get("content", "")), text)
             else:
                 raise ValueError(f"Tokenicer: unsupported Replace normalizer: {step}")
         elif kind in ("BertNormalizer", "Precompiled", "ByteLevel"):

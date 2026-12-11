@@ -140,7 +140,7 @@ def test_lean_null_special_token_ids_do_not_crash(tmp_path):
 
 
 def test_lean_inline_chat_template(tmp_path):
-    pytest.importorskip("jinja2")
+    pytest.importorskip("datashoal.chat_templates")
     _write_checkpoint(tmp_path)
     template = (
         "{% for message in messages %}"
@@ -156,7 +156,7 @@ def test_lean_inline_chat_template(tmp_path):
 
 
 def test_encode_chat_renders_and_encodes(tmp_path):
-    pytest.importorskip("jinja2")
+    pytest.importorskip("datashoal.chat_templates")
     _write_checkpoint(tmp_path)
     template = "{% for message in messages %}{{ message['content'] }}{% endfor %}"
     (tmp_path / "tokenizer_config.json").write_text(
@@ -169,6 +169,23 @@ def test_encode_chat_renders_and_encodes(tmp_path):
     assert encode_chat(tokenizer, conversation, special_tokens=False) == (
         tokenizer.encode("ab", special_tokens=False)
     )
+
+
+def test_load_chat_template_renders_a_local_file(tmp_path):
+    pytest.importorskip("datashoal.chat_templates")
+    from tokenicer import load_chat_template
+
+    path = tmp_path / "chat_template.jinja"
+    path.write_text(
+        "{% for message in messages %}{{ message['content'] }}{% endfor %}"
+        "{% if add_generation_prompt %}<assistant>{% endif %}",
+        encoding="utf-8",
+    )
+    template = load_chat_template(path)
+    assert template.render([{"role": "user", "content": "hi"}]) == "hi"
+    assert template.render(
+        [{"role": "user", "content": "hi"}], add_generation_prompt=True
+    ) == "hi<assistant>"
 
 
 def test_lean_ignores_merge_missing_from_vocabulary(tmp_path):

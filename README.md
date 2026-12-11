@@ -16,7 +16,7 @@ TokeNicer is a standalone tokenizer for LLM training and inference. It reads a c
 pip install tokenicer
 ```
 
-The base install covers checkpoint loading, the native SentencePiece and BPE engines, and local chat-template rendering. Add the `moses` extra for BioGPT and XLM vocabularies or `roformer` for RoFormer Chinese word segmentation. XLM also uses language-specific segmenters for Chinese, Japanese and Thai.
+The base install covers checkpoint loading and the native SentencePiece and BPE engines. Use `pip install 'tokenicer[chat]'` on Python 3.11 or newer to render local chat templates through DataShoal. Add the `moses` extra for BioGPT and XLM vocabularies or `roformer` for RoFormer Chinese word segmentation. XLM also uses language-specific segmenters for Chinese, Japanese and Thai.
 
 ## Load and tokenize a batch
 

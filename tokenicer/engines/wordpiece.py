@@ -11,9 +11,10 @@ prefix.  It has no dependency on a tokenizer framework.
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from collections.abc import Iterable, Sequence
+
+import pcre
 
 
 def _is_control(char: str) -> bool:
@@ -187,14 +188,14 @@ class WordPieceProcessor:
             else set(self.special_tokens_set)
         )
         pattern = "|".join(
-            re.escape(token)
+            pcre.escape(token)
             for token in sorted(allowed, key=len, reverse=True)
             if token
         )
         ids: list[int] = []
         if pattern:
             position = 0
-            for match in re.finditer(pattern, text):
+            for match in pcre.finditer(pattern, text):
                 if match.start() > position:
                     ids.extend(self.encode_ordinary(text[position : match.start()]))
                 token_id = self.special_tokens.get(match.group(0))

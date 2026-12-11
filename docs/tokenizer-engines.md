@@ -59,10 +59,11 @@ APIs above.
 ### Render a local chat template
 
 Load the local `.jinja` file once, then render each conversation with the
-compiled template. The renderer uses Jinja's immutable sandbox and accepts
-message dictionaries and JSON-like template variables. Structured image and
-video blocks can produce the placeholder strings expected by a multimodal
-processor.
+compiled template. Install `tokenicer[chat]` on Python 3.11 or newer to use
+DataShoal's bounded, data-only renderer for Jinja-syntax checkpoint templates.
+It accepts message dictionaries and JSON-like template variables. Structured
+image and video blocks can produce the placeholder strings expected by a
+multimodal processor.
 
 ```python
 from tokenicer import load, load_chat_template

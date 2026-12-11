@@ -110,6 +110,13 @@ test in the same change. A contract without a test is a comment.
   chat rendering, and the config objects. No `from_pretrained`, no
   `PreTrainedTokenizerBase`, no framework object in a signature.
 
+## PyPcre-only regular expressions
+
+Use `pypcre` (`import pcre`) in Python and PyPcre's ABI in native code for all
+regular expressions. This applies to runtime code, tests, and tools. Do not use
+Python's `re`, the `regex` package, direct PCRE2 bindings, or any other regex
+engine. Contribute missing capabilities to PyPcre.
+
 ## Validation
 
 ```bash

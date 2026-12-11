@@ -30,6 +30,17 @@ jobs:
       - run: python -m pip install ".[corpus]" pytest sentencepiece==0.2.3 tiktoken==0.14.0
       - run: python -m pytest -q tests/test_engine_corpus_accuracy.py
 
+  chat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install '.[chat]' pytest
+      - run: python -I -c "from importlib.util import find_spec; assert find_spec('jinja2') is None"
+      - run: python -Im pytest -q tests/test_lean.py -k chat
+
   base-wheel:
     runs-on: ubuntu-latest
     strategy:

@@ -2,6 +2,8 @@
 
 ## 0.0.31 (unreleased)
 
+- Delegate parsing and rendering of checkpoint chat templates to DataShoal. The `chat` extra now requires Python 3.11 or newer. Local template loading, rendering, and encoding keep their existing entry points.
+- Use PyPcre for regular expressions in Tokenicer's Python and native code, tests, and tools.
 - Add the repository agent guide (`AGENTS.md`), the `$tokenicer-contracts` skill (`.agents/skills/tokenicer-contracts/`), and `docs/contracts.md`: the eight contracts for C ABI reachability, GIL=0 thread safety, memory safety, bounded retention, accuracy-first, release accuracy, model-scoped normalization, and the Hugging Face file-only boundary. Add `tests/test_abi.py` checks that the header and live table agree on the ABI version and that every advertised capability is present.
 - Add `encode_chat(tokenizer, messages, *, compile=None, special_tokens=True, **options)`, which renders the checkpoint's chat template and encodes the prompt in one call. `render_chat` keeps returning the prompt string.
 - `load()` now also accepts the legacy Qwen2/Dream `vocab.json` + `merges.txt` + `tokenizer_config.json` layout, so callers no longer need `load_qwen_bpe` for a normal checkpoint directory.
