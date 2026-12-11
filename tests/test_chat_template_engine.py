@@ -242,3 +242,22 @@ def test_attribute_set_copies_caller_data():
     context = {"ns": {"n": 0}}
     Template("{% set ns.n = 1 %}{{ ns.n }}").render(context)
     assert context == {"ns": {"n": 0}}
+
+
+@pytest.mark.parametrize("field", ["items", "keys", "values", "get"])
+def test_namespace_fields_are_not_mapping_methods(field):
+    source = "{% set ns = namespace(" + field + "=['x']) %}"
+    source += "{% set ns." + field + " = ['x', 'y'] %}{{ ns." + field + "|length }}"
+    assert Template(source).render() == "2"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ '<a>'|safe|escape }}", "<a>"),
+        ("{{ '<a>'|escape|escape }}", "&lt;a&gt;"),
+        ("{% set html = '<a>'|escape %}{{ html|string|e }}", "&lt;a&gt;"),
+    ],
+)
+def test_escape_preserves_safe_text_marker(source, expected):
+    assert Template(source).render() == expected

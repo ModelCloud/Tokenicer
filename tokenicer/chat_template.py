@@ -102,12 +102,16 @@ class _Macro:
         frame = dict(parent)
         extra_args = tuple(args[len(self.params) :])
         if extra_args and "varargs" not in self.captures:
-            raise TypeError(f"macro {self.name!r} takes no more than {len(self.params)} arguments")
+            raise TypeError(
+                f"macro {self.name!r} takes no more than {len(self.params)} arguments"
+            )
         extra_kwargs = dict(kwargs)
         for param in self.params[len(args) :]:
             extra_kwargs.pop(param, None)
         if extra_kwargs and "kwargs" not in self.captures:
-            raise TypeError(f"macro {self.name!r} received unexpected keyword arguments")
+            raise TypeError(
+                f"macro {self.name!r} received unexpected keyword arguments"
+            )
         for index, param in enumerate(self.params):
             if index < len(args):
                 frame[param] = args[index]
@@ -140,6 +144,14 @@ class _BoundMethod:
         return getattr(self.obj, self.name)(*args, **kwargs)
 
 
+class _Namespace(dict):
+    """Internal template state with attribute names owned by the template."""
+
+
+class _SafeText(str):
+    """Internal text already marked safe or escaped by a filter."""
+
+
 _STRING_METHODS = frozenset(
     {
         "strip",
@@ -168,7 +180,7 @@ def _to_text(value):
     if value is UNDEFINED:
         return ""
     kind = type(value)
-    if kind is str:
+    if kind in (str, _SafeText):
         return value
     if value is None or kind in (bool, int, float):
         return str(value)
@@ -184,7 +196,7 @@ def _check_json(value):
     while stack:
         current = stack.pop()
         kind = type(current)
-        if current is None or kind in (str, bool, int, float):
+        if current is None or kind in (str, _SafeText, bool, int, float):
             continue
         if kind in (list, tuple):
             stack.extend(current)
@@ -211,6 +223,8 @@ def _get_attr(obj, name):
         return UNDEFINED
     if isinstance(obj, _Loop):
         return obj.get(name)
+    if type(obj) is _Namespace:
+        return obj.get(name, UNDEFINED)
     if isinstance(obj, dict):
         if name in _MAPPING_METHODS:
             return _BoundMethod(obj, name)
@@ -230,7 +244,7 @@ def _get_item(obj, key):
     if obj is UNDEFINED:
         return UNDEFINED
     kind = type(obj)
-    if kind not in (dict, list, tuple, str):
+    if kind not in (dict, _Namespace, list, tuple, str, _SafeText):
         return UNDEFINED
     try:
         return obj[key]
@@ -972,7 +986,9 @@ def _filter_unique(value, case_sensitive=False, attribute=None):
 
 
 def _filter_escape(value):
-    return (
+    if type(value) is _SafeText:
+        return value
+    return _SafeText(
         html_escape(_to_text(value))
         .replace("&quot;", "&#34;")
         .replace("&#x27;", "&#39;")
@@ -998,7 +1014,7 @@ _FILTERS = {
     "length": lambda value: 0 if value is UNDEFINED else len(value),
     "count": lambda value: 0 if value is UNDEFINED else len(value),
     "string": _to_text,
-    "safe": lambda value: value,
+    "safe": lambda value: _SafeText(_to_text(value)),
     "e": _filter_escape,
     "escape": _filter_escape,
     "upper": lambda value: _to_text(value).upper(),
@@ -1078,7 +1094,7 @@ _TESTS = {
 
 
 def _namespace(**fields):
-    return dict(fields)
+    return _Namespace(fields)
 
 
 def _raise_exception(message=""):
@@ -1634,7 +1650,12 @@ def _compile_block(nodes):
             captures = _macro_captures(node[4], params)
 
             def run_macro(
-                frame, out, name=name, params=params, defaults=defaults, body=body,
+                frame,
+                out,
+                name=name,
+                params=params,
+                defaults=defaults,
+                body=body,
                 captures=captures,
             ):
                 frame[name] = _Macro(name, params, defaults, body, captures)

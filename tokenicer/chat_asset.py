@@ -74,11 +74,15 @@ def load_chat_template(template_file):
         raise ValueError(
             "Tokenicer: expected an explicit local .jinja chat template file"
         )
+    return compile_chat_template(_read_template_source(path))
+
+
+def _read_template_source(path):
     with path.open("rb") as handle:
         source = handle.read(_MAX_TEMPLATE_BYTES + 1)
     if len(source) > _MAX_TEMPLATE_BYTES:
         raise ValueError("Tokenicer: chat template source exceeds 1 MiB")
-    return compile_chat_template(source.decode("utf-8"))
+    return source.decode("utf-8")
 
 
 # Retain at most 16 compiled sources across tokenizers, with no tokenizer or
@@ -90,7 +94,7 @@ def _cached_checkpoint_template(source_or_path, file_version=None):
     return load_chat_template(source_or_path)
 
 
-def _checkpoint_template(source, directory):
+def _checkpoint_template_path(source, directory):
     if source.endswith(".jinja") and not any(
         tag in source for tag in ("{{", "{%", "{#")
     ):
@@ -100,6 +104,18 @@ def _checkpoint_template(source, directory):
             raise ValueError(
                 f"Tokenicer: expected a regular chat template file: {path}"
             )
+        return path, info
+    return None, None
+
+
+def _checkpoint_source(source, directory):
+    path, _ = _checkpoint_template_path(source, directory)
+    return _read_template_source(path) if path is not None else source
+
+
+def _checkpoint_template(source, directory):
+    path, info = _checkpoint_template_path(source, directory)
+    if path is not None:
         version = (
             info.st_dev,
             info.st_ino,

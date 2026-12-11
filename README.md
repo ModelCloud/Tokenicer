@@ -38,7 +38,9 @@ string. `encode_chat(tokenizer, messages, special_tokens=False)` renders and
 encodes it in one call. Both forward extra options (for example
 `add_generation_prompt`) to the tokenizer's own chat formatter. Applications
 can pass `compile=` with a compatible compiler to render simple, single-line
-text templates; everything else uses the tokenizer's chat formatter.
+text templates from a local checkpoint or an external tokenizer. Otherwise,
+the helpers use the tokenizer's chat formatter and request prompt text from
+formatters with a `tokenize` option.
 
 ## Features
 

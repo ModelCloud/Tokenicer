@@ -1472,3 +1472,49 @@ def test_bpe_ordinary_added_tokens_match_serialized_graph(tmp_path):
     batch = tokenizer(texts, padding=True)
     assert batch["input_ids"] == [row.ids for row in expected]
     assert batch["attention_mask"] == [row.attention_mask for row in expected]
+
+
+@pytest.mark.parametrize("source_in_file", [False, True])
+def test_render_chat_uses_supplied_compiler_for_local_checkpoint(tmp_path, source_in_file):
+    from tokenicer import render_chat
+
+    _write_checkpoint(tmp_path)
+    source = "{{ messages[0].content }}"
+    if source_in_file:
+        (tmp_path / "chat_template.jinja").write_text(source)
+    else:
+        (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": source}))
+    messages = [{"role": "user", "content": "hi"}]
+    calls = []
+
+    class Compiled:
+        def render(self, **context):
+            assert context["messages"] == messages
+            return "custom"
+
+    def compiler(text):
+        calls.append(text)
+        return Compiled()
+
+    assert render_chat(load(tmp_path), messages, compile=compiler) == "custom"
+    assert calls == [source]
+
+
+def test_chat_helpers_request_text_and_forward_external_encode_options():
+    from tokenicer import encode_chat, render_chat
+
+    class ExternalTokenizer:
+        def apply_chat_template(self, messages, *, tokenize=True, add_generation_prompt=False):
+            if tokenize:
+                return {"input_ids": [1]}
+            return messages[0]["content"] + ("!" if add_generation_prompt else "")
+
+        def encode(self, text, *, add_special_tokens=True):
+            assert isinstance(text, str)
+            return [0, 1] if add_special_tokens else [1]
+
+    tokenizer = ExternalTokenizer()
+    messages = [{"role": "user", "content": "hi"}]
+    assert render_chat(tokenizer, messages, add_generation_prompt=True) == "hi!"
+    assert encode_chat(tokenizer, messages, special_tokens=False) == [1]
+    assert encode_chat(tokenizer, messages, special_tokens=True) == [0, 1]
