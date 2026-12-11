@@ -54,3 +54,14 @@ jobs:
       - run: python -m pip install .
       - run: python -I tests/standalone_native_wheel_smoke.py
 
+
+  windows-native-workers:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify native Windows batch scheduling and the piece cache
+        shell: pwsh
+        run: |
+          gcc -std=c11 -I tokenicer/_native tests/windows_native_probe.c tokenicer/_native/tc_parallel.c tokenicer/_native/tc_cache.c -o windows_native_probe.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\windows_native_probe.exe
