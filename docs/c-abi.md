@@ -25,7 +25,7 @@ if (api == NULL) {
     Py_DECREF(capsule);
     return NULL;
 }
-if (api->version != TOKENICER_ABI_VERSION) {
+if (api->version < TOKENICER_ABI_VERSION) {
     Py_DECREF(capsule);
     PyErr_SetString(PyExc_RuntimeError, "incompatible Tokenicer ABI version");
     return NULL;
@@ -60,6 +60,14 @@ api->destroy(enc);
 
 `create` copies every buffer, so the caller may free them immediately.
 
+### Pre-split pieces (ABI v2)
+
+Call `encode_single_piece(enc, piece, length, &out)` when the caller has
+already identified a single pre-tokenizer piece. It runs the BPE merge engine
+on the supplied bytes without splitting them or requiring valid UTF-8.
+The output appends to a zero-initialized or existing ABI buffer. Release it
+with `buffer_free` when finished. A zero-length piece is a no-op.
+
 ### Batches
 
 ```c
@@ -81,6 +89,7 @@ workers across batches.
 | --- | --- | --- |
 | `create` | encoder | `NULL`, message in `errbuf` |
 | `encode` | `0` | `-1` OOM, `-2` unrepresentable span |
+| `encode_single_piece` | `0` | `-1` bad args or insufficient storage, `-2` unrepresentable span |
 | `encode_batch` | `0` | `-1` OOM, `-2` unrepresentable span |
 | `decode` | `0`, `*out_len` set | `-1` bad args, `-2` unknown id, `-3` short buffer |
 
@@ -109,6 +118,10 @@ identity. No call requires the GIL.
 `TOKENICER_ABI_VERSION` increments when the struct layout or a function
 contract changes. Consumers must compare `api->version` before use. New
 functions are appended to the struct; the existing prefix keeps its meaning.
+
+ABI v2 appends `encode_single_piece` and preserves the ABI v1 fields and
+their meaning. Use a minimum-version check for the newest entry you call.
+Consumers that require an exact version must update that check for v2.
 
 ## Fuzzing
 

@@ -16,8 +16,8 @@ import sys
 import sysconfig
 import textwrap
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -310,10 +310,12 @@ _PROBE = textwrap.dedent(
     }
 
     static void destroy_piece_encoder(PyObject *capsule) {
-        const TokenicerApi *api = PyCapsule_GetContext(capsule);
+        PyObject *abi_capsule = PyCapsule_GetContext(capsule);
+        const TokenicerApi *api = get_api(abi_capsule);
         tokenicer_encoder *encoder =
             PyCapsule_GetPointer(capsule, "tokenicer.test_encoder");
         api->destroy(encoder);
+        Py_DECREF(abi_capsule);
     }
 
     static PyObject *probe_piece_encoder(PyObject *self, PyObject *capsule) {
@@ -337,12 +339,13 @@ _PROBE = textwrap.dedent(
         }
         handle = PyCapsule_New(encoder, "tokenicer.test_encoder", NULL);
         if (handle == NULL ||
-            PyCapsule_SetContext(handle, (void *)api) < 0 ||
+            PyCapsule_SetContext(handle, capsule) < 0 ||
             PyCapsule_SetDestructor(handle, destroy_piece_encoder) < 0) {
             Py_XDECREF(handle);
             api->destroy(encoder);
             return NULL;
         }
+        Py_INCREF(capsule);
         return handle;
     }
 
@@ -359,9 +362,12 @@ _PROBE = textwrap.dedent(
         if (!PyArg_ParseTuple(args, "OSS", &capsule, &first, &second)) {
             return NULL;
         }
-        api = PyCapsule_GetContext(capsule);
         encoder = PyCapsule_GetPointer(capsule, "tokenicer.test_encoder");
-        if (encoder == NULL || api == NULL) {
+        if (encoder == NULL) {
+            return NULL;
+        }
+        api = get_api(PyCapsule_GetContext(capsule));
+        if (api == NULL) {
             return NULL;
         }
         first_length = (size_t)PyBytes_GET_SIZE(first);
@@ -587,6 +593,8 @@ def test_abi_empty_batch_has_terminal_offset(probe):
 
 def test_abi_encodes_pre_split_pieces(probe):
     encoder = probe.piece_encoder(tokenicer.abi())
+    split, _, _ = probe.roundtrip(tokenicer.abi(), ".", *_vocabulary(), ["ab"], 1)
+    assert split == [[0, 1]]
     assert probe.piece(encoder, b"", b"") == (0, [])
     assert probe.piece(encoder, b"ab", b"\xff") == (0, [19, 9])
     assert probe.piece(encoder, b"ab", b"a?") == (-2, [19])

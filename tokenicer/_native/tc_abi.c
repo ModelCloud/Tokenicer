@@ -37,8 +37,10 @@ static void tc_abi_destroy(tokenicer_encoder *encoder) {
     tc_encoder_free((tc_encoder *)encoder);
 }
 
-static int tc_abi_encode(const tokenicer_encoder *encoder, const uint8_t *text,
-                         size_t length, tokenicer_buffer *out) {
+static int tc_abi_append(const tokenicer_encoder *encoder, const uint8_t *text,
+                         size_t length, tokenicer_buffer *out,
+                         int (*encode)(const tc_encoder *, const uint8_t *,
+                                       size_t, tc_buffer *)) {
     tc_buffer buffer;
     int grow;
     int result;
@@ -51,14 +53,20 @@ static int tc_abi_encode(const tokenicer_encoder *encoder, const uint8_t *text,
         return -1;
     }
 
+    if (length == 0) {
+        return 0;
+    }
+
     /* Each input byte produces at most one ID. If that allowance needs more
      * storage, keep the caller's original allocation until encoding succeeds. */
     grow = length > out->capacity - out->length;
     buffer.ids = grow ? NULL : out->ids;
     buffer.length = out->length;
     buffer.capacity = grow ? 0 : out->capacity;
-    result = tc_encode_ordinary((const tc_encoder *)encoder, text, length,
-                                &buffer);
+    if (grow && tc_buffer_reserve(&buffer, buffer.length + length) != 0) {
+        return -1;
+    }
+    result = encode((const tc_encoder *)encoder, text, length, &buffer);
     if (result != 0) {
         if (grow) {
             tc_buffer_free(&buffer);
@@ -75,6 +83,17 @@ static int tc_abi_encode(const tokenicer_encoder *encoder, const uint8_t *text,
     }
     out->length = buffer.length;
     return 0;
+}
+
+static int tc_abi_encode(const tokenicer_encoder *encoder, const uint8_t *text,
+                         size_t length, tokenicer_buffer *out) {
+    return tc_abi_append(encoder, text, length, out, tc_encode_ordinary);
+}
+
+static int tc_abi_encode_single_piece(const tokenicer_encoder *encoder,
+                                     const uint8_t *piece, size_t length,
+                                     tokenicer_buffer *out) {
+    return tc_abi_append(encoder, piece, length, out, tc_encode_single_piece);
 }
 
 static int tc_abi_encode_batch(const tokenicer_encoder *encoder,
@@ -130,6 +149,7 @@ static const TokenicerApi tc_abi = {
     tc_abi_batch_free,
     tc_abi_max_id,
     tc_abi_default_threads,
+    tc_abi_encode_single_piece,
 };
 
 const TokenicerApi *tc_abi_table(void) {
