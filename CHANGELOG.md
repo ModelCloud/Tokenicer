@@ -44,6 +44,7 @@
 
 - Ship the changelog, documentation linked by the README, and native-engine diagrams in the source distribution.
 - Fix the benchmark guide link in source archives.
+- Use absolute banner and documentation links in the README displayed on PyPI.
 - Prefer versioned tokenizer graphs over sibling vocabularies and model files. Preserve saved Split and Replace behavior, including unknown symbols in sparse BPE vocabularies.
 - Apply serialized post-processors once and preserve repeated or empty input slots with special tokens disabled.
 - Preserve all boundary tokens emitted by composed post-processors when truncating a checkpoint batch.
