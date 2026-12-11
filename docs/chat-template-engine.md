@@ -83,9 +83,8 @@ code. That is why compilation is cheap: there is no code-generation step.
 python benchmarks/chat_template.py /path/to/model/dir
 ```
 
-## Fallback
+## Unsupported templates
 
-`compile_chat_template` uses the native engine first. If the template uses a
-construct outside the subset and the `chat` extra is installed, it falls back
-to a sandboxed Jinja2 environment. Without the extra it raises `Unsupported`
-with an actionable message.
+`compile_chat_template` raises `Unsupported` when a template uses a construct
+outside the subset. There is no Jinja2 fallback: Jinja2 is not a dependency of
+Tokenicer.

@@ -5,8 +5,7 @@
 
 The engine in :mod:`tokenicer.chat_template` covers the Jinja2 subset that the
 chat templates of gptqmodel's model families use.  A template outside that
-subset raises :class:`Unsupported`; when the optional ``chat`` extra is
-installed, such a template falls back to a full Jinja2 environment.
+subset raises :class:`Unsupported`.
 """
 
 from pathlib import Path
@@ -52,83 +51,17 @@ class _ChatTemplate:
         )
 
 
-def _jinja_environment():
-    """Build the optional full-Jinja2 fallback environment."""
-    import json
-    import re
-    from datetime import datetime
-    from importlib.metadata import version
-
-    from jinja2 import TemplateError as JinjaTemplateError
-    from jinja2 import nodes
-    from jinja2.ext import Extension, loopcontrols
-    from jinja2.sandbox import ImmutableSandboxedEnvironment
-    from jinja2.utils import Namespace
-
-    release = re.fullmatch(
-        r"(\d+)\.(\d+)\.(\d+)(?:\.post\d+)?(?:\+.*)?", version("Jinja2")
-    )
-    if release is None or tuple(map(int, release.groups())) < (3, 1, 6):
-        raise ImportError("Tokenicer chat templates require Jinja2>=3.1.6")
-
-    class Generation(Extension):
-        tags = {"generation"}  # noqa: RUF012 - Jinja2 extension protocol
-
-        def parse(self, parser):
-            lineno = next(parser.stream).lineno
-            body = parser.parse_statements(["name:endgeneration"], drop_needle=True)
-            return nodes.CallBlock(
-                self.call_method("render_body"), [], [], body
-            ).set_lineno(lineno)
-
-        def render_body(self, caller):
-            return caller()
-
-    def namespace(*args, **fields):
-        return Namespace(**dict(*args, **fields))
-
-    def raise_exception(message=""):
-        raise JinjaTemplateError(message)
-
-    def tojson(
-        value, ensure_ascii=False, indent=None, separators=None, sort_keys=False
-    ):
-        return json.dumps(
-            value,
-            ensure_ascii=ensure_ascii,
-            indent=indent,
-            separators=separators,
-            sort_keys=sort_keys,
-        )
-
-    env = ImmutableSandboxedEnvironment(
-        trim_blocks=True, lstrip_blocks=True, extensions=[Generation, loopcontrols]
-    )
-    env.globals.update(
-        namespace=namespace,
-        raise_exception=raise_exception,
-        strftime_now=lambda fmt: datetime.now().strftime(fmt),
-    )
-    env.filters["tojson"] = tojson
-    return env
-
-
 def compile_chat_template(source):
     """Compile an inline Jinja-syntax checkpoint template."""
     if type(source) is not str or not source:
         raise ValueError("Tokenicer: chat template must be a non-empty string")
     try:
         return _ChatTemplate(Template(source))
-    except Unsupported:
-        pass
-    try:
-        environment = _jinja_environment()
-    except ImportError as exc:
+    except Unsupported as exc:
         raise Unsupported(
-            "Tokenicer: this chat template uses a construct outside the native "
-            "subset; install Tokenicer with the chat extra for the Jinja2 fallback"
+            "Tokenicer: this chat template uses a construct outside the "
+            "supported subset"
         ) from exc
-    return _ChatTemplate(environment.from_string(source))
 
 
 def load_chat_template(template_file):
