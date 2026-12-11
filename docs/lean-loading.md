@@ -93,7 +93,8 @@ current messages, configuration, and keyword arguments.
   Split regexes run within each ordinary text span between recognized
   special tokens, so anchors and lookarounds see the span's own boundaries.
   String patterns match literal delimiters. Versioned regexes with dialect-sensitive
-  anchors, whitespace escapes, or multiline flags use the serialized pipeline.
+  anchors, whitespace escapes, multiline flags, or potentially empty matches
+  use the serialized pipeline to preserve the saved match boundaries.
   Graphs with other Split behaviors,
   additional pre-tokenization stages, ordinary added tokens, matching flags,
   unknown-token rules, `ignore_merges`, custom decoders, or an explicitly

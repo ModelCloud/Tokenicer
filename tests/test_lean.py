@@ -254,6 +254,33 @@ def test_nfc_bpe_with_raw_specials_keeps_saved_model_options(tmp_path, model_opt
         ).ids
 
 
+@pytest.mark.parametrize("behavior", ["removed", "isolated"])
+@pytest.mark.parametrize("pattern", [r"(?=a)|a", r"\b|a", r"a*?"])
+def test_saved_split_advances_after_empty_match(tmp_path, behavior, pattern):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab["ab"] = len(vocab)
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(pattern), behavior=behavior),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    loaded = load(tmp_path)
+
+    texts = ["", "a", "aab", "cab", " aab", "éab", "a😀ab"]
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    assert [loaded.encode(text) for text in texts] == expected
+    assert loaded(texts)["input_ids"] == expected
+    assert [loaded.decode(ids) for ids in expected] == [
+        reference.decode(ids) for ids in expected
+    ]
+
+
 def test_bpe_split_then_bytelevel_applies_prefix_space_per_piece(tmp_path):
     vocab = {"a": 0, "Ġ": 1, "Ġa": 2, "b": 3, "Ġb": 4, ".": 5, "Ġ.": 6}
     merges = [("Ġ", "a"), ("Ġ", "b"), ("Ġ", ".")]
