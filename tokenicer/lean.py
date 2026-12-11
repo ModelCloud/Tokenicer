@@ -419,11 +419,11 @@ def _post_processor(graph: dict[str, Any], vocab: dict[str, int] | None = None):
     kind = node.get("type")
     if kind == "TemplateProcessing":
         return _template_post_processor(node, vocab)
-    if kind == "RobertaProcessing":
+    if kind in ("BertProcessing", "RobertaProcessing"):
         cls = node.get("cls")
         sep = node.get("sep")
 
-        def roberta(ids: list[int]) -> list[int]:
+        def add_boundaries(ids: list[int]) -> list[int]:
             output: list[int] = []
             if isinstance(cls, (list, tuple)) and len(cls) == 2:
                 output.append(int(cls[1]))
@@ -432,7 +432,7 @@ def _post_processor(graph: dict[str, Any], vocab: dict[str, int] | None = None):
                 output.append(int(sep[1]))
             return output
 
-        return roberta
+        return add_boundaries
     return None
 
 
@@ -483,7 +483,6 @@ def _wordpiece_encoding(
     bert_defaults = bool(normalizer)
     special = _special_tokens(graph, config)
     decoder = graph.get("decoder") or {}
-    post_processor = graph.get("post_processor")
     return WordPieceProcessor(
         vocab,
         unk_token=str(model.get("unk_token", "[UNK]")),
@@ -496,12 +495,7 @@ def _wordpiece_encoding(
             normalizer.get("handle_chinese_chars", bert_defaults)
         ),
         special_tokens=special,
-        post_processor=(
-            _template_post_processor(post_processor, vocab)
-            if isinstance(post_processor, dict)
-            and post_processor.get("type") == "TemplateProcessing"
-            else None
-        ),
+        post_processor=_post_processor(graph, vocab),
         cleanup=bool(decoder.get("cleanup", True)),
     )
 
