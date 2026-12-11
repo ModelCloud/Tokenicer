@@ -17,7 +17,8 @@ from .chat_template import Template, TemplateError, Unsupported
 
 _MAX_TEMPLATE_BYTES = 1 << 20
 _MAX_CACHED_INLINE_CHARS = 1 << 16
-_MAX_CACHED_SOURCE_BYTES = 1 << 16
+_MAX_COMPILER_SOURCE_CHARS = 1 << 14
+_MAX_COMPILER_SOURCE_BYTES = 4 * _MAX_COMPILER_SOURCE_CHARS
 
 __all__ = [
     "TemplateError",
@@ -123,9 +124,11 @@ def _checkpoint_source(source, directory):
     path, info = _checkpoint_template_path(source, directory)
     if path is None:
         return source
-    if info.st_size <= _MAX_CACHED_SOURCE_BYTES:
-        return _cached_checkpoint_source(path, _template_file_version(info))
-    return _read_template_source(path)
+    # A UTF-8 character uses at most four bytes. Larger files can only use
+    # the tokenizer's own formatter, which caches the compiled template.
+    if info.st_size > _MAX_COMPILER_SOURCE_BYTES:
+        return None
+    return _cached_checkpoint_source(path, _template_file_version(info))
 
 
 def _checkpoint_template(source, directory):

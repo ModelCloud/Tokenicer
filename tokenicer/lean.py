@@ -1380,7 +1380,7 @@ class LeanTokenizer:
             raise TypeError("Tokenicer: checkpoint does not declare a chat template")
         return template_file
 
-    def _chat_template_source(self) -> str:
+    def _chat_template_source(self) -> str | None:
         from .chat_asset import _checkpoint_source
 
         return _checkpoint_source(self._chat_template_name(), self._checkpoint_dir)

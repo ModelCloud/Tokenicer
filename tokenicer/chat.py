@@ -9,6 +9,7 @@ from types import MethodType
 
 import pcre
 
+from .chat_asset import _MAX_COMPILER_SOURCE_CHARS
 from .chat_template import Unsupported
 
 
@@ -57,7 +58,7 @@ def _plain_text(tokenizer, conversation, compiler, options):
     )
     if (
         type(source) is not str
-        or len(source) > 16384
+        or len(source) > _MAX_COMPILER_SOURCE_CHARS
         or source != source.lstrip()
         or any(char.isspace() and char not in " \t" for char in source)
         or _RESERVED.search(source)

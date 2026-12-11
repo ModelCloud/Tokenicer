@@ -885,10 +885,12 @@ class _Parser:
         return ("macro", name[1], params, defaults, body)
 
 
-def _filter_tojson(value, indent=None, separators=None, sort_keys=False):
+def _filter_tojson(
+    value, indent=None, separators=None, sort_keys=False, *, ensure_ascii=False
+):
     return json.dumps(
         value,
-        ensure_ascii=False,
+        ensure_ascii=ensure_ascii,
         indent=indent,
         separators=separators,
         sort_keys=sort_keys,

@@ -16,6 +16,7 @@ import pytest
 
 from tokenicer.chat_template import Template, TemplateError, Unsupported
 
+
 _MODEL_DIR = Path(os.environ.get("TOKENICER_MODEL_DIR", "/monster/data/model"))
 
 
@@ -66,7 +67,9 @@ def test_engine_matches_jinja2_on_model_templates(monkeypatch):
 
     from tokenicer import chat_template as engine
 
-    fixed = lambda fmt: "FIXED"
+    def fixed(fmt):
+        return "FIXED"
+
     monkeypatch.setitem(engine._BUILTINS, "strftime_now", fixed)
 
     environment = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
@@ -75,9 +78,16 @@ def test_engine_matches_jinja2_on_model_templates(monkeypatch):
         TemplateError(message)
     )
     environment.globals["strftime_now"] = fixed
-    environment.filters["tojson"] = lambda value, **kw: json.dumps(
-        value, ensure_ascii=False, **kw
-    )
+    def tojson(value, ensure_ascii=False, indent=None, separators=None, sort_keys=False):
+        return json.dumps(
+            value,
+            ensure_ascii=ensure_ascii,
+            indent=indent,
+            separators=separators,
+            sort_keys=sort_keys,
+        )
+
+    environment.filters["tojson"] = tojson
     contexts = [
         {
             "messages": [{"role": "user", "content": "Hello"}],
@@ -91,6 +101,23 @@ def test_engine_matches_jinja2_on_model_templates(monkeypatch):
                 {"role": "user", "content": "How are you?"},
             ],
             "add_generation_prompt": False,
+        },
+        {
+            "messages": [{"role": "user", "content": "Find 東京."}],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "search",
+                        "description": "Look up a place",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"name": {"type": "string"}},
+                        },
+                    },
+                },
+            ],
+            "add_generation_prompt": True,
         },
     ]
     checked = 0
