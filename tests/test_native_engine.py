@@ -130,6 +130,22 @@ def test_allowed_special_prefix_survives_a_longer_excluded_match():
     assert encoding.encode("<x>y", allowed_special="all") == [257]
 
 
+def test_allow_all_reuses_the_registered_special_matcher():
+    class SpecialVocabulary(frozenset):
+        def intersection(self, other):
+            pytest.fail("allowing all special tokens must not copy the vocabulary")
+
+    encoding = Encoding(
+        "all-specials",
+        pat_str=r"(?s).",
+        mergeable_ranks={b"x": 120},
+        special_tokens={"<x>": 256},
+    )
+    encoding._all_special_tokens = SpecialVocabulary(encoding._all_special_tokens)
+
+    assert encoding.encode("<x>", allowed_special="all") == [256]
+
+
 def test_native_decode_supports_reentrant_error_handler():
     import codecs
 

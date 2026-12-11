@@ -627,12 +627,9 @@ class Encoding:
 
     def _encode(self, text: str, allowed_special) -> list[int]:
         output: list[int] = []
-        allowed = self._all_special_tokens.intersection(allowed_special)
-        pattern = (
-            self._special_regex
-            if allowed == self._all_special_tokens
-            else _special_regex(allowed)
-        )
+        pattern = self._special_regex
+        if allowed_special is not self._all_special_tokens:
+            pattern = _special_regex(self._all_special_tokens.intersection(allowed_special))
         if pattern is None:
             self._encode_ordinary_range(text, 0, len(text), output)
             return output
