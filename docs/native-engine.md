@@ -246,6 +246,12 @@ their own integer objects to avoid contention on shared reference counts.
 For batches of at least 4,096 IDs those callers reuse repeated integers
 within the current batch through a 1,024-slot table on the stack.
 
+On CPython 3.13 and newer, small serial decode batches can collect up to
+512 ordinary token IDs across up to 16 rows and decode them in one native
+call. The call detaches from Python once and stages up to 2 KiB of decoded
+UTF-8 on the stack. Special IDs, nonstandard input objects, custom error
+modes, and requests that exceed either buffer use the ordinary decoder.
+
 On systems using the interpreted regex fallback for long generic inputs, a
 mixed batch still uses native batching for runs of short rows. Automatic
 Python worker selection on Linux reads topology only until it reaches the

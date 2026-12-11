@@ -818,6 +818,111 @@ static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
     return output;
 }
 
+#if PY_VERSION_HEX >= 0x030D0000 && !defined(Py_LIMITED_API)
+#define TC_SMALL_DECODE_ROWS 16u
+#define TC_SMALL_DECODE_IDS 512u
+
+static size_t tc_read_small_ids(PyObject *row, uint32_t *ids, size_t capacity) {
+    int list = PyList_CheckExact(row);
+    if (!list && !PyTuple_CheckExact(row)) {
+        return SIZE_MAX;
+    }
+
+    size_t count;
+    size_t i = 0;
+    Py_BEGIN_CRITICAL_SECTION(row);
+    count = (size_t)(list ? PyList_GET_SIZE(row) : PyTuple_GET_SIZE(row));
+    if (count <= capacity) {
+        for (; i < count; i++) {
+            PyObject *item =
+                list ? PyList_GET_ITEM(row, i) : PyTuple_GET_ITEM(row, i);
+            if (!PyLong_CheckExact(item) ||
+                !PyUnstable_Long_IsCompact((PyLongObject *)item)) {
+                break;
+            }
+            Py_ssize_t id = PyUnstable_Long_CompactValue((PyLongObject *)item);
+            if (id < 0 || (size_t)id > UINT32_MAX) {
+                break;
+            }
+            ids[i] = (uint32_t)id;
+        }
+    }
+    Py_END_CRITICAL_SECTION();
+    return i == count ? count : SIZE_MAX;
+}
+
+static PyObject *TcEncoder_decode_small_batch(TcEncoderObject *self,
+                                              PyObject *rows) {
+    uint32_t ids[TC_SMALL_DECODE_IDS];
+    uint8_t bytes[4 * TC_SMALL_DECODE_IDS];
+    size_t input_offsets[TC_SMALL_DECODE_ROWS + 1] = {0};
+    size_t output_offsets[TC_SMALL_DECODE_ROWS + 1] = {0};
+    Py_ssize_t count, i;
+
+    if (PyList_CheckExact(rows)) {
+        /* Copy a bounded number of row references before inspecting them. */
+        rows = PyList_GetSlice(rows, 0, TC_SMALL_DECODE_ROWS + 1);
+        if (rows == NULL) {
+            return NULL;
+        }
+    } else if (PyTuple_CheckExact(rows)) {
+        Py_INCREF(rows);
+    } else {
+        Py_RETURN_NONE;
+    }
+
+    count = PySequence_Fast_GET_SIZE(rows);
+    if (self->encoder == NULL || count > TC_SMALL_DECODE_ROWS) {
+        Py_DECREF(rows);
+        Py_RETURN_NONE;
+    }
+    for (i = 0; i < count; i++) {
+        size_t start = input_offsets[i];
+        size_t length = tc_read_small_ids(PySequence_Fast_GET_ITEM(rows, i),
+                                          ids + start, TC_SMALL_DECODE_IDS - start);
+        if (length == SIZE_MAX) {
+            Py_DECREF(rows);
+            Py_RETURN_NONE;
+        }
+        input_offsets[i + 1] = start + length;
+    }
+    Py_DECREF(rows);
+
+    Py_BEGIN_ALLOW_THREADS
+    for (i = 0; i < count; i++) {
+        size_t start = output_offsets[i];
+        size_t length;
+        if (tc_encoder_decode_into(self->encoder, ids + input_offsets[i],
+                                   input_offsets[i + 1] - input_offsets[i],
+                                   bytes + start, sizeof(bytes) - start,
+                                   &length, NULL) != 0) {
+            break;
+        }
+        output_offsets[i + 1] = start + length;
+    }
+    Py_END_ALLOW_THREADS
+    if (i != count) {
+        Py_RETURN_NONE;
+    }
+
+    PyObject *result = PyList_New(count);
+    if (result == NULL) {
+        return NULL;
+    }
+    for (i = 0; i < count; i++) {
+        PyObject *text = PyUnicode_DecodeUTF8(
+            (const char *)bytes + output_offsets[i],
+            (Py_ssize_t)(output_offsets[i + 1] - output_offsets[i]), "replace");
+        if (text == NULL) {
+            Py_DECREF(result);
+            return NULL;
+        }
+        PyList_SET_ITEM(result, i, text);
+    }
+    return result;
+}
+#endif
+
 static PyMethodDef TcEncoder_methods[] = {
     {"encode_ordinary", (PyCFunction)TcEncoder_encode_ordinary, METH_VARARGS,
      "Encode ordinary text, treating special-token spellings as text."},
@@ -829,6 +934,10 @@ static PyMethodDef TcEncoder_methods[] = {
      "Concatenate the byte strings for a sequence of token ids."},
     {"decode_str", (PyCFunction)TcEncoder_decode_str, METH_VARARGS,
      "Decode token ids straight to str, avoiding an intermediate bytes copy."},
+#if PY_VERSION_HEX >= 0x030D0000 && !defined(Py_LIMITED_API)
+    {"decode_small_batch", (PyCFunction)TcEncoder_decode_small_batch, METH_O,
+     "Decode a small batch of ordinary token IDs to strings."},
+#endif
     {NULL, NULL, 0, NULL},
 };
 

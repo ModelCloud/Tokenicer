@@ -253,6 +253,35 @@ def test_native_decode_supports_reentrant_error_handler():
     name = "tokenicer_test_reentrant_decode"
     codecs.register_error(name, replace)
     assert encoding.decode([0, 1, 0, 1], errors=name) == "?x?x"
+    assert encoding.decode_batch([[0], [1]], errors=name, threads=1) == ["?", "x"]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="needs CPython 3.13")
+def test_native_small_decode_batches_match_scalar_and_preserve_fallbacks():
+    encoding = Encoding(
+        "small-decode",
+        pat_str=".",
+        mergeable_ranks={b"a": 0, b"\xff": 1, b"b" * 2049: 2},
+        special_tokens={"<eos>": 3},
+    )
+    decode_native = encoding._native_encoder.decode_small_batch
+    rows = ([0] * 510, (0, 1), [])
+    expected = ["a" * 510, "a\ufffd", ""]
+    assert decode_native(rows) == expected
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(encoding.decode_batch, [rows] * 32))
+    assert results == [expected] * 32
+
+    for batch in ([[0] * 513], [[2]], [[0], [3]], [[]] * 17):
+        assert decode_native(batch) is None
+        assert encoding.decode_batch(batch, threads=1) == [
+            encoding.decode(row) for row in batch
+        ]
+    with pytest.raises(UnicodeDecodeError):
+        encoding.decode_batch([[1], [500]], errors="strict", threads=1)
+
+    encoding.decode = lambda row, errors: "overridden"
+    assert encoding.decode_batch([[0]], threads=1) == ["overridden"]
 
 
 @pytest.mark.parametrize("special_id", [-1, 1 << 32])
