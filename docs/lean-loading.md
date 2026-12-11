@@ -57,7 +57,8 @@ current messages, configuration, and keyword arguments.
   vocabulary entry. All vocabulary entries remain available for decoding.
   The loader verifies that its byte-rank representation preserves the exact
   declared merge pairs. Graphs that need pair-specific ranks use the
-  serialized backend.
+  serialized backend. BPE graphs with a `Digits` stage also use the serialized
+  backend so each subsequent stage sees the split spans specified by the graph.
   Non-inverted `Split` graphs with `Isolated` or `Removed` behavior encode
   unmatched spans separately. `Isolated` also encodes the delimiters.
   Graphs that declare ordinary added tokens use the serialized backend for

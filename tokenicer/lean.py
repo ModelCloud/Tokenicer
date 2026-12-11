@@ -134,16 +134,16 @@ def _pre_tokenizer_pattern(node: Any) -> str | None:
     return None
 
 
-def _pre_tokenizer_split(node: Any) -> dict[str, Any] | None:
+def _find_pre_tokenizer(node: Any, kind: str) -> dict[str, Any] | None:
     if not isinstance(node, dict):
         return None
     if node.get("type") == "Sequence":
         for child in node.get("pretokenizers", []):
-            found = _pre_tokenizer_split(child)
+            found = _find_pre_tokenizer(child, kind)
             if found is not None:
                 return found
         return None
-    return node if node.get("type") == "Split" else None
+    return node if node.get("type") == kind else None
 
 
 _SPECIAL_TOKEN_FIELDS = (
@@ -224,12 +224,15 @@ def _bpe_encoding(
     vocab: dict[str, int] = model.get("vocab") or {}
     merges = model.get("merges") or []
     pre_tokenizer = graph.get("pre_tokenizer")
+    if _find_pre_tokenizer(pre_tokenizer, "Digits") is not None:
+        # Digits changes the text spans seen by each following stage.
+        return _load_serialized_graph(graph | {"padding": None, "truncation": None})
     pattern = _pre_tokenizer_pattern(pre_tokenizer)
     if pattern is None:
         raise ValueError(
             "Tokenicer: tokenizer.json has no usable pre-tokenizer pattern"
         )
-    split = _pre_tokenizer_split(pre_tokenizer)
+    split = _find_pre_tokenizer(pre_tokenizer, "Split")
     split_mode = "none"
     if (
         split is not None
@@ -818,7 +821,7 @@ def load(
             backend = _RemappedSentencePiece(backend, json_vocab)
         normalizer = None
     elif model_type == "BPE":
-        split_node = _pre_tokenizer_split(graph.get("pre_tokenizer"))
+        split_node = _find_pre_tokenizer(graph.get("pre_tokenizer"), "Split")
         string_split = split_node is not None and "String" in (
             split_node.get("pattern") or {}
         )
