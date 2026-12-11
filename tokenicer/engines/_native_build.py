@@ -69,7 +69,15 @@ def _command(output: Path) -> list[str]:
     if sys.platform == "darwin":
         command.extend(["-undefined", "dynamic_lookup"])
     command.extend(str(_SOURCE_DIR / name) for name in _SOURCES)
-    command.extend(["-o", str(output), "-pthread"])
+    command.extend(["-o", str(output)])
+    if sys.platform == "win32":
+        version = f"{sys.version_info.major}{sys.version_info.minor}"
+        threading_suffix = "t" if sysconfig.get_config_var("Py_GIL_DISABLED") else ""
+        debug_suffix = "_d" if sysconfig.get_config_var("Py_DEBUG") else ""
+        library = f"python{version}{threading_suffix}{debug_suffix}.lib"
+        command.append(str(Path(sys.base_prefix) / "libs" / library))
+    else:
+        command.append("-pthread")
     return command
 
 

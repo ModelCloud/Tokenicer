@@ -4,6 +4,7 @@
 
 import hashlib
 import importlib.util
+import json
 import logging
 import os
 import platform
@@ -19,7 +20,6 @@ from threading import Lock
 
 from . import _kernels
 from .config import EngineConfig
-
 
 _lock = Lock()
 _backend = None
@@ -80,32 +80,68 @@ def _build_lock(path):
             os.close(fd)
 
 
-_USER_SITE_BUILDER = """
+_BUILDER_WITH_DEPENDENCIES = """
+import json
 import runpy
 import sys
 
-user_site, before, *args = sys.argv[1:]
+paths, *args = sys.argv[1:]
 sys.argv = args
-index = sys.path.index(before) if before in sys.path else len(sys.path)
-sys.path.insert(index, user_site)
+for path, before in json.loads(paths):
+    index = sys.path.index(before) if before in sys.path else len(sys.path)
+    sys.path.insert(index, path)
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
 
-def _builder_command(builder, *args):
+def _builder_command(builder, *args, dependencies=()):
     isolated = [sys.executable, "-I"]
     script = [str(builder.resolve()), *args]
-    if not site.ENABLE_USER_SITE:
+    system_sites = {os.path.realpath(path): path for path in site.getsitepackages()}
+    parent_paths = list(
+        dict.fromkeys(os.path.realpath(path) for path in sys.path if path)
+    )
+    dependency_paths = set()
+    for name in dependencies:
+        spec = importlib.util.find_spec(name)
+        if spec is not None and spec.submodule_search_locations:
+            dependency_paths.update(
+                str(Path(path).resolve().parent)
+                for path in spec.submodule_search_locations
+            )
+    if site.ENABLE_USER_SITE:
+        user_site = os.path.realpath(site.getusersitepackages())
+        if user_site in parent_paths:
+            dependency_paths.add(user_site)
+
+    # Only restore known dependency roots and the enabled user site. In
+    # particular, do not copy the working directory or arbitrary PYTHONPATH.
+    extra_paths = []
+    for index, path in enumerate(parent_paths):
+        if path in dependency_paths and path not in system_sites:
+            before = next(
+                (
+                    system_sites[item]
+                    for item in parent_paths[index + 1 :]
+                    if item in system_sites
+                ),
+                "",
+            )
+            extra_paths.append((path, before))
+    # Editable dependency hooks can resolve an import outside sys.path.
+    extra_paths.extend(
+        (path, "")
+        for path in sorted(dependency_paths - set(parent_paths) - system_sites.keys())
+    )
+    if not extra_paths:
         return [*isolated, *script]
-    user_site = os.path.abspath(site.getusersitepackages())
-    if user_site not in sys.path:
-        return [*isolated, *script]
-    # Keep the user site ahead of system packages only when it precedes them
-    # in the parent. Do not add the working directory or process user .pth files.
-    following = sys.path[sys.path.index(user_site) + 1 :]
-    system_sites = site.getsitepackages()
-    before = next((path for path in following if path in system_sites), "")
-    return [*isolated, "-c", _USER_SITE_BUILDER, user_site, before, *script]
+    return [
+        *isolated,
+        "-c",
+        _BUILDER_WITH_DEPENDENCIES,
+        json.dumps(extra_paths),
+        *script,
+    ]
 
 
 def _native():
@@ -125,7 +161,12 @@ def _native():
         if not target.is_file():
             with tempfile.TemporaryDirectory(dir=cache) as build:
                 result = subprocess.run(
-                    _builder_command(builder), cwd=build, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+                    _builder_command(builder, dependencies=("Cython", "setuptools")),
+                    cwd=build,
+                    check=False,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
                 )
                 if result.returncode:
                     raise RuntimeError(result.stdout[-4000:])
@@ -185,8 +226,11 @@ def _build_native():
             with tempfile.TemporaryDirectory(dir=cache) as build:
                 output = Path(build) / target.name
                 result = subprocess.run(
-                    _builder_command(builder, "--output", str(output)),
+                    _builder_command(
+                        builder, "--output", str(output), dependencies=("pcre",)
+                    ),
                     cwd=build,
+                    check=False,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,

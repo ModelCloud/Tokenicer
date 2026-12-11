@@ -32,6 +32,11 @@ build. On POSIX, a forked child gets its own JIT initialization lock and
 uses the same on-disk cache. It can wait for a parent build to publish the
 extension and then load it.
 
+The isolated JIT builders resolve build dependencies from their installed
+locations, including pip target directories on the application's import
+path. On Windows, the native builder links the matching CPython import
+library from the base Python installation.
+
 ## Design
 
 Rank-based BPE emits the vocabulary ID of an exact pre-tokenized piece before

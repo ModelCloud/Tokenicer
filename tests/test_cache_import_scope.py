@@ -8,7 +8,6 @@ import sys
 
 import pytest
 
-
 HF_CACHE_ENV_VARS = ("HF_HOME", "HF_HUB_CACHE", "TRANSFORMERS_CACHE", "HF_MODULES_CACHE")
 
 
@@ -45,7 +44,9 @@ def test_isolated_jit_builder_respects_user_site(tmp_path, monkeypatch, enabled)
 
     user_site = tmp_path / "user-site"
     user_site.mkdir()
-    (user_site / "tokenicer_user_site_probe.py").write_text("value = 42\n", encoding="utf-8")
+    (user_site / "tokenicer_user_site_probe.py").write_text(
+        "value = 42\n", encoding="utf-8"
+    )
     env_path = tmp_path / "environment"
     env_path.mkdir()
     build_dir = tmp_path / "work"
@@ -70,7 +71,9 @@ if {enabled!r} and {before!r} in sys.path:
     monkeypatch.setattr(site, "ENABLE_USER_SITE", enabled)
     monkeypatch.setattr(site, "getusersitepackages", lambda: str(user_site))
     parent_path = sys.path.copy()
-    parent_path.insert(parent_path.index(before) if before else len(parent_path), str(user_site))
+    parent_path.insert(
+        parent_path.index(before) if before else len(parent_path), str(user_site)
+    )
     monkeypatch.setattr(sys, "path", parent_path)
     monkeypatch.setenv("PYTHONPATH", str(env_path))
     subprocess.run(
@@ -79,3 +82,69 @@ if {enabled!r} and {before!r} in sys.path:
         check=True,
         timeout=30,
     )
+
+
+def test_isolated_jit_builder_resolves_target_dependencies(tmp_path, monkeypatch):
+    from tokenicer.engines import _jit
+
+    target = tmp_path / "target"
+    target.mkdir()
+    package = target / "build_dependency"
+    package.mkdir()
+    (package / "__init__.py").write_text("value = 42\n", encoding="utf-8")
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "unrelated_dependency.py").touch()
+
+    builder = tmp_path / "builder.py"
+    builder.write_text(
+        """import importlib.util
+import sys
+
+import build_dependency
+
+assert build_dependency.value == 42
+assert importlib.util.find_spec("unrelated_dependency") is None
+assert sys.flags.isolated
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(target))
+    monkeypatch.setenv("PYTHONPATH", str(unrelated))
+    subprocess.run(
+        _jit._builder_command(builder, dependencies=("build_dependency",)),
+        cwd=unrelated,
+        check=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize("free_threaded", [False, True])
+def test_windows_native_link_uses_cpython_import_library(
+    tmp_path, monkeypatch, free_threaded
+):
+    from tokenicer.engines import _native_build
+
+    libs = tmp_path / "libs"
+    libs.mkdir()
+    suffix = "t" if free_threaded else ""
+    import_library = (
+        libs / f"python{sys.version_info.major}{sys.version_info.minor}{suffix}.lib"
+    )
+    import_library.touch()
+    monkeypatch.setattr(_native_build, "_compiler", lambda: ["cc"])
+    monkeypatch.setattr(_native_build.sys, "platform", "win32")
+    monkeypatch.setattr(_native_build.sys, "base_prefix", str(tmp_path))
+    monkeypatch.setattr(
+        _native_build.sysconfig,
+        "get_config_var",
+        lambda name: int(free_threaded) if name == "Py_GIL_DISABLED" else None,
+    )
+    monkeypatch.setattr(
+        _native_build.sysconfig, "get_paths", lambda: {"include": str(tmp_path)}
+    )
+    monkeypatch.setattr(_native_build, "_pypcre_include", lambda: tmp_path)
+
+    command = _native_build._command(tmp_path / "_toknicer.pyd")
+    assert str(import_library) in command
+    assert "-pthread" not in command
