@@ -13,6 +13,7 @@
 - Raise an error when WordPiece needs an unknown token missing from the vocabulary.
 - Match legacy fast Llama prefix handling for compatible model-only checkpoints. Resolve SentencePiece special IDs by vocabulary name and type, preserve leading whitespace during decode, and apply denormalizer settings independently.
 - Match Jinja `join`, loop metadata, macro defaults, and namespace truthiness in chat templates.
+- Match Jinja rounding, iterable filters, type tests, namespace initialization, and chat loop validation.
 - Validate single-token input types, accept integer index objects when decoding token bytes, and round-trip configured special IDs outside the native 32-bit range.
 - Invalidate cached native and Cython builds when `PATH` resolves a different compiler or linker.
 

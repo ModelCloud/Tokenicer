@@ -430,3 +430,51 @@ def test_namespace_fields_are_not_mapping_methods(field):
 )
 def test_escape_preserves_safe_text_marker(source, expected):
     assert Template(source).render() == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ 2.5|round }}", "2.0"),
+        ("{{ 2.55|round(1, 'ceil') }}", "2.6"),
+        ("{{ -2.55|round(1, 'floor') }}", "-2.6"),
+        ("{{ missing|list }}", "[]"),
+        ("{{ missing|reverse|list }}", "[]"),
+        ("{{ missing|sum }}", "0"),
+        ("{{ missing|min|default('empty') }}", "empty"),
+        ("{{ []|max|default('empty') }}", "empty"),
+        ("{{ ['a','Z']|min }} {{ ['a','Z']|max }}", "a Z"),
+        ("{{ ['a','Z']|min(case_sensitive=true) }}", "Z"),
+        ("{{ [{'n': 2},{'n': 3}]|sum(attribute='n', start=4) }}", "9"),
+        ("{{ ([{'n': 2},{'n': 3}]|max(attribute='n')).n }}", "3"),
+        ("{{ [1,2,3]|sum(start=4) }}", "10"),
+        ("{{ namespace({'label':'X'}).label }}", "X"),
+        ("{{ namespace({'label':'X'}, label='Y').label }}", "Y"),
+        ("{{ {'a': 2} is sequence }}", "True"),
+        ("{{ range(3) is sequence }}", "True"),
+        ("{{ true is number }} {{ true is integer }}", "True False"),
+        (
+            "{% for x in missing %}{{ x }}{% else %}empty{% endfor %}",
+            "empty",
+        ),
+    ],
+)
+def test_chat_collection_and_value_parity(source, expected):
+    assert Template(source).render() == expected
+
+
+@pytest.mark.parametrize("source_value", ["none", "3"])
+def test_chat_loop_rejects_defined_noniterable_source(source_value):
+    source = "{% for x in " + source_value + " %}{{ x }}{% else %}empty{% endfor %}"
+    with pytest.raises(TypeError):
+        Template(source).render()
+
+
+@pytest.mark.parametrize(
+    ("items", "error"),
+    [("[['a']]", ValueError), ("[['a','b','c']]", ValueError), ("[3]", TypeError)],
+)
+def test_chat_loop_tuple_targets_require_matching_row_shape(items, error):
+    source = "{% for a,b in " + items + " %}{{ a }}-{{ b }}{% endfor %}"
+    with pytest.raises(error):
+        Template(source).render()
