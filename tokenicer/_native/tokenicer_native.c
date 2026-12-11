@@ -820,7 +820,9 @@ static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
 
 #if PY_VERSION_HEX >= 0x030D0000 && !defined(Py_LIMITED_API)
 #define TC_SMALL_DECODE_ROWS 16u
-#define TC_SMALL_DECODE_IDS 512u
+#define TC_SMALL_DECODE_STACK_IDS 512u
+#define TC_SMALL_DECODE_MAX_IDS 4096u
+#define TC_SMALL_DECODE_MAX_BYTES (4u * TC_SMALL_DECODE_MAX_IDS)
 
 static size_t tc_read_small_ids(PyObject *row, uint32_t *ids, size_t capacity) {
     int list = PyList_CheckExact(row);
@@ -853,11 +855,18 @@ static size_t tc_read_small_ids(PyObject *row, uint32_t *ids, size_t capacity) {
 
 static PyObject *TcEncoder_decode_small_batch(TcEncoderObject *self,
                                               PyObject *rows) {
-    uint32_t ids[TC_SMALL_DECODE_IDS];
-    uint8_t bytes[4 * TC_SMALL_DECODE_IDS];
+    uint32_t stack_ids[TC_SMALL_DECODE_STACK_IDS];
+    uint8_t stack_bytes[4 * TC_SMALL_DECODE_STACK_IDS];
+    uint32_t *heap_ids = NULL;
+    uint32_t *ids = stack_ids;
+    uint8_t *bytes = stack_bytes;
+    size_t id_capacity = TC_SMALL_DECODE_STACK_IDS;
+    size_t byte_capacity = sizeof(stack_bytes);
+    size_t total = 0;
     size_t input_offsets[TC_SMALL_DECODE_ROWS + 1] = {0};
     size_t output_offsets[TC_SMALL_DECODE_ROWS + 1] = {0};
     Py_ssize_t count, i;
+    PyObject *result = Py_None;
 
     if (PyList_CheckExact(rows)) {
         /* Copy a bounded number of row references before inspecting them. */
@@ -873,20 +882,44 @@ static PyObject *TcEncoder_decode_small_batch(TcEncoderObject *self,
 
     count = PySequence_Fast_GET_SIZE(rows);
     if (self->encoder == NULL || count > TC_SMALL_DECODE_ROWS) {
-        Py_DECREF(rows);
-        Py_RETURN_NONE;
+        goto done;
+    }
+    /* Reject over-budget batches before copying any IDs. These lengths are
+     * estimates: the read below checks again while holding each list's lock. */
+    for (i = 0; i < count; i++) {
+        PyObject *row = PySequence_Fast_GET_ITEM(rows, i);
+        size_t length;
+        if (PyList_CheckExact(row)) {
+            length = (size_t)PyList_Size(row);
+        } else if (PyTuple_CheckExact(row)) {
+            length = (size_t)PyTuple_GET_SIZE(row);
+        } else {
+            goto done;
+        }
+        if (length > TC_SMALL_DECODE_MAX_IDS - total) {
+            goto done;
+        }
+        total += length;
+    }
+    if (total > id_capacity) {
+        heap_ids = malloc(total * sizeof(*heap_ids) + TC_SMALL_DECODE_MAX_BYTES);
+        if (heap_ids == NULL) {
+            goto done;
+        }
+        ids = heap_ids;
+        bytes = (uint8_t *)(heap_ids + total);
+        id_capacity = total;
+        byte_capacity = TC_SMALL_DECODE_MAX_BYTES;
     }
     for (i = 0; i < count; i++) {
         size_t start = input_offsets[i];
         size_t length = tc_read_small_ids(PySequence_Fast_GET_ITEM(rows, i),
-                                          ids + start, TC_SMALL_DECODE_IDS - start);
+                                          ids + start, id_capacity - start);
         if (length == SIZE_MAX) {
-            Py_DECREF(rows);
-            Py_RETURN_NONE;
+            goto done;
         }
         input_offsets[i + 1] = start + length;
     }
-    Py_DECREF(rows);
 
     Py_BEGIN_ALLOW_THREADS
     for (i = 0; i < count; i++) {
@@ -894,7 +927,7 @@ static PyObject *TcEncoder_decode_small_batch(TcEncoderObject *self,
         size_t length;
         if (tc_encoder_decode_into(self->encoder, ids + input_offsets[i],
                                    input_offsets[i + 1] - input_offsets[i],
-                                   bytes + start, sizeof(bytes) - start,
+                                   bytes + start, byte_capacity - start,
                                    &length, NULL) != 0) {
             break;
         }
@@ -902,22 +935,28 @@ static PyObject *TcEncoder_decode_small_batch(TcEncoderObject *self,
     }
     Py_END_ALLOW_THREADS
     if (i != count) {
-        Py_RETURN_NONE;
+        goto done;
     }
 
-    PyObject *result = PyList_New(count);
+    result = PyList_New(count);
     if (result == NULL) {
-        return NULL;
+        goto done;
     }
     for (i = 0; i < count; i++) {
         PyObject *text = PyUnicode_DecodeUTF8(
             (const char *)bytes + output_offsets[i],
             (Py_ssize_t)(output_offsets[i + 1] - output_offsets[i]), "replace");
         if (text == NULL) {
-            Py_DECREF(result);
-            return NULL;
+            Py_CLEAR(result);
+            goto done;
         }
         PyList_SET_ITEM(result, i, text);
+    }
+done:
+    free(heap_ids);
+    Py_DECREF(rows);
+    if (result == Py_None) {
+        Py_RETURN_NONE;
     }
     return result;
 }

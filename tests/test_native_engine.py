@@ -261,18 +261,20 @@ def test_native_small_decode_batches_match_scalar_and_preserve_fallbacks():
     encoding = Encoding(
         "small-decode",
         pat_str=".",
-        mergeable_ranks={b"a": 0, b"\xff": 1, b"b" * 2049: 2},
+        mergeable_ranks={b"a": 0, b"\xff": 1, b"b" * 2049: 2, b"ab": 4},
         special_tokens={"<eos>": 3},
     )
     decode_native = encoding._native_encoder.decode_small_batch
     rows = ([0] * 510, (0, 1), [])
     expected = ["a" * 510, "a\ufffd", ""]
     assert decode_native(rows) == expected
+    batch_8k = [[4] * 512 for _ in range(8)]
+    assert decode_native(batch_8k) == ["ab" * 512] * 8
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(encoding.decode_batch, [rows] * 32))
     assert results == [expected] * 32
 
-    for batch in ([[0] * 513], [[2]], [[0], [3]], [[]] * 17):
+    for batch in ([[0] * 4097], [[2]], [[0], [3]], [[]] * 17):
         assert decode_native(batch) is None
         assert encoding.decode_batch(batch, threads=1) == [
             encoding.decode(row) for row in batch
