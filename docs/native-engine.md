@@ -43,7 +43,7 @@ merges. A graph that fails this check uses the serialized implementation.
 | BPE table | `tc_bpe.c` | Immutable open-addressed vocabulary index, direct one- and two-byte rank tables, heap and short-piece mergers. |
 | Pre-tokenizer | `tc_regex.c` | Thin wrapper over PyPcre's `compile`/`next_match` ABI. PyPcre owns PCRE2, JIT, and per-thread match state. |
 | Cache | `tc_cache.c` | Thread-local bounded piece cache keyed by an encoder id. |
-| Fan-out | `tc_parallel.c` | Persistent POSIX worker pool with dynamic work claiming; the calling thread participates. Threads are created lazily once, never per batch. |
+| Fan-out | `tc_parallel.c` | Shared worker pools with dynamic work claiming and a participating caller. |
 | Binding | `tokenicer_native.c` | Immutable `Encoder` type, GIL release, batch API, error mapping. |
 
 ### GIL and free-threading
@@ -93,7 +93,7 @@ use. Native BPE may use fewer threads based on batch size and document length.
 `threads=1` runs inline. Each batch uses at most the requested number of
 threads, including the caller, even when the pool has more workers available.
 
-The C fan-out uses a process-wide worker pool. A batch registers a job and the
+The POSIX fan-out uses a process-wide worker pool. A batch registers a job and the
 calling thread also claims items, so small batches never pay for wake-ups and
 repeated batches never create threads. The pool grows only when a caller asks
 for a larger fan-out than it has seen before.
@@ -155,6 +155,11 @@ callers. The table has at most one slot per ID up to the vocabulary's maximum
 ID and is used when that maximum is below 1,048,576. The encoder releases
 its cached references on destruction. Returned lists hold their own references
 and can outlive the encoder.
+
+On Windows, native batches submit work to the system thread pool. The caller
+also processes documents, and the total participating workers cannot exceed
+the requested width. The native piece cache initializes its thread-local key
+once before any request can publish a cache.
 
 ### Adaptive piece cache
 

@@ -2,8 +2,8 @@
  * SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
  * SPDX-License-Identifier: Apache-2.0
  *
- * Small, dependency-free fan-out helper.  A persistent POSIX worker pool
- * provides dynamic work claiming without spawning threads per batch.
+ * Small, dependency-free fan-out helper. The persistent POSIX pool and
+ * the Windows system thread pool share work with the calling thread.
  */
 
 #define _GNU_SOURCE
@@ -464,13 +464,61 @@ int tc_parallel_for(size_t count, int threads, tc_parallel_fn fn, void *context,
 
 #else
 
+typedef struct {
+    size_t count;
+    _Atomic size_t next_index;
+    _Atomic int *failed;
+    tc_parallel_fn fn;
+    void *context;
+} tc_windows_job;
+
+static void tc_windows_run(tc_windows_job *job) {
+    while (!atomic_load_explicit(job->failed, memory_order_relaxed)) {
+        size_t index = atomic_fetch_add_explicit(
+            &job->next_index, 1, memory_order_relaxed);
+        if (index >= job->count) {
+            break;
+        }
+        job->fn(job->context, index);
+    }
+}
+
+static void CALLBACK tc_windows_worker(PTP_CALLBACK_INSTANCE instance,
+                                      PVOID context, PTP_WORK work) {
+    (void)instance;
+    (void)work;
+    tc_windows_run((tc_windows_job *)context);
+}
+
 int tc_parallel_for(size_t count, int threads, tc_parallel_fn fn, void *context,
                     _Atomic int *failed) {
-    size_t index;
-    (void)threads;
-    (void)failed;
-    for (index = 0; index < count; index++) {
-        fn(context, index);
+    tc_windows_job job;
+    PTP_WORK work = NULL;
+    int index;
+
+    job.count = count;
+    job.failed = failed;
+    job.fn = fn;
+    job.context = context;
+    atomic_init(&job.next_index, 0);
+    if (threads > 1 && count > 1) {
+        if ((size_t)threads > count) {
+            threads = (int)count;
+        }
+        work = CreateThreadpoolWork(tc_windows_worker, &job, NULL);
+        if (work != NULL) {
+            for (index = 1; index < threads; index++) {
+                SubmitThreadpoolWork(work);
+            }
+        }
+    }
+
+    tc_windows_run(&job);
+    if (work != NULL) {
+        /* The caller has drained the queue. Cancel work that has not started
+         * and join active callbacks before their stack-owned job goes away. */
+        WaitForThreadpoolWorkCallbacks(work, TRUE);
+        CloseThreadpoolWork(work);
     }
     return 0;
 }

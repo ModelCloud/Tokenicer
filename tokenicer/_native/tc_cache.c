@@ -61,6 +61,7 @@ struct tc_cache {
 
 #if defined(_WIN32)
 static DWORD tc_cache_index = FLS_OUT_OF_INDEXES;
+static INIT_ONCE tc_cache_once = INIT_ONCE_STATIC_INIT;
 #else
 static pthread_key_t tc_cache_key;
 static pthread_once_t tc_cache_once = PTHREAD_ONCE_INIT;
@@ -135,6 +136,15 @@ static void tc_cache_destroy(tc_cache *cache) {
 static void WINAPI tc_cache_thread_exit(void *value) {
     tc_cache_destroy((tc_cache *)value);
 }
+
+static BOOL CALLBACK tc_cache_key_init(PINIT_ONCE once, PVOID parameter,
+                                       PVOID *context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    tc_cache_index = FlsAlloc(tc_cache_thread_exit);
+    return TRUE;
+}
 #else
 static void tc_cache_thread_exit(void *value) {
     tc_cache_destroy((tc_cache *)value);
@@ -147,11 +157,9 @@ static void tc_cache_key_init(void) {
 
 static tc_cache *tc_cache_thread_get(void) {
 #if defined(_WIN32)
-    if (tc_cache_index == FLS_OUT_OF_INDEXES) {
-        tc_cache_index = FlsAlloc(tc_cache_thread_exit);
-        if (tc_cache_index == FLS_OUT_OF_INDEXES) {
-            return NULL;
-        }
+    if (!InitOnceExecuteOnce(&tc_cache_once, tc_cache_key_init, NULL, NULL) ||
+        tc_cache_index == FLS_OUT_OF_INDEXES) {
+        return NULL;
     }
     return (tc_cache *)FlsGetValue(tc_cache_index);
 #else
@@ -160,11 +168,12 @@ static tc_cache *tc_cache_thread_get(void) {
 #endif
 }
 
-static void tc_cache_thread_set(tc_cache *cache) {
+static int tc_cache_thread_set(tc_cache *cache) {
 #if defined(_WIN32)
-    (void)FlsSetValue(tc_cache_index, cache);
+    return tc_cache_index != FLS_OUT_OF_INDEXES &&
+           FlsSetValue(tc_cache_index, cache);
 #else
-    (void)pthread_setspecific(tc_cache_key, cache);
+    return pthread_setspecific(tc_cache_key, cache) == 0;
 #endif
 }
 
@@ -212,7 +221,10 @@ tc_cache *tc_cache_acquire(uint64_t owner) {
             return NULL;
         }
         cache->owner = owner;
-        tc_cache_thread_set(cache);
+        if (!tc_cache_thread_set(cache)) {
+            tc_cache_destroy(cache);
+            return NULL;
+        }
         return cache;
     }
     if (cache->owner != owner) {
