@@ -94,15 +94,18 @@ def _plain_text(tokenizer, conversation, compiler, options):
         return None
 
 
-def _accepts_keyword(method, key):
+def _call_keywords(method):
     try:
-        parameter = signature(method).parameters.get(key)
+        parameters = signature(method).parameters.values()
     except (TypeError, ValueError):
-        return False
-    return parameter is not None and parameter.kind in (
-        Parameter.POSITIONAL_OR_KEYWORD,
-        Parameter.KEYWORD_ONLY,
-    )
+        return set(), False
+    names = {
+        parameter.name
+        for parameter in parameters
+        if parameter.kind in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
+    }
+    variadic = any(parameter.kind is Parameter.VAR_KEYWORD for parameter in parameters)
+    return names, variadic
 
 
 def render_chat(tokenizer, conversation, *, compile=None, **options):
@@ -118,13 +121,16 @@ def render_chat(tokenizer, conversation, *, compile=None, **options):
         raise TypeError("render_chat expects an object with apply_chat_template()")
     if compile is not None and options.keys() <= {"add_generation_prompt"}:
         rendered = _plain_text(tokenizer, conversation, compile, options)
-        if rendered is not None:
+        if isinstance(rendered, str):
             return rendered
-    if getattr(tokenizer, "_chat_template_source", None) is None and _accepts_keyword(
-        apply, "tokenize"
-    ):
-        options["tokenize"] = False
-    return apply(conversation, **options)
+    if getattr(tokenizer, "_chat_template_source", None) is None:
+        names, variadic = _call_keywords(apply)
+        if "tokenize" in names or variadic:
+            options["tokenize"] = False
+    rendered = apply(conversation, **options)
+    if not isinstance(rendered, str):
+        raise TypeError("apply_chat_template() must return prompt text")
+    return rendered
 
 
 def encode_chat(
@@ -142,12 +148,12 @@ def encode_chat(
     """
     prompt = render_chat(tokenizer, conversation, compile=compile, **options)
     encode = tokenizer.encode
-    if (
-        getattr(tokenizer, "_chat_template_source", None) is None
-        and _accepts_keyword(encode, "add_special_tokens")
-        and not _accepts_keyword(encode, "special_tokens")
-    ):
-        return encode(prompt, add_special_tokens=special_tokens)
+    if getattr(tokenizer, "_chat_template_source", None) is None:
+        names, variadic = _call_keywords(encode)
+        if "special_tokens" not in names and (
+            "add_special_tokens" in names or variadic
+        ):
+            return encode(prompt, add_special_tokens=special_tokens)
     return encode(prompt, special_tokens=special_tokens)
 
 

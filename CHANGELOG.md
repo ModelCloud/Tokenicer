@@ -26,6 +26,7 @@
 - Match Jinja tuple expressions, operator precedence, lazy addition, implicit macro callers, and title casing.
 - Match Jinja Unicode indentation and replacement values. Preserve local compiler context, fall back on unsupported templates, and force text mode for external formatters.
 - Cache successful chat compilations by compiler identity and reuse unchanged small standalone template sources.
+- Validate chat conversation envelopes and prompt outputs. Forward text and special-token options through external tokenizer wrappers.
 - Validate single-token input types, accept integer index objects when decoding token bytes, and round-trip configured special IDs outside the native 32-bit range.
 - Invalidate cached native and Cython builds when `PATH` resolves a different compiler or linker.
 - Resolve relative JIT tool paths from the caller's working directory and include macOS toolchain settings and executable updates in build cache keys.
