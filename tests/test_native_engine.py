@@ -76,6 +76,21 @@ def test_native_rejects_sparse_huge_token_id():
         )
 
 
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "native"])
+def test_maximum_merge_rank_matches_across_piece_lengths(jit):
+    encoding = Encoding(
+        "maximum-rank",
+        pat_str="a+",
+        mergeable_ranks={b"a": 0, b"aa": 2**32 - 1},
+        token_ids={b"a": 0, b"aa": 1},
+        special_tokens={},
+        engine_config=EngineConfig(jit=jit),
+    )
+    for length in (3, 4, 5, 64, 65):
+        expected = [1] * (length // 2) + [0] * (length % 2)
+        assert encoding.encode_single_piece(b"a" * length) == expected
+
+
 def test_native_engine_is_active():
     encoding = Encoding(
         "native",

@@ -58,7 +58,8 @@ api->buffer_free(&out);
 api->destroy(enc);
 ```
 
-`create` copies every buffer, so the caller may free them immediately.
+`create` copies every buffer, so the caller may free them immediately. Merge
+ranks cover the full `uint32_t` range, including `UINT32_MAX`.
 
 ### Batches
 
