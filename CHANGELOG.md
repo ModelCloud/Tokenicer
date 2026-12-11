@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove stale source distribution entries for the retired serialized-wheel build scripts.
+
 - Include standalone checkpoint chat templates in benchmarks and Jinja parity tests, and explain BPE benchmark checkpoint requirements.
 - Require CPython 3.10 or newer at import.
 - Remove the unused Moses and RoFormer installation extras.
