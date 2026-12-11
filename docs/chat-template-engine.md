@@ -19,7 +19,10 @@ auditable renderer with a hard boundary:
 - A call may only target an engine builtin (`namespace`, `range`, `dict`,
   `list`, `raise_exception`, `strftime_now`), a bound whitelisted method, or a
   template macro. A callable supplied in the context is never invoked.
-- The context must be JSON-like data; anything else raises `TypeError`.
+- The context must be JSON-like data. The top level is checked on entry and
+  nested values are checked as they are accessed, so a non-JSON object can
+  never be rendered or have a method invoked. Rendering one raises
+  `TypeError`; indexing one yields undefined.
 
 ## Supported subset
 
@@ -65,11 +68,16 @@ case per construct so CI covers the subset without the corpus.
 
 ## Performance
 
-Compilation is roughly 10x faster than Jinja2 (the parser is a direct
-recursive-descent pass; Jinja2 builds a Python module and compiles it).
-Rendering is at parity: 0.5x to 1.3x of Jinja2 depending on the template,
-because Jinja2 renders compiled Python bytecode while this engine walks
-compiled closures.
+Compilation (parsing) is roughly 10x faster than Jinja2 even with Jinja2's
+compiled optimizer: the parser is a direct recursive-descent pass, while
+Jinja2 builds and compiles a Python module. Rendering is faster than Jinja2 on
+the full corpus (about 1.4x aggregate), because the engine specializes the hot
+paths (constant keys, constant comparisons, `and`/`or`, `is defined`, and
+left-associative string concatenation) instead of dispatching every node
+through a generic operator table.
+
+The engine never uses `eval` or `exec`, so a template cannot become Python
+code. That is why compilation is cheap: there is no code-generation step.
 
 ```bash
 python benchmarks/chat_template.py /path/to/model/dir
