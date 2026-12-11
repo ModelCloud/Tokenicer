@@ -95,7 +95,7 @@ typedef struct {
                   size_t length, tokenicer_buffer *out);
 
     /*
-     * Encode ``count`` documents.
+     * Encode ``count`` documents. An empty item may use NULL with length zero.
      *
      * ``threads`` <= 0 picks the optimal fan-out, 1 runs inline, and larger
      * values are honored up to ``count``.  Returns 0, -1 on allocation
