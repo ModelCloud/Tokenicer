@@ -37,6 +37,8 @@ def main(argv: list[str]) -> int:
     ranks = load_tiktoken_bpe(argv[1])
     texts = corpus()
     blob = "\n".join(texts)
+    blob_bytes = len(blob.encode("utf-8"))
+    batch_bytes = sum(len(text.encode("utf-8")) for text in texts)
     ours = Encoding(
         "bench", pat_str=_QWEN_PRETOKENIZE, mergeable_ranks=ranks, special_tokens={}
     )
@@ -66,7 +68,7 @@ def main(argv: list[str]) -> int:
             count = len(function(blob))
         elapsed = (time.perf_counter() - start) / 5
         print(
-            f"{name:9s} {elapsed * 1000:8.2f} ms  {len(blob) / elapsed / 1e6:7.2f} MB/s  {count} tokens"
+            f"{name:9s} {elapsed * 1000:8.2f} ms  {blob_bytes / elapsed / 1e6:7.2f} MB/s  {count} tokens"
         )
 
     if ours._native_encoder is not None:
@@ -85,7 +87,7 @@ def main(argv: list[str]) -> int:
             ours.encode_ordinary_batch(texts, threads=threads)
         elapsed = (time.perf_counter() - start) / 3
         print(
-            f"batch {threads:2d}  {elapsed * 1000:8.2f} ms  {len(blob) / elapsed / 1e6:7.2f} MB/s"
+            f"batch {threads:2d}  {elapsed * 1000:8.2f} ms  {batch_bytes / elapsed / 1e6:7.2f} MB/s"
         )
     return 0
 

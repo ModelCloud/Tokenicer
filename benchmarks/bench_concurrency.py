@@ -86,7 +86,7 @@ def main(argv: list[str]) -> int:
     checkpoint = Path(argv[1])
     documents = corpus_documents()
     texts = [document_at(documents, index, 4 * 1024) for index in range(16)]
-    total_bytes = sum(len(text) for text in texts)
+    total_bytes = sum(len(text.encode("utf-8")) for text in texts)
 
     from tokenizers import Tokenizer
 
@@ -109,26 +109,29 @@ def main(argv: list[str]) -> int:
     def hf_decode():
         return [hf_engine.decode(row, skip_special_tokens=False) for row in ids]
 
+    tokenicer_output_bytes = sum(len(text.encode("utf-8")) for text in tokenicer_decode())
+    hf_output_bytes = sum(len(text.encode("utf-8")) for text in hf_decode())
+
     concurrency_levels = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024)
     engines = (
-        ("encode", "tokenicer", tokenicer_encode),
-        ("encode", "hf-rust", hf_encode),
-        ("decode", "tokenicer", tokenicer_decode),
-        ("decode", "hf-rust", hf_decode),
+        ("encode", "tokenicer", tokenicer_encode, total_bytes),
+        ("encode", "hf-rust", hf_encode, total_bytes),
+        ("decode", "tokenicer", tokenicer_decode, tokenicer_output_bytes),
+        ("decode", "hf-rust", hf_decode, hf_output_bytes),
     )
 
-    print(f"batch: 16 x 4 KiB = {total_bytes} bytes")
+    print(f"batch: 16 x up to 4K characters = {total_bytes} UTF-8 input bytes")
     print(
         f"{'op':7s} {'engine':10s} {'conc':>5s} {'reqs':>6s} "
         f"{'wall ms':>9s} {'MB/s':>8s} {'req/s':>9s} {'p50 ms':>8s} {'p99 ms':>8s}"
     )
-    for op, name, function in engines:
+    for op, name, function, byte_count in engines:
         for concurrency in concurrency_levels:
             requests = max(64, concurrency * 2)
             wall, latencies = run_level(function, concurrency, requests)
             print(
                 f"{op:7s} {name:10s} {concurrency:5d} {requests:6d} "
-                f"{wall * 1000:9.2f} {requests * total_bytes / wall / 1e6:8.2f} "
+                f"{wall * 1000:9.2f} {requests * byte_count / wall / 1e6:8.2f} "
                 f"{requests / wall:9.2f} {statistics.median(latencies):8.2f} "
                 f"{percentile(latencies, 0.99):8.2f}"
             )
