@@ -285,47 +285,37 @@ def test_native_encoder_lifecycle_is_stable():
 
 
 def test_native_encoder_releases_cached_id_objects():
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            """
-import gc
-import tracemalloc
-from array import array
+    import gc
+    import tracemalloc
+    from array import array
 
-from tokenicer.engines import EngineConfig
-from tokenicer.engines._jit import native
+    encoder_type = native(EngineConfig()).Encoder
+    offsets = array("I", [0, 1])
+    ranks = array("I", [0])
+    ids = array("I", [3000])
 
-encoder_type = native(EngineConfig()).Encoder
-offsets = array("I", [0, 1])
-ranks = array("I", [0])
-ids = array("I", [3000])
+    def encode():
+        encoder = encoder_type(".", b"a", offsets, ranks, ids)
+        return encoder.encode_single_piece(b"a")
 
-def encode():
-    encoder = encoder_type(".", b"a", offsets, ranks, ids)
-    return encoder.encode_single_piece(b"a")
+    for _ in range(5):
+        assert encode() == [3000]
 
-for _ in range(5):
-    assert encode() == [3000]
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    try:
+        gc.collect()
+        before = tracemalloc.get_traced_memory()[0]
+        for _ in range(500):
+            assert encode() == [3000]
+        gc.collect()
+        after = tracemalloc.get_traced_memory()[0]
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
 
-tracemalloc.start()
-gc.collect()
-before = tracemalloc.get_traced_memory()[0]
-for _ in range(500):
-    result = encode()
-    assert result == [3000]
-gc.collect()
-after = tracemalloc.get_traced_memory()[0]
-assert after - before < 4096, (before, after)
-""",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
+    assert after - before < 4096, (before, after)
 
 
 def test_cached_id_results_outlive_the_encoder_after_concurrent_first_use():
