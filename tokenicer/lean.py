@@ -756,10 +756,58 @@ def _wordpiece_encoding(
     )
 
 
+def _read_legacy_wordpiece_metadata(vocab_path: Path, config: dict[str, Any]) -> None:
+    special_map = vocab_path.with_name("special_tokens_map.json")
+    legacy_roles = (
+        _parse_json_object(special_map.read_bytes(), special_map)
+        if special_map.is_file()
+        else {}
+    )
+    config.update(
+        (field, legacy_roles[field])
+        for field in _SPECIAL_TOKEN_FIELDS
+        if field in legacy_roles
+    )
+    added_path = vocab_path.with_name("added_tokens.json")
+    if not added_path.is_file():
+        return
+
+    special = {
+        token
+        for field in _SPECIAL_TOKEN_FIELDS
+        if isinstance(token := _token_content(config.get(field)), str)
+    }
+    for metadata in (config, legacy_roles):
+        for field in ("extra_special_tokens", "additional_special_tokens"):
+            entries = metadata.get(field)
+            if isinstance(entries, dict):
+                entries = list(entries.values())
+            if isinstance(entries, list):
+                special.update(
+                    token
+                    for entry in entries
+                    if isinstance(token := _token_content(entry), str)
+                )
+    legacy_added = _parse_json_object(added_path.read_bytes(), added_path)
+    declarations: dict[str, dict[str, Any]] = {}
+    for token, token_id in legacy_added.items():
+        if not token or type(token_id) is not int or token_id < 0:
+            raise ValueError(f"Tokenicer: invalid added token or ID in {added_path}")
+        key = str(token_id)
+        if key in declarations:
+            raise ValueError(
+                f"Tokenicer: duplicate added token ID {key} in {added_path}"
+            )
+        declarations[key] = {"content": token, "special": token in special}
+    config["added_tokens_decoder"] = declarations
+
+
 def _wordpiece_from_vocab(
     vocab_path: Path,
     config: dict[str, Any],
 ) -> tuple[WordPieceProcessor | _SerializedTokenizer, int | None]:
+    if "added_tokens_decoder" not in config:
+        _read_legacy_wordpiece_metadata(vocab_path, config)
     with vocab_path.open(encoding="utf-8", newline="\n") as rows:
         vocab = {line.rstrip(_STRIP_SPACE): index for index, line in enumerate(rows)}
 
@@ -1269,6 +1317,8 @@ def load(
     if config_path.is_file():
         config = _parse_json_object(config_path.read_bytes(), config_path)
     vocab_file = root / "vocab.txt" if root.is_dir() else None
+    if vocab_file is not None and not vocab_file.is_file():
+        vocab_file = None
     legacy_qwen = False
     if (
         root.is_dir()
@@ -1293,12 +1343,17 @@ def load(
         not graph_path.is_file()
         and not legacy_qwen
         and model_file is None
-        and not (vocab_file is not None and vocab_file.is_file())
+        and vocab_file is None
     ):
         raise ValueError(
             f"Tokenicer: {path!r} is not a checkpoint directory or a tokenizer graph file"
         )
     content = graph_path.read_bytes() if graph_path.is_file() else None
+    prefer_wordpiece = (
+        content is None
+        and vocab_file is not None
+        and config.get("tokenizer_class") in ("BertTokenizer", "BertTokenizerFast")
+    )
     graph = _parse_json_object(content, graph_path) if content is not None else {}
     model = graph.get("model") or {}
     model_type = model.get("type")
@@ -1335,7 +1390,7 @@ def load(
         model_file is not None
         and model_file.is_file()
         and (
-            not graph
+            (not graph and not prefer_wordpiece)
             or (
                 model_type == "BPE"
                 and "version" not in graph
@@ -1377,16 +1432,8 @@ def load(
     elif model_type == "Unigram":
         backend = _load_serialized_content(graph, content)
         normalizer = None
-    elif content is None and vocab_file is not None and vocab_file.is_file():
+    elif content is None and vocab_file is not None:
         vocab_only_wordpiece = True
-        special_map = config_path.with_name("special_tokens_map.json")
-        if "added_tokens_decoder" not in config and special_map.is_file():
-            legacy_roles = _parse_json_object(special_map.read_bytes(), special_map)
-            config.update(
-                (field, legacy_roles[field])
-                for field in _SPECIAL_TOKEN_FIELDS
-                if field in legacy_roles
-            )
         backend, vocab_pad_id = _wordpiece_from_vocab(vocab_file, config)
         if isinstance(backend, WordPieceProcessor):
             special_ids = backend.special_tokens.values()
