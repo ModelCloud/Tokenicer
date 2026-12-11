@@ -128,6 +128,9 @@ Standalone and checkpoint-local serialized graphs, including WordLevel, use
 the same checkpoint interface for batching and chat. Legacy Qwen2 and Dream
 vocab/merge layouts also use this interface. The serialized engine applies
 composed post-processors after call-time content truncation.
+Truncation reserves room for each copy of the input in a repeated template.
+Serialized backends open the original graph bytes unless a saved legacy
+pipeline needs translation.
 
 ## Why
 
