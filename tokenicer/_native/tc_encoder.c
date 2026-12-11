@@ -465,9 +465,8 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
     context.encoder = encoder;
     context.text = text;
     context.out = out;
-    context.cache = tc_cache_acquire(encoder->id);
+    context.cache = tc_cache_acquire_for_text(encoder->id, length);
     context.error = 0;
-    tc_cache_hint(encoder->id, length);
     if (tc_buffer_reserve(out, out->length + length) != 0) {
         return -1;
     }

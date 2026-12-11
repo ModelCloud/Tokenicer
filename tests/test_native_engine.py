@@ -320,6 +320,32 @@ def test_native_scalar_scratch_from_concurrent_threads():
         list(pool.map(run, range(1024, 8193, 1024)))
 
 
+def test_native_piece_cache_switches_encoders_on_each_request_thread():
+    def encoder(name, token_id):
+        ranks = {bytes([value]): value for value in range(256)}
+        ranks[b"token"] = token_id
+        return Encoding(
+            name, pat_str=r"\S+|\s+", mergeable_ranks=ranks, special_tokens={}
+        )
+
+    first = encoder("first", 256)
+    second = encoder("second", 257)
+    assert first._native_encoder is not None and second._native_encoder is not None
+    document = "token " * 90_000
+    expected = [256, 32] * 90_000
+    ready = Barrier(4)
+
+    def encode_requests(_):
+        ready.wait(timeout=5)
+        assert first.encode_ordinary(document) == expected
+        for _ in range(20):
+            assert second.encode_ordinary("token") == [257]
+            assert first.encode_ordinary("token") == [256]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(encode_requests, range(4)))
+
+
 def test_decode_fallback_does_not_repeat_native_decode():
     class Decoder:
         def decode_str(self, ids, errors):
@@ -846,6 +872,61 @@ int main(void) {
     )
     result = subprocess.check_output([str(executable)], text=True, timeout=10)
     assert 1 <= int(result) <= 2
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("cc") is None,
+    reason="needs a POSIX C compiler",
+)
+def test_changing_piece_cache_owner_releases_large_tier(tmp_path):
+    source = tmp_path / "cache_probe.c"
+    source.write_text(
+        """
+#include <assert.h>
+#include "tc_cache.c"
+
+int main(void) {
+    tc_cache *cache = tc_cache_acquire(1);
+    const uint8_t piece[] = "token";
+    uint32_t input_id = 42, returned_id;
+    size_t returned_count;
+
+    assert(cache != NULL);
+    assert(cache->slots == TC_CACHE_TIER0_SLOTS);
+    assert(tc_cache_allocate(cache, TC_CACHE_TIER3_SLOTS) == 0);
+    tc_cache_put_on(cache, piece, 5, &input_id, 1);
+    assert(tc_cache_acquire(1)->slots == TC_CACHE_TIER3_SLOTS);
+
+    cache = tc_cache_acquire(2);
+    assert(cache->slots == TC_CACHE_TIER0_SLOTS);
+    assert(!tc_cache_get_on(cache, piece, 5, &returned_id, 1, &returned_count));
+    cache = tc_cache_acquire_for_text(3, 128u << 10);
+    assert(cache != NULL && cache->slots == TC_CACHE_TIER2_SLOTS);
+    assert(tc_cache_acquire_for_text(3, 5)->slots == TC_CACHE_TIER2_SLOTS);
+    cache = tc_cache_acquire_for_text(4, 512u << 10);
+    assert(cache != NULL && cache->slots == TC_CACHE_TIER3_SLOTS);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    native_dir = Path(__file__).resolve().parents[1] / "tokenicer" / "_native"
+    executable = tmp_path / "cache_probe"
+    subprocess.run(
+        [
+            "cc",
+            "-std=c11",
+            "-pthread",
+            "-I",
+            str(native_dir),
+            str(source),
+            "-o",
+            str(executable),
+        ],
+        check=True,
+        timeout=30,
+    )
+    subprocess.run([str(executable)], check=True, timeout=10)
 
 
 @pytest.mark.skipif(
