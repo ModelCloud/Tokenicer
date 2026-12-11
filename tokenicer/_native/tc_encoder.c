@@ -481,92 +481,50 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
 }
 
 typedef struct {
-    size_t pieces_per_segment;
-    size_t seen;
-    size_t segment_start;
-    size_t segment_end;
+    uint32_t start;
+    uint32_t end;
+} tc_segment;
+
+typedef struct {
     tc_segment *segments;
-    size_t max_segments;
+    size_t capacity;
     size_t count;
-    int overflow;
 } tc_split_context;
 
 static int tc_split_piece(void *raw, size_t start, size_t end) {
     tc_split_context *context = (tc_split_context *)raw;
 
-    if (context->seen == 0) {
-        context->segment_start = start;
+    if (end <= start) {
+        return 0;
     }
-    context->seen++;
-    context->segment_end = end;
-    if (context->seen >= context->pieces_per_segment) {
-        if (context->count >= context->max_segments) {
-            context->overflow = 1;
-            return 1;
-        }
-        context->segments[context->count].start = context->segment_start;
-        context->segments[context->count].end = context->segment_end;
-        context->count++;
-        context->seen = 0;
+    if (context->count == context->capacity) {
+        return 1;
     }
+    context->segments[context->count++] =
+        (tc_segment){(uint32_t)start, (uint32_t)end};
     return 0;
 }
 
-int tc_encode_segments(const tc_encoder *encoder, const uint8_t *text,
-                       size_t length, size_t pieces_per_segment,
-                       tc_segment *segments, size_t max_segments,
-                       size_t *segment_count) {
-    tc_split_context context;
+static int tc_collect_segments(const tc_encoder *encoder, const uint8_t *text,
+                               size_t length, tc_segment *segments,
+                               size_t capacity, size_t *count) {
+    tc_split_context context = {segments, capacity, 0};
     int result;
 
-    if (encoder == NULL || segments == NULL || segment_count == NULL ||
-        (length && text == NULL)) {
-        return -1;
-    }
-    if (pieces_per_segment == 0) {
-        pieces_per_segment = 1;
-    }
-    context.pieces_per_segment = pieces_per_segment;
-    context.seen = 0;
-    context.segment_start = 0;
-    context.segment_end = 0;
-    context.segments = segments;
-    context.max_segments = max_segments;
-    context.count = 0;
-    context.overflow = 0;
     if (encoder->fast_digits > 0) {
         result = tc_fast_for_each(encoder->classifier, text, length,
-                                  encoder->fast_digits,
-                                  tc_split_piece, &context);
+                                  encoder->fast_digits, tc_split_piece, &context);
         if (result == 0) {
-            goto finish;
+            *count = context.count;
+            return 0;
         }
         /* The scanner could not finish. Restart with the original regex. */
-        context.seen = 0;
-        context.segment_start = 0;
-        context.segment_end = 0;
         context.count = 0;
-        context.overflow = 0;
     }
     result = tc_regex_for_each(encoder->regex, text, length, tc_split_piece,
                                &context);
-    if (result != 0) {
-        return result;
-    }
-finish:
-    if (context.overflow) {
-        return -1;
-    }
-    if (context.seen > 0) {
-        if (context.count >= max_segments) {
-            return -1;
-        }
-        context.segments[context.count].start = context.segment_start;
-        context.segments[context.count].end = context.segment_end;
-        context.count++;
-    }
-    *segment_count = context.count;
-    return 0;
+    *count = context.count;
+    return result;
 }
 
 int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
@@ -716,10 +674,10 @@ static void tc_split_worker(void *raw, size_t index) {
     if (atomic_load_explicit(context->status, memory_order_relaxed)) {
         return;
     }
-    if (tc_encode_segments(context->encoder, context->texts[index],
-                           context->lengths[index], 1,
-                           context->pieces + context->piece_offsets[index],
-                           context->lengths[index] + 2, &used) != 0) {
+    if (tc_collect_segments(context->encoder, context->texts[index],
+                            context->lengths[index],
+                            context->pieces + context->piece_offsets[index],
+                            context->lengths[index] + 2, &used) != 0) {
         atomic_store_explicit(context->status, -1, memory_order_relaxed);
         return;
     }
@@ -1008,10 +966,10 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
     /*
      * Few large documents cannot fill the pool by document alone.  The
      * piece-run split uses the full fan-out, so test it before clamping the
-     * worker count to the item count.
+     * worker count to the item count. Piece offsets fit in uint32_t.
      */
     if (threads >= 2 && count <= 8 && (size_t)threads > count &&
-        total_bytes / count >= 65536 && total_bytes <= (1u << 20)) {
+        total_bytes / count >= 65536 && total_bytes <= UINT32_MAX) {
         status = tc_encode_batch_segmented(encoder, texts, lengths, count,
                                            total_bytes, threads, out);
         if (status == 0) {

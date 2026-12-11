@@ -194,7 +194,8 @@ outside the unsigned 32-bit range and identifies an unknown in-range ID in
 tokens through its Python decoder. Construction rejects vocabularies with
 duplicate emitted IDs. Each parallel batch carries the failing worker's
 missing span back to the caller. Segmented batches compact runs inside the
-original output arena, and use per-document encoding above 1 MiB of input.
+original output arena. Each piece uses two 32-bit byte offsets, so a long
+document can still be split across workers.
 
 ### Long-context benchmark
 

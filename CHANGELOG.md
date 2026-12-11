@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retain parallel encoding on long documents with compact piece offsets and a shared output buffer.
+- Keep ordinary NFC-normalized BPE text on the lean path when raw special tokens cannot match.
 - Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.
 - Match checkpoint BPE splits, added-token options, unknown-token rules, whole-piece lookup, and decoder stages. Preserve WordPiece added-token rules and BERT Unicode normalization.
 - Discover a checkpoint's standalone `chat_template.jinja` and accept custom filenames for serialized tokenizer graphs.
