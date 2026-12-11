@@ -3,8 +3,9 @@
 """Lean tokenizer loading from Hugging Face model files.
 
 This module reads the checkpoint's own ``tokenizer.json``, ``tokenizer.model``,
-and ``tokenizer_config.json``.  It never calls ``from_pretrained`` or any
-framework tokenizer API; encoding and decoding go through Tokenicer's engines.
+and ``tokenizer_config.json``.  It never calls ``from_pretrained``; encoding
+and decoding go through Tokenicer's engines.  The legacy Qwen2/Dream
+``vocab.json`` + ``merges.txt`` layout is delegated to the serialized runtime.
 """
 
 from __future__ import annotations
@@ -614,13 +615,14 @@ def load(
     name: str | None = None,
     runtime: RuntimeConfig = RuntimeConfig(),
 ) -> Any:
-    """Load a tokenizer from a checkpoint directory or a ``tokenizer.json`` file.
+    """Load a tokenizer from a checkpoint directory or a tokenizer file.
 
     This is the single loading entry point.  A directory is read as a
     checkpoint (``tokenizer.json``, ``tokenizer.model`` or ``spiece.model``,
-    ``tokenizer_config.json``); a file path is read as a serialized tokenizer
-    graph.  A graph whose model type the lean engines do not implement is
-    loaded with the serialized backend.
+    ``tokenizer_config.json``); the legacy Qwen2/Dream ``vocab.json`` +
+    ``merges.txt`` layout is also accepted.  A file path is read as a
+    serialized tokenizer graph.  A graph whose model type the lean engines do
+    not implement is loaded with the serialized backend.
     """
     root = _local_files(path)
     graph_path = root / "tokenizer.json" if root.is_dir() else root
@@ -630,6 +632,18 @@ def load(
         else root.with_name("tokenizer_config.json")
     )
     vocab_file = root / "vocab.txt" if root.is_dir() else None
+    if root.is_dir() and not graph_path.is_file():
+        qwen_vocab = root / "vocab.json"
+        qwen_merges = root / "merges.txt"
+        qwen_config = root / "tokenizer_config.json"
+        if qwen_vocab.is_file() and qwen_merges.is_file() and qwen_config.is_file():
+            from .local_asset import load_qwen_bpe
+
+            return load_qwen_bpe(
+                qwen_vocab,
+                merges_file=qwen_merges,
+                tokenizer_config_file=qwen_config,
+            )
     if not graph_path.is_file() and not (
         vocab_file is not None and vocab_file.is_file()
     ):

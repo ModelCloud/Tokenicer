@@ -2,6 +2,8 @@
 
 ## 0.0.31 (unreleased)
 
+- `load()` now also accepts the legacy Qwen2/Dream `vocab.json` + `merges.txt` + `tokenizer_config.json` layout, so callers no longer need `load_qwen_bpe` for a normal checkpoint directory.
+- **Breaking:** rename `render_chat(..., compile_template=...)` to `render_chat(..., compile=...)`. The hook is an optional `source -> template` compiler for simple templates; it is not the template source.
 - **Breaking:** rename the `add_special_tokens` keyword on `tokenicer.load()` tokenizers to `special_tokens` (`encode(..., special_tokens=False)`), matching the rest of the lean API. The serialized fallback and WordPiece engine accept the same keyword.
 - Render the benchmark charts as SVG, one full-width x-aligned panel per chart, and add `benchmarks/plot_concurrency.py` with encode/decode throughput and speedup from 1 to 1024 concurrent requests.
 - Decode tokens of one to four bytes as a single padded 32-bit word instead of a length-dependent `memcpy`. The vocabulary blob is zero-padded so the read never crosses its allocation, and the write is guarded by the caller's capacity. 1M-token decode drops from ~14.1 ms to ~11.9 ms (0.326 GB/s), now 2.7x the Rust `tokenizers` 1.0rc decoder and 8.7x tiktoken.

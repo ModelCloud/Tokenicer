@@ -76,20 +76,20 @@ ids = tokenizer.encode(prompt, special_tokens=False)
 
 ### Load Dream's published BPE files
 
-Dream-v0 Base and Instruct publish separate vocabulary and merge files. Pass these files with their tokenizer config to `load_qwen_bpe`. The loader uses the Qwen2 byte-level tokenizer graph and keeps the published added token IDs and Dream's named special token behavior.
+Dream-v0 Base and Instruct publish separate vocabulary and merge files.
+`load()` detects the `vocab.json` + `merges.txt` + `tokenizer_config.json`
+layout and uses the Qwen2 byte-level tokenizer graph, keeping the published
+added token IDs and Dream's named special token behavior.
 
 ```python
-from pathlib import Path
-from tokenicer import load_qwen_bpe
+from tokenicer import load
 
-checkpoint = Path("dream-checkpoint")
-tokenizer = load_qwen_bpe(
-    checkpoint / "vocab.json",
-    merges_file=checkpoint / "merges.txt",
-    tokenizer_config_file=checkpoint / "tokenizer_config.json",
-)
+tokenizer = load("dream-checkpoint")
 ids = tokenizer.encode("Continue this text.", special_tokens=False)
 ```
+
+Use `load_qwen_bpe(vocab_file, merges_file=..., tokenizer_config_file=...)`
+only when the three files do not share a directory or have non-standard names.
 
 ## Execution options
 
