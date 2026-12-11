@@ -363,7 +363,9 @@ class _Vocab:
             self.piece_to_id[piece.piece] = index
             # The C++ loader treats a NUL piece as UNUSED when byte fallback is
             # on; it must not shadow the <0x00> byte piece during segmentation.
-            if not (piece.piece == "\x00" and byte_fallback):
+            if piece.type in (NORMAL, USER_DEFINED, UNUSED) and not (
+                piece.piece == "\x00" and byte_fallback
+            ):
                 self.piece_bytes_to_id[piece.piece.encode()] = index
             if piece.type == UNKNOWN:
                 self.unk_id = index
@@ -451,12 +453,13 @@ class _Vocab:
                 continue
             if piece_type == UNKNOWN:
                 if surfaces is not None and surfaces[index] != pieces[piece_id].piece:
-                    out.append(surfaces[index])
+                    surface = surfaces[index]
                 elif piece_id == self.unk_id:
-                    out.append(self.unk_surface)
+                    surface = self.unk_surface
                 else:
-                    out.append(pieces[piece_id].piece)
-                is_bos_ws = False
+                    surface = pieces[piece_id].piece
+                out.append(surface)
+                is_bos_ws = is_bos_ws and not surface
                 index += 1
                 continue
             surface = decoded[piece_id]

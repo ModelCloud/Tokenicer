@@ -4,10 +4,23 @@
 import json
 
 import pytest
-from tokenizers import Tokenizer, decoders, models, pre_tokenizers, processors
+from tokenizers import (
+    BertWordPieceTokenizer,
+    Tokenizer,
+    decoders,
+    models,
+    pre_tokenizers,
+    processors,
+)
 
 from tokenicer import load
 from tokenicer.engines.config import RuntimeConfig
+from tokenicer.engines.sentencepiece_model_pb2 import (
+    CONTROL,
+    NORMAL,
+    UNKNOWN,
+    ModelProto,
+)
 from tokenicer.lean import _bytes_to_unicode
 
 
@@ -57,6 +70,22 @@ def test_empty_numpy_rows_have_integer_dtype(tmp_path):
         assert numpy.issubdtype(value.dtype, numpy.integer)
 
 
+@pytest.mark.parametrize(
+    ("options", "width"),
+    [({}, 0), ({"padding": True}, 0), ({"padding": "max_length", "max_length": 5}, 8)],
+)
+def test_empty_numpy_batch_preserves_shape(tmp_path, options, width):
+    numpy = pytest.importorskip("numpy")
+    reference = _wordpiece(tmp_path)
+    reference.enable_padding(pad_to_multiple_of=4)
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    result = load(tmp_path)([], return_tensors="np", **options)
+    for value in result.values():
+        assert value.shape == (0, width)
+        assert value.dtype == numpy.int64
+
+
 @pytest.mark.parametrize("pad_source", ["model", "graph"])
 def test_batch_skips_configured_padding_when_decoding(tmp_path, pad_source):
     ref = _wordpiece(tmp_path)
@@ -70,6 +99,86 @@ def test_batch_skips_configured_padding_when_decoding(tmp_path, pad_source):
     assert ids == [1, 5]
     assert tokenizer.decode(ids, skip_special_tokens=True) == "a"
     assert tokenizer.decode([0], skip_special_tokens=True) == "[UNK]"
+
+
+def test_decode_skips_configured_additional_special_tokens(tmp_path):
+    reference = Tokenizer(
+        models.WordLevel(
+            {"<unk>": 0, "a": 1, "<extra>": 2, "<tag>": 3, "<start>": 4},
+            unk_token="<unk>",
+        )
+    )
+    reference.post_processor = processors.TemplateProcessing(
+        single="<start> $A", special_tokens=[("<start>", 4)]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {"additional_special_tokens": ["<extra>", {"content": "<tag>"}, "<absent>"]}
+        )
+    )
+    tokenizer = load(tmp_path)
+    ids = [2, *reference.encode("a").ids, 3]
+    assert tokenizer.encode("a") == reference.encode("a").ids
+    assert tokenizer.decode(ids) == reference.decode(ids, skip_special_tokens=False)
+    reference.add_special_tokens(["<extra>", "<tag>"])
+    assert tokenizer.decode(ids, skip_special_tokens=True) == reference.decode(ids)
+
+
+@pytest.mark.parametrize("pad_source", ["inferred", "model", "tokenizer"])
+def test_vocab_only_wordpiece_padding_precedence(tmp_path, pad_source):
+    vocab = tmp_path / "vocab.txt"
+    vocab.write_text("[UNK]\n[CLS]\n[SEP]\na\n[PAD]\n<model-pad>\n<tokenizer-pad>\n")
+    reference = BertWordPieceTokenizer(str(vocab))
+    pad_token = "[PAD]"
+    if pad_source in ("model", "tokenizer"):
+        pad_token = "<model-pad>"
+        (tmp_path / "config.json").write_text(
+            json.dumps({"pad_token_id": reference.token_to_id(pad_token)})
+        )
+    if pad_source == "tokenizer":
+        pad_token = "<tokenizer-pad>"
+        (tmp_path / "tokenizer_config.json").write_text(
+            json.dumps({"pad_token": pad_token})
+        )
+    reference.enable_padding(
+        pad_id=reference.token_to_id(pad_token), pad_token=pad_token
+    )
+    texts = ["a", ""]
+    expected = reference.encode_batch(texts)
+    assert load(tmp_path)(texts, padding=True) == {
+        "input_ids": [row.ids for row in expected],
+        "attention_mask": [row.attention_mask for row in expected],
+    }
+
+
+@pytest.mark.parametrize(
+    ("model_pad_id", "config_pad_id", "expected_pad_id"),
+    [(-1, None, 0), (4, None, 4), (4, 5, 5)],
+)
+def test_sentencepiece_only_padding_precedence(
+    tmp_path, model_pad_id, config_pad_id, expected_pad_id
+):
+    proto = ModelProto()
+    proto.trainer_spec.model_type = 2
+    proto.trainer_spec.pad_id = model_pad_id
+    proto.normalizer_spec.add_dummy_prefix = False
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    proto.pieces.add(piece="<s>", type=CONTROL)
+    proto.pieces.add(piece="</s>", type=CONTROL)
+    proto.pieces.add(piece="a", type=NORMAL)
+    proto.pieces.add(piece="<pad>", type=CONTROL)
+    proto.pieces.add(piece="<model-pad>", type=CONTROL)
+    (tmp_path / "spiece.model").write_bytes(proto.SerializeToString())
+    if config_pad_id is not None:
+        (tmp_path / "config.json").write_text(
+            json.dumps({"pad_token_id": config_pad_id})
+        )
+
+    assert load(tmp_path)(["a", ""], padding=True) == {
+        "input_ids": [[3], [expected_pad_id]],
+        "attention_mask": [[1], [0]],
+    }
 
 
 def test_batch_uses_saved_padding_multiple_and_skips_named_boundaries(tmp_path):
@@ -109,3 +218,48 @@ def test_checkpoint_batch_uses_configured_bpe_batch_path(tmp_path, monkeypatch):
         row.ids for row in reference.encode_batch(texts)
     ]
     assert calls == [3]
+
+
+def test_sentencepiece_batch_thread_options(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tokenicer import EngineConfig, SentencePieceProcessor
+    from tokenicer.engines import _batch
+    from tokenicer.engines.sentencepiece_model_pb2 import NORMAL, UNKNOWN, ModelProto
+
+    proto = ModelProto()
+    proto.pieces.add(piece="<unk>", type=UNKNOWN, score=-1)
+    proto.pieces.add(piece="▁", type=NORMAL, score=-1)
+    proto.pieces.add(piece="a", type=NORMAL, score=-1)
+    model = tmp_path / "tokenizer.model"
+    model.write_bytes(proto.SerializeToString())
+    runtime = RuntimeConfig(threads=2)
+    processor = SentencePieceProcessor(
+        model_file=model, runtime=runtime, engine_config=EngineConfig(jit=False)
+    )
+    workers = []
+
+    def record_executor(max_workers):
+        workers.append(max_workers)
+        return ThreadPoolExecutor(max_workers=max_workers)
+
+    monkeypatch.setattr(_batch, "ThreadPoolExecutor", record_executor)
+
+    texts = ["a", "aa"]
+    ids = [[1, 2], [1, 2, 2]]
+    assert load(tmp_path, runtime=runtime)(texts)["input_ids"] == ids
+    assert workers == [2]
+
+    batches = ((processor.encode, texts, ids), (processor.decode, ids, texts))
+    for call, items, expected in batches:
+        workers.clear()
+        assert call(items, threads=None) == expected
+        assert workers == [2]
+        workers.clear()
+        assert call(items, threads=1) == expected
+        assert call(items, threads=0) == expected
+        assert workers == []
+        with pytest.raises(ValueError, match="threads must be >= 0"):
+            call(items, threads=-1)
+        with pytest.raises(TypeError, match="threads must be an int"):
+            call(items, threads=True)

@@ -4,7 +4,97 @@
 import pytest
 
 from tokenicer import EngineConfig, SentencePieceProcessor
-from tokenicer.engines.sentencepiece_model_pb2 import NORMAL, UNKNOWN, ModelProto
+from tokenicer.engines.sentencepiece_model_pb2 import (
+    CONTROL,
+    NORMAL,
+    UNKNOWN,
+    ModelProto,
+)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "jit"])
+def test_bpe_does_not_segment_control_symbols(jit):
+    sentencepiece = pytest.importorskip("sentencepiece")
+    proto = ModelProto()
+    proto.trainer_spec.model_type = 2
+    for piece, kind in (
+        ("<unk>", UNKNOWN),
+        ("<s>", CONTROL),
+        ("</s>", CONTROL),
+        ("X", CONTROL),
+        ("▁", NORMAL),
+        ("a", NORMAL),
+    ):
+        proto.pieces.add(piece=piece, type=kind, score=-1)
+    content = proto.SerializeToString()
+    reference = sentencepiece.SentencePieceProcessor(model_proto=content)
+    ours = SentencePieceProcessor(
+        model_proto=content, engine_config=EngineConfig(jit=jit)
+    )
+
+    assert ours.piece_to_id("X") == reference.piece_to_id("X") == 3
+    for bos in (False, True):
+        assert ours.encode("X", add_bos=bos) == reference.encode("X", add_bos=bos)
+
+
+@pytest.fixture(params=[False, True], ids=["python", "jit"])
+def sentencepiece_encode_pair(request):
+    sentencepiece = pytest.importorskip("sentencepiece")
+    proto = ModelProto()
+    for piece, kind in (
+        ("<unk>", UNKNOWN),
+        ("<s>", CONTROL),
+        ("</s>", CONTROL),
+        ("▁", NORMAL),
+        ("a", NORMAL),
+        ("b", NORMAL),
+    ):
+        proto.pieces.add(piece=piece, type=kind, score=-1)
+    content = proto.SerializeToString()
+    defaults = {
+        "add_bos": True,
+        "add_eos": True,
+        "reverse": True,
+        "emit_unk_piece": True,
+    }
+    return (
+        SentencePieceProcessor(
+            model_proto=content,
+            engine_config=EngineConfig(jit=request.param),
+            **defaults,
+        ),
+        sentencepiece.SentencePieceProcessor(model_proto=content, **defaults),
+    )
+
+
+@pytest.mark.parametrize("override", [None, False])
+def test_encode_preserves_constructor_defaults_and_explicit_overrides(
+    sentencepiece_encode_pair, override
+):
+    ours, reference = sentencepiece_encode_pair
+    options = {
+        "add_bos": override,
+        "add_eos": override,
+        "reverse": override,
+        "emit_unk_piece": override,
+    }
+    for text, out_type in (("ab", int), (["ab", "ba"], int), ("🧠", str)):
+        assert ours.encode(text, out_type=out_type, **options) == reference.encode(
+            text, out_type=out_type, **options
+        )
+
+
+def test_encode_accepts_return_type_alias(sentencepiece_encode_pair):
+    ours, reference = sentencepiece_encode_pair
+
+    assert ours.encode("ab", return_type=str) == reference.encode("ab", return_type=str)
+    assert ours.encode(["ab", "ba"], return_type=bytes) == reference.encode(
+        ["ab", "ba"], return_type=bytes
+    )
+    with pytest.raises(ValueError, match="both out_type and return_type"):
+        ours.encode("ab", out_type=str, return_type=str)
+    with pytest.raises(ValueError, match="both out_type and return_type"):
+        reference.encode("ab", out_type=str, return_type=str)
 
 
 @pytest.mark.parametrize(
@@ -92,3 +182,24 @@ def test_decode_preserves_leading_whitespace_rules(
     assert processor.decode([2, 1, 2]) == (
         "a  a" if dummy_prefix or remove_extra else " a  a"
     )
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "jit"])
+def test_decode_empty_unknown_surface_preserves_bos_whitespace_handling(jit):
+    sentencepiece = pytest.importorskip("sentencepiece")
+    proto = ModelProto()
+    proto.trainer_spec.unk_surface = ""
+    proto.normalizer_spec.add_dummy_prefix = True
+    proto.normalizer_spec.remove_extra_whitespaces = False
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    proto.pieces.add(piece="▁a", type=NORMAL)
+    content = proto.SerializeToString()
+    reference = sentencepiece.SentencePieceProcessor(model_proto=content)
+    ours = SentencePieceProcessor(
+        model_proto=content, engine_config=EngineConfig(jit=jit)
+    )
+
+    for pieces in ([0, 1], ["<unk>", "▁a"], ["", "▁a"]):
+        assert ours.decode(pieces) == reference.decode(pieces) == "a"
+    assert ours.decode(["☃", "▁a"]) == reference.decode(["☃", "▁a"]) == "☃ a"
+    assert ours.decode(["▁a", "", "▁a"]) == reference.decode(["▁a", "", "▁a"]) == "a a"

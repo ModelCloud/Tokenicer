@@ -50,8 +50,8 @@ omits special IDs resolved from checkpoint token names and configured padding.
   ship `tokenizer.json`. Files use LF records and ignore trailing Unicode
   whitespace on each line. The loader resolves the conventional BERT
   special-token names, or names declared in the tokenizer configuration,
-  against the vocabulary. When both CLS and SEP are present, it inserts
-  them around each input by default.
+  against the vocabulary and honors the configured Han character splitting.
+  When both CLS and SEP are present, it inserts them around each input by default.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /
   `add_eos_token`.
 
@@ -82,7 +82,9 @@ current messages, configuration, and keyword arguments.
   backend so each subsequent stage sees the split spans specified by the graph.
   Non-inverted `Split` graphs with `Isolated` or `Removed` behavior encode
   unmatched spans separately. `Isolated` also encodes the delimiters.
-  String patterns match literal delimiters. Graphs with other Split behaviors,
+  String patterns match literal delimiters. Versioned regexes with dialect-sensitive
+  anchors, whitespace escapes, or multiline flags use the serialized pipeline.
+  Graphs with other Split behaviors,
   additional pre-tokenization stages, ordinary added tokens, matching flags,
   unknown-token rules, `ignore_merges`, custom decoders, or an explicitly
   absent decoder use the serialized pipeline. Unicode normalizers such as
@@ -93,6 +95,10 @@ current messages, configuration, and keyword arguments.
   ByteLevel alphabets, or standalone Split stages over literal Unicode model
   tokens use the serialized backend. Strip uses Unicode White_Space. Prepend
   leaves empty segments empty, and regex replacement text is literal.
+  Versioned regex Replace and empty-literal Replace normalizers use the
+  serialized pipeline to preserve its match boundaries. Sparse saved
+  standalone Split graphs also use that pipeline when a lean encode
+  encounters an unknown symbol.
   Saved Unicode-property splits use their serialized pipeline for non-ASCII
   text, while ASCII content can use the native engine.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
@@ -103,15 +109,21 @@ current messages, configuration, and keyword arguments.
   prefix matches the model. Other stages and graphs with added-token matching
   rules use the serialized backend.
   On non-ASCII content, the saved WordPiece graph provides its Unicode
-  normalization and boundary rules. The serialized engine loads on demand.
+  normalization and boundary rules. Eligible vocabulary-only BERT checkpoints
+  build an equivalent content pipeline on demand for non-ASCII input.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
-  the continuation prefix on the first decoded token. The processor builds its
-  ID-to-token lookup once when it loads the vocabulary.
+  the continuation prefix on the first decoded token. Vocabulary-only BERT
+  uses the serialized backend for ordinary added tokens, IDs outside the base
+  vocabulary, and matching flags such as `normalized`, `single_word`, `lstrip`,
+  and `rstrip` in `added_tokens_decoder`. The backend must preserve the
+  checkpoint's declared IDs.
+  The processor builds its ID-to-token lookup once when it loads the vocabulary.
 - SentencePiece BPE and unigram model files (Llama-2, Mistral, TinyLlama,
   Gemma, T5, BART, XLM-R, and compatible checkpoints). A saved Unigram graph is
   authoritative for its scores, normalization, decoding, and IDs, even when
-  the checkpoint also has a model file. Compatible SentencePiece BPE
-  checkpoints can remap the model IDs by piece name. A graph with a different
+  the checkpoint also has a model file. Versioned BPE graphs also keep their
+  declared settings. Compatible legacy BPE graphs without a serialization
+  version can remap the model IDs by piece name. A graph with a different
   vocabulary uses its own serialized pipeline. Saved Metaspace graphs use
   their declared normalization and decoding.
 - `TemplateProcessing`, `BertProcessing`, and `RobertaProcessing`
@@ -120,7 +132,13 @@ current messages, configuration, and keyword arguments.
   uses its declared token ID lists, including IDs outside the model vocabulary.
 - NFC/NFKC/NFD/NFKD, lowercase, strip, prepend, and simple replace
   normalizers. Strip honors the checkpoint’s left and right flags.
-- Padding and truncation use the checkpoint's configured side. Truncation
+- Padding and truncation use the checkpoint's configured side. An explicit
+  checkpoint padding token overrides the graph's padding ID during batching
+  and when skipping special tokens during decode. Vocabulary-only WordPiece
+  uses the conventional `[PAD]` token when the checkpoint has no explicit
+  padding setting. A standalone SentencePiece model can supply its own pad ID
+  in the same situation. NumPy batches keep both dimensions when there are no rows,
+  including the requested width for fixed-width padding. Truncation
   applies to content before insertion of boundary tokens. Chat rendering
   uses `chat_template.jinja` when present and otherwise reads the template
   declared in `tokenizer_config.json`.
@@ -130,9 +148,13 @@ Unsupported normalizers, pre-tokenizers, or model types raise a descriptive
 
 Standalone and checkpoint-local serialized graphs, including WordLevel, use
 the same checkpoint interface for batching and chat. Legacy Qwen2 and Dream
-vocab/merge layouts also use this interface. The serialized engine applies
-composed post-processors after call-time content truncation.
+vocab/merge layouts also use this interface. A saved graph takes precedence
+over a sibling `vocab.txt`. The serialized engine applies its saved boundary
+and composed post-processors once, after call-time content truncation.
 Truncation reserves room for each copy of the input in a repeated template.
+The input slots still apply when special-token insertion is disabled.
+Decoding with `skip_special_tokens=True` also skips configured additional
+special tokens that resolve to IDs in the loaded vocabulary.
 Serialized backends open the original graph bytes unless a saved legacy
 pipeline needs translation.
 

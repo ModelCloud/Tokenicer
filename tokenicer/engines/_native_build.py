@@ -77,7 +77,13 @@ def _command(output: Path) -> list[str]:
         if free_threaded:
             # Windows uses shared headers for both CPython object layouts.
             command.append("-DPy_GIL_DISABLED=1")
-        debug_suffix = "_d" if sysconfig.get_config_var("Py_DEBUG") else ""
+        debug = sysconfig.get_config_var("Py_DEBUG")
+        if debug is None:
+            # Older Windows interpreters omit Py_DEBUG from sysconfig.
+            debug = hasattr(sys, "gettotalrefcount")
+        debug_suffix = "_d" if debug else ""
+        if debug:
+            command.append("-DPy_DEBUG=1")
         library = f"python{version}{threading_suffix}{debug_suffix}.lib"
         # CPython's DLL search does not include the compiler's PATH.
         command.extend(

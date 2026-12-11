@@ -150,9 +150,18 @@ def _native():
     digest = hashlib.sha256(builder.read_bytes())
     digest.update((root / "_kernels.py").read_bytes())
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    compiler_env = ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "ARCHFLAGS", "LDSHARED")
     # Co-installed distributions load extensions in separate Python package namespaces.
-    for value in (__package__, suffix, sys.version, platform.machine(), sysconfig.get_platform(), version("Cython"),
-                  version("setuptools"), *(os.getenv(k, "") for k in ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "ARCHFLAGS"))):
+    for value in (
+        __package__,
+        suffix,
+        sys.version,
+        platform.machine(),
+        sysconfig.get_platform(),
+        version("Cython"),
+        version("setuptools"),
+        *(os.getenv(key, "") for key in compiler_env),
+    ):
         digest.update(b"\0" + value.encode())
     cache = Path.home() / ".cache" / "tokenicer" / "jit" / digest.hexdigest()
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)

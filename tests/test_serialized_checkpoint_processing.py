@@ -1,12 +1,22 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import pickle
 
 import pytest
-from tokenizers import Tokenizer, decoders, models, pre_tokenizers, processors
+from tokenizers import (
+    Regex,
+    Tokenizer,
+    decoders,
+    models,
+    normalizers,
+    pre_tokenizers,
+    processors,
+)
 
 from tokenicer import load
+from tokenicer.lean import _bytes_to_unicode
 from tokenicer.local_asset import _SerializedTokenizer
 
 
@@ -25,6 +35,170 @@ def _repeated_template():
     return processors.TemplateProcessing(
         single="[CLS] $A $A [SEP]", special_tokens=[("[CLS]", 3), ("[SEP]", 4)]
     )
+
+
+def test_serialized_bpe_applies_repeated_template_once(tmp_path):
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1, "<s>": 2}, []))
+    reference.normalizer = normalizers.Lowercase()
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.post_processor = processors.TemplateProcessing(
+        single="<s> $A $A", special_tokens=[("<s>", 2)]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    for specials in (True, False):
+        assert (
+            tokenizer.encode("AB", special_tokens=specials)
+            == reference.encode("AB", add_special_tokens=specials).ids
+        )
+    assert tokenizer(["AB", "B"])["input_ids"] == [
+        row.ids for row in reference.encode_batch(["AB", "B"])
+    ]
+    assert tokenizer("AB", truncation=True, max_length=3)["input_ids"] == [
+        reference.encode("A").ids
+    ]
+
+
+def test_serialized_graph_takes_precedence_over_vocab_txt(tmp_path):
+    reference = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
+    graph_path = tmp_path / "tokenizer.json"
+    reference.save(str(graph_path))
+    (tmp_path / "vocab.txt").write_text("[UNK]\ny\nx\n", encoding="utf-8")
+
+    for path in (tmp_path, graph_path):
+        assert load(path).encode("x") == reference.encode("x").ids
+
+
+@pytest.mark.parametrize("pattern", [r"a$", r"\h+", r"\v", r"(?m:a.b)"])
+def test_saved_split_preserves_regex_dialect(tmp_path, pattern):
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(pattern), behavior="removed"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    assert load(tmp_path).encode("a\nb") == reference.encode("a\nb").ids
+
+
+def test_versionless_split_keeps_legacy_anchors(tmp_path):
+    graph = {
+        "model": {"type": "BPE", "vocab": {"a": 0, "b": 1, "\n": 2}, "merges": []},
+        "pre_tokenizer": {
+            "type": "Split",
+            "pattern": {"Regex": "a$"},
+            "behavior": "Removed",
+        },
+    }
+    path = tmp_path / "tokenizer.json"
+    path.write_text(json.dumps(graph), encoding="utf-8")
+
+    assert load(path).encode("a\nb") == [0, 2, 1]
+
+
+def test_saved_standalone_split_bpe_skips_missing_symbols(tmp_path):
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1, "ab": 2, "<s>": 3}, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.Split(Regex(r".+"), behavior="isolated")
+    reference.decoder = decoders.ByteLevel()
+    reference.post_processor = processors.TemplateProcessing(
+        single="<s> $A $A", special_tokens=[("<s>", 3)]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    known = ["ab", "a"]
+    assert tokenizer(known)["input_ids"] == [
+        row.ids for row in reference.encode_batch(known)
+    ]
+    assert tokenizer._unicode_content._backend is None
+
+    for texts in (["ab", "axb", "x"], ["ab", "aéb", "é"]):
+        assert tokenizer(texts)["input_ids"] == [
+            row.ids for row in reference.encode_batch(texts)
+        ]
+        for text in texts:
+            for specials in (True, False):
+                assert (
+                    tokenizer.encode(text, special_tokens=specials)
+                    == reference.encode(text, add_special_tokens=specials).ids
+                )
+    assert tokenizer._unicode_content._backend is not None
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        pytest.param(Regex("a*"), id="nullable-regex"),
+        pytest.param(Regex("a$"), id="line-anchor"),
+        pytest.param("", id="empty-literal"),
+    ],
+)
+def test_saved_bpe_replace_preserves_normalizer_semantics(tmp_path, pattern):
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.normalizer = normalizers.Replace(pattern, "!")
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    texts = ["", "ab", "a\nb"]
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    assert [tokenizer.encode(text) for text in texts] == expected
+    assert tokenizer(texts)["input_ids"] == expected
+
+
+@pytest.mark.parametrize("slots", [0, 2])
+def test_lean_wordpiece_applies_template_input_slots_without_specials(tmp_path, slots):
+    reference = _write_checkpoint(
+        tmp_path,
+        processors.TemplateProcessing(
+            single="[CLS]" + " $A" * slots, special_tokens=[("[CLS]", 3)]
+        ),
+    )
+    tokenizer = load(tmp_path)
+    for specials in (True, False):
+        assert (
+            tokenizer.encode("a b", special_tokens=specials)
+            == reference.encode("a b", add_special_tokens=specials).ids
+        )
+
+
+def test_overridden_graph_padding_id_is_not_dropped_from_decode(tmp_path):
+    reference = Tokenizer(models.WordPiece({"[UNK]": 0, "a": 1, "[PAD]": 2}))
+    reference.enable_padding(pad_id=0, pad_token="[UNK]")
+    reference.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text('{"pad_token": "[PAD]"}')
+    tokenizer = load(tmp_path)
+
+    assert tokenizer("a", padding="max_length", max_length=2)["input_ids"] == [[1, 2]]
+    assert tokenizer.decode([0, 2], skip_special_tokens=True) == reference.decode([0])
+
+
+def test_serialized_truncation_uses_effective_processor_slots(tmp_path):
+    processor = processors.Sequence(
+        [
+            processors.TemplateProcessing(
+                single="[CLS] $A", special_tokens=[("[CLS]", 3)]
+            ),
+            processors.TemplateProcessing(
+                single="[SEP] $A $A", special_tokens=[("[SEP]", 4)]
+            ),
+        ]
+    )
+    reference = _write_checkpoint(tmp_path, processor)
+    tokenizer = load(tmp_path)
+
+    for length in (2, 3, 4):
+        reference.enable_truncation(length)
+        assert tokenizer("a b", truncation=True, max_length=length)["input_ids"] == [
+            reference.encode("a b").ids
+        ]
 
 
 @pytest.mark.parametrize("bert", [False, True])

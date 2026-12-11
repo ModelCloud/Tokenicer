@@ -38,28 +38,38 @@ struct tc_encoder {
 static _Atomic uint64_t tc_encoder_counter = 1;
 
 /*
- * The fast scanner reproduces exactly these two pattern spellings.  Any
- * other pattern (including future model families) keeps using PCRE2, so the
- * fast path can never change token ids for a pattern it was not written for.
+ * Recognize the two patterns with either raw PCRE2 whitespace semantics or
+ * the Unicode White_Space property used by the released tokenizers. Other
+ * patterns use PCRE2 directly.
  */
-static int tc_fast_pattern_digits(const char *pattern, size_t length) {
+static int tc_fast_pattern_digits(const char *pattern, size_t length,
+                                  int *unicode_white_space) {
 #if defined(TC_DISABLE_FAST)
     (void)pattern;
     (void)length;
+    (void)unicode_white_space;
     return 0;
 #else
-    static const char qwen[] =
-        "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}|"
-        " ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
-    static const char llama[] =
-        "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}|"
-        " ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+";
-
-    if (length == sizeof(qwen) - 1 && memcmp(pattern, qwen, length) == 0) {
-        return 1;
-    }
-    if (length == sizeof(llama) - 1 && memcmp(pattern, llama, length) == 0) {
-        return 3;
+#define TC_FAST_SPLIT_PATTERN(numbers, ws, non_ws) \
+    "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|" numbers \
+    "| ?[^" ws "\\p{L}\\p{N}]+[\\r\\n]*|" ws "*[\\r\\n]+|" ws "+(?!" non_ws ")|" ws "+"
+    static const struct {
+        const char *pattern;
+        int max_digits;
+        int unicode_white_space;
+    } supported[] = {
+        {TC_FAST_SPLIT_PATTERN("\\p{N}", "\\s", "\\S"), 1, 0},
+        {TC_FAST_SPLIT_PATTERN("\\p{N}{1,3}", "\\s", "\\S"), 3, 0},
+        {TC_FAST_SPLIT_PATTERN("\\p{N}", "\\p{White_Space}", "\\P{White_Space}"), 1, 1},
+        {TC_FAST_SPLIT_PATTERN("\\p{N}{1,3}", "\\p{White_Space}", "\\P{White_Space}"), 3, 1},
+    };
+#undef TC_FAST_SPLIT_PATTERN
+    for (size_t i = 0; i < sizeof(supported) / sizeof(supported[0]); i++) {
+        if (length == strlen(supported[i].pattern) &&
+            memcmp(pattern, supported[i].pattern, length) == 0) {
+            *unicode_white_space = supported[i].unicode_white_space;
+            return supported[i].max_digits;
+        }
     }
     return 0;
 #endif
@@ -119,6 +129,7 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
                               const uint32_t *token_ids, char *errbuf,
                               size_t errcap) {
     tc_encoder *encoder;
+    int unicode_white_space = 0;
 
     encoder = (tc_encoder *)calloc(1, sizeof(*encoder));
     if (encoder == NULL) {
@@ -136,7 +147,7 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
         return NULL;
     }
     encoder->fast_digits =
-        tc_fast_pattern_digits(pattern, pattern_length);
+        tc_fast_pattern_digits(pattern, pattern_length, &unicode_white_space);
     encoder->bpe =
         tc_bpe_create(blob, blob_length, offsets, count, ranks, token_ids);
     if (encoder->bpe == NULL) {
@@ -225,7 +236,7 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
     }
     encoder->dec_blob = tc_bpe_blob(encoder->bpe);
     if (encoder->fast_digits > 0) {
-        encoder->classifier = tc_unicode_create();
+        encoder->classifier = tc_unicode_create(unicode_white_space);
         if (encoder->classifier == NULL) {
             encoder->fast_digits = 0;
         }

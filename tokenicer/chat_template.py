@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from html import escape as html_escape
+from weakref import WeakSet
 
 
 class Unsupported(Exception):
@@ -88,18 +89,30 @@ class _Loop:
         return UNDEFINED
 
 
-class _Macro:
-    __slots__ = ("body", "captures", "defaults", "name", "params")
+_MACRO_DEFINITIONS = object()
 
-    def __init__(self, name, params, defaults, body, captures):
+
+class _Macro:
+    __slots__ = (
+        "__weakref__",
+        "body",
+        "captures",
+        "defaults",
+        "name",
+        "params",
+        "scope",
+    )
+
+    def __init__(self, name, params, defaults, body, captures, scope):
         self.name = name
         self.params = params
         self.defaults = defaults
         self.body = body
         self.captures = captures
+        self.scope = scope
 
-    def invoke(self, args, kwargs, parent):
-        frame = dict(parent)
+    def invoke(self, args, kwargs):
+        frame = dict(self.scope)
         extra_args = tuple(args[len(self.params) :])
         if extra_args and "varargs" not in self.captures:
             raise TypeError(
@@ -130,7 +143,7 @@ class _Macro:
         return "".join(out)
 
     def __call__(self, *args, **kwargs):
-        return self.invoke(args, kwargs, {})
+        return self.invoke(args, kwargs)
 
 
 class _BoundMethod:
@@ -295,15 +308,15 @@ def _lex(source):
             pos += 1
         end = pos
         block_tag = pos + 1 < size and source[pos + 1] in "%#"
-        minus_before = pos + 2 < size and source[pos + 2] == "-"
+        opening_modifier = source[pos + 2 : pos + 3]
         if strip_next:
             while start < end and source[start].isspace():
                 start += 1
             strip_next = False
-        if minus_before:
+        if opening_modifier == "-":
             while end > start and source[end - 1].isspace():
                 end -= 1
-        elif block_tag:
+        elif block_tag and opening_modifier != "+":
             scan = end
             while scan > start and source[scan - 1] in " \t":
                 scan -= 1
@@ -319,22 +332,20 @@ def _lex(source):
         if pos >= size:
             break
         kind = source[pos + 1]
+        pos += 2
+        if opening_modifier in ("-", "+"):
+            pos += 1
         if kind == "#":
-            close = source.find("#}", pos + 2)
+            close = source.find("#}", pos)
             if close < 0:
                 raise Unsupported("unterminated comment")
+            modifier = source[close - 1] if close > pos else ""
             pos = close + 2
-            if pos < size and source[pos] == "-":
-                pos += 1
+            if modifier == "-":
                 strip_next = True
-            elif source.startswith("\r\n", pos):
-                pos += 2
-            elif source.startswith("\n", pos):
+            elif modifier != "+" and source.startswith("\n", pos):
                 pos += 1
             continue
-        pos += 2
-        if pos < size and source[pos] == "-":
-            pos += 1
         tokens.append(("vopen",) if kind == "{" else ("bopen",))
         depth = 0
         while True:
@@ -347,10 +358,10 @@ def _lex(source):
                 pos += 3
                 strip_next = True
                 break
-            if depth == 0 and source.startswith("-%}", pos):
+            if depth == 0 and source.startswith(("-%}", "+%}"), pos):
                 tokens.append(("bclose",))
+                strip_next = source[pos] == "-"
                 pos += 3
-                strip_next = True
                 break
             if depth == 0 and source.startswith("}}", pos):
                 tokens.append(("vclose",))
@@ -368,33 +379,21 @@ def _lex(source):
             if char in "'\"":
                 quote = char
                 pos += 1
-                buffer = []
-                closed = False
-                while pos < size:
-                    c = source[pos]
-                    if c == "\\" and pos + 1 < size:
-                        nxt = source[pos + 1]
-                        buffer.append(
-                            {
-                                "n": "\n",
-                                "t": "\t",
-                                "r": "\r",
-                                "\\": "\\",
-                                "'": "'",
-                                '"': '"',
-                            }.get(nxt, "\\" + nxt)
-                        )
-                        pos += 2
-                        continue
-                    if c == quote:
-                        pos += 1
-                        closed = True
-                        break
-                    buffer.append(c)
-                    pos += 1
-                if not closed:
+                begin = pos
+                while pos < size and source[pos] != quote:
+                    pos += 2 if source[pos] == "\\" else 1
+                if pos >= size:
                     raise Unsupported("unterminated string")
-                tokens.append(("str", "".join(buffer)))
+                literal = source[begin:pos]
+                pos += 1
+                if "\\" in literal:
+                    try:
+                        literal = literal.encode("ascii", "backslashreplace").decode(
+                            "unicode-escape"
+                        )
+                    except UnicodeError as error:
+                        raise Unsupported("invalid string escape") from error
+                tokens.append(("str", literal))
                 continue
             if char.isdigit():
                 begin = pos
@@ -971,6 +970,21 @@ def _filter_sort(value, reverse=False, case_sensitive=False, attribute=None):
     return sorted(value, key=key, reverse=reverse)
 
 
+def _filter_dictsort(value, case_sensitive=False, by="key", reverse=False):
+    if by == "key":
+        position = 0
+    elif by == "value":
+        position = 1
+    else:
+        raise TemplateError("dictsort can only sort by key or value")
+
+    def key(pair):
+        field = pair[position]
+        return field.lower() if not case_sensitive and isinstance(field, str) else field
+
+    return sorted(value.items(), key=key, reverse=reverse)
+
+
 def _filter_unique(value, case_sensitive=False, attribute=None):
     path = _attribute_path(attribute)
     result = []
@@ -1045,9 +1059,7 @@ _FILTERS = {
     "sort": _filter_sort,
     "unique": _filter_unique,
     "items": lambda value: [] if value is UNDEFINED else list(value.items()),
-    "dictsort": lambda value, by="key", reverse=False: sorted(
-        value.items(), key=lambda pair: pair[0 if by == "key" else 1], reverse=reverse
-    ),
+    "dictsort": _filter_dictsort,
     "indent": _filter_indent,
     "selectattr": _filter_selectattr,
     "rejectattr": _filter_rejectattr,
@@ -1221,9 +1233,9 @@ def _binary(op, left, right):
     raise Unsupported(f"unsupported operator {op!r}")
 
 
-def _invoke(target, args, kwargs, frame):
+def _invoke(target, args, kwargs):
     if isinstance(target, _Macro):
-        return target.invoke(args, kwargs, frame)
+        return target.invoke(args, kwargs)
     if isinstance(target, _BoundMethod):
         return target(*args, **kwargs)
     if target in _CALLABLE_BUILTINS or any(
@@ -1305,7 +1317,7 @@ def _compile_expr(expr):
             target = function(frame)
             values = [arg(frame) for arg in args]
             named = {key: value(frame) for key, value in keywords.items()}
-            return _invoke(target, values, named, frame)
+            return _invoke(target, values, named)
 
         return run_call
     if kind == "filter":
@@ -1658,7 +1670,9 @@ def _compile_block(nodes):
                 body=body,
                 captures=captures,
             ):
-                frame[name] = _Macro(name, params, defaults, body, captures)
+                macro = _Macro(name, params, defaults, body, captures, frame)
+                frame[name] = macro
+                frame[_MACRO_DEFINITIONS].add(macro)
 
             steps.append(run_macro)
         elif kind == "gen":
@@ -1715,8 +1729,15 @@ class Template:
             frame.update(_template_data(context, self.copies))
         if variables:
             frame.update(_template_data(variables, self.copies))
+        macros = frame[_MACRO_DEFINITIONS] = WeakSet()
         out = []
-        _run_block(self.steps, frame, out)
+        try:
+            _run_block(self.steps, frame, out)
+        finally:
+            # A defining scope can contain its own macro. Break those cycles
+            # at the end of the render, including when evaluation raises.
+            for macro in macros:
+                macro.scope = None
         return "".join(out)
 
 

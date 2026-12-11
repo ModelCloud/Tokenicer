@@ -262,6 +262,94 @@ def test_vocab_only_wordpiece_keeps_bert_special_tokens(tmp_path, configured):
             )
 
 
+@pytest.mark.parametrize(
+    "named_extras", [["<extra>", "tag"], {"extra_token": "<extra>", "tag_token": "tag"}]
+)
+def test_vocab_only_wordpiece_matches_plain_configured_special_tokens(
+    tmp_path, named_extras
+):
+    from tokenizers import AddedToken, BertWordPieceTokenizer
+
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_text(
+        "[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\nhello\n<Tag>\n<extra>\ntag\ntagging\n"
+    )
+    entries = {
+        "6": {"content": "<Tag>", "special": True, "normalized": False},
+        "8": {"content": "tag", "special": True, "single_word": True},
+    }
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {"added_tokens_decoder": entries, "extra_special_tokens": named_extras}
+        )
+    )
+    reference = BertWordPieceTokenizer(str(vocab_file))
+    reference.add_special_tokens(
+        [AddedToken(**entry) for entry in entries.values()] + ["<extra>"]
+    )
+    tokenizer = load(tmp_path)
+
+    for text in ("hello <Tag> <extra> tagging", "hello <tag>"):
+        assert tokenizer.encode(text) == reference.encode(text).ids
+    ids = reference.encode("hello <Tag> <extra>").ids
+    assert tokenizer.decode(ids, skip_special_tokens=True) == reference.decode(
+        ids, skip_special_tokens=True
+    )
+
+
+def test_vocab_only_wordpiece_preserves_added_token_matching_and_ids(tmp_path):
+    from tokenizers import AddedToken, BertWordPieceTokenizer
+
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_text("[UNK]\n[CLS]\n[SEP]\nhello\n[PAD]\nword\nwords\n")
+    entries = {
+        "5": {"content": "word", "special": True, "single_word": True},
+        "7": {
+            "content": "<Tag>",
+            "special": True,
+            "normalized": True,
+            "lstrip": True,
+            "rstrip": True,
+        },
+        "8": {"content": "<ordinary>", "special": False, "normalized": False},
+    }
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"added_tokens_decoder": entries})
+    )
+    reference = BertWordPieceTokenizer(str(vocab_file))
+    for fields in entries.values():
+        token = AddedToken(**fields)
+        if token.special:
+            reference.add_special_tokens([token])
+        else:
+            reference.add_tokens([token])
+    tokenizer = load(tmp_path)
+    texts = ["word words  <tag>  hello", "hello <ordinary>", "hello", "word 你好"]
+
+    assert [reference.token_to_id(entry["content"]) for entry in entries.values()] == [
+        5,
+        7,
+        8,
+    ]
+    for text in texts:
+        for special_tokens in (True, False):
+            ids = reference.encode(text, add_special_tokens=special_tokens).ids
+            assert tokenizer.encode(text, special_tokens=special_tokens) == ids
+            for skip in (True, False):
+                assert tokenizer.decode(
+                    ids, skip_special_tokens=skip
+                ) == reference.decode(ids, skip_special_tokens=skip)
+
+    reference.enable_truncation(5)
+    reference.enable_padding(length=5, pad_id=4, pad_token="[PAD]")
+    expected = reference.encode_batch(texts)
+    restored = pickle.loads(pickle.dumps(tokenizer))
+    assert restored(texts, padding="max_length", truncation=True, max_length=5) == {
+        "input_ids": [row.ids for row in expected],
+        "attention_mask": [row.attention_mask for row in expected],
+    }
+
+
 @pytest.mark.parametrize("separator", ["\u2028", "\x85"])
 def test_vocab_only_wordpiece_uses_lf_and_rust_trailing_whitespace(tmp_path, separator):
     vocab_file = tmp_path / "vocab.txt"
@@ -272,6 +360,53 @@ def test_vocab_only_wordpiece_uses_lf_and_rust_trailing_whitespace(tmp_path, sep
 
     assert tokenizer.encode("hello") == reference.encode("hello").ids == [2]
     assert tokenizer._backend.vocab[f"a{separator}b"] == 1
+
+
+@pytest.mark.parametrize("split_han", [False, True])
+def test_vocab_only_wordpiece_honors_han_setting(tmp_path, split_han):
+    from tokenizers import BertWordPieceTokenizer
+
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"tokenize_chinese_chars": split_han})
+    )
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_text("[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\n中\n文\n中文\n")
+    reference = BertWordPieceTokenizer(str(vocab_file), handle_chinese_chars=split_han)
+    assert load(tmp_path).encode("中文") == reference.encode("中文").ids
+
+
+@pytest.mark.parametrize(
+    ("char", "expected"), [("\U0002b820", [2, 7, 3]), ("\U0002b920", [2, 5, 6, 5, 3])]
+)
+def test_vocab_only_wordpiece_matches_bert_han_range(tmp_path, char, expected):
+    from tokenizers import BertWordPieceTokenizer
+
+    vocab_file = tmp_path / "vocab.txt"
+    text = f"a{char}a"
+    vocab_file.write_text(
+        f"[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\na\n{char}\n{text}\n", encoding="utf-8"
+    )
+    reference = BertWordPieceTokenizer(str(vocab_file))
+
+    assert load(tmp_path).encode(text) == reference.encode(text).ids == expected
+
+
+def test_vocab_only_wordpiece_matches_reference_unicode_tables(tmp_path):
+    from tokenizers import BertWordPieceTokenizer
+
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_text("[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\na\n")
+    reference = BertWordPieceTokenizer(str(vocab_file))
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("a") == reference.encode("a").ids
+
+    texts = ["a\u07fd", "[MASK]a\u07fd", "a"]
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    restored = pickle.loads(pickle.dumps(tokenizer))
+    assert restored(texts)["input_ids"] == expected
+    assert tokenizer._unicode_content._backend is None
+    assert tokenizer(texts)["input_ids"] == expected
+    assert pickle.loads(pickle.dumps(tokenizer))(texts)["input_ids"] == expected
 
 
 def test_lean_load_wordpiece_checkpoint(tmp_path):
@@ -1276,6 +1411,17 @@ def test_saved_unigram_takes_precedence_over_matching_model(tmp_path):
             ids = reference.encode(text).ids
             assert tokenizer.encode(text) == ids
             assert tokenizer.decode(ids) == reference.decode(ids)
+
+
+def test_saved_bpe_takes_precedence_over_matching_model(tmp_path):
+    _write_sentencepiece_model(tmp_path / "tokenizer.model", ["a"])
+    reference = Tokenizer(models.BPE({"<unk>": 0, "a": 1}, [], unk_token="<unk>"))
+    reference.normalizer = normalizers.Lowercase()
+    graph = tmp_path / "tokenizer.json"
+    reference.save(str(graph))
+
+    for path in (tmp_path, graph):
+        assert load(path).encode("A") == reference.encode("A").ids == [1]
 
 
 def test_saved_unigram_preserves_unknown_token(tmp_path):

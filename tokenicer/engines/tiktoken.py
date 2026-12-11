@@ -360,6 +360,13 @@ class Encoding:
         translated = _translate_rust_class_intersection(
             _flatten_nested_classes(pat_str)
         )
+        full_coverage = translated in _FULL_COVERAGE_SPLITS
+        if full_coverage:
+            # The published Qwen and Llama patterns use Rust's Unicode
+            # White_Space property. PCRE2's \s additionally includes U+180E.
+            translated = translated.replace(r"\s", r"\p{White_Space}").replace(
+                r"\S", r"\P{White_Space}"
+            )
         self._native_encoder = None
         native_backend = native(engine_config)
         self._default_threads = (
@@ -406,12 +413,12 @@ class Encoding:
         # though the engine interprets it.
         self._native_scan_is_linear = (
             (self._pat.jit and "(*NO_JIT)" not in translated)
-            or translated in _FULL_COVERAGE_SPLITS
+            or full_coverage
             or _pypcre_streaming_is_linear()
         )
         self._split_mode = split_mode
         self._split_gaps = split_mode == "removed" or (
-            split_mode == "isolated" and translated not in _FULL_COVERAGE_SPLITS
+            split_mode == "isolated" and not full_coverage
         )
         # The tiktoken patterns have no capture groups, so findall() returns
         # the same full-match strings as finditer() on the fast C path.
