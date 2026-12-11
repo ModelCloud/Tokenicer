@@ -213,6 +213,25 @@ def test_lean_load_accepts_a_tokenizer_json_file(tmp_path):
     assert from_file.decode([2, 3, 0, 1]) == "ab ab"
 
 
+@pytest.mark.parametrize("add_prefix_space", [True, False])
+@pytest.mark.parametrize("use_regex", [True, False])
+def test_standalone_bytelevel_respects_prefix_space(tmp_path, add_prefix_space, use_regex):
+    reference = Tokenizer(
+        models.BPE({"a": 0, "Ġ": 1, "Ġa": 2, "ĉ": 3}, [("Ġ", "a")])
+    )
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=add_prefix_space, use_regex=use_regex
+    )
+    reference.add_special_tokens(["<s>"])
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    texts = ["a", " a", "\ta", "", "<s>", "<s>a", "a<s>a", "<s> a"]
+    expected = [reference.encode(text).ids for text in texts]
+    assert [tokenizer.encode(text) for text in texts] == expected
+    assert tokenizer(texts)["input_ids"] == expected
+
+
 def test_lean_null_special_token_ids_do_not_crash(tmp_path):
     _write_checkpoint(tmp_path)
     (tmp_path / "tokenizer_config.json").write_text(

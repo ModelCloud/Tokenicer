@@ -37,7 +37,8 @@ named by `pad_token`. The attention mask marks inserted padding with zeros.
 ## Supported graphs
 
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
-  DeepSeek, GPT-2, and compatible checkpoints).
+  DeepSeek, GPT-2, and compatible checkpoints). A standalone ByteLevel
+  pre-tokenizer honors its saved `add_prefix_space` setting.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
   CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls
