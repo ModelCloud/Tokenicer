@@ -16,7 +16,7 @@ TokeNicer is a standalone tokenizer for LLM training and inference. It reads a c
 pip install tokenicer
 ```
 
-The base install covers checkpoint loading, the native SentencePiece and BPE engines, and chat-template rendering through Tokenicer's own engine. Add the `chat` extra only if you need the Jinja2 fallback for a template outside that engine's subset. Add the `moses` extra for BioGPT and XLM vocabularies or `roformer` for RoFormer Chinese word segmentation. XLM also uses language-specific segmenters for Chinese, Japanese and Thai.
+The base install covers checkpoint loading, the native SentencePiece and BPE engines, and chat-template rendering through Tokenicer's own engine. Add the `moses` extra for BioGPT and XLM vocabularies or `roformer` for RoFormer Chinese word segmentation. XLM also uses language-specific segmenters for Chinese, Japanese and Thai.
 
 ## Load and tokenize a batch
 

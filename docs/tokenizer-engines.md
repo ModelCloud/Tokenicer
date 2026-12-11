@@ -64,8 +64,8 @@ compiled template. Rendering uses Tokenicer's own engine
 chat templates use. It accepts message dictionaries and JSON-like template
 variables; image and video blocks are rendered by the template itself, so a
 multimodal checkpoint produces the placeholder strings it was trained on.
-Install `tokenicer[chat]` only if a template needs the Jinja2 fallback for a
-construct outside that subset.
+A template outside that subset raises `Unsupported`; there is no Jinja2
+fallback.
 
 ```python
 from tokenicer import load, load_chat_template
