@@ -12,7 +12,7 @@ TokeNicer is a standalone tokenizer for LLM training and inference. It reads a c
 
 ## Install
 
-Tokenicer requires CPython 3.10 or newer, including free-threaded builds. A compatible C compiler and development headers enable native acceleration. The Python implementation is available when the native extension cannot build or load.
+Tokenicer requires CPython 3.10 or newer, including free-threaded builds. A clean PyPI install may compile the PyPcre dependency, which requires a compatible C compiler and Python development headers. Tokenicer uses those tools for its own native engines on first use and falls back to Python if its native extensions cannot build or load.
 
 ```sh
 pip install tokenicer
@@ -51,8 +51,8 @@ formatters with a `tokenize` option.
 ## Native GIL-free BPE engine
 
 The tiktoken-compatible `Encoding` uses a native C engine that is compiled
-on first use into the JIT cache. TokeNicer publishes source wheels only, so
-nothing is compiled during `pip install`.
+on first use into the JIT cache. PyPI hosts Tokenicer's source distribution,
+which installers build into a pure-Python wheel.
 
 - PyPcre's PCRE2 JIT C ABI and an immutable BPE table, with the GIL released
   for the whole encode path. TokeNicer consumes PyPcre's ABI rather than

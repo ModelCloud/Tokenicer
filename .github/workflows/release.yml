@@ -4,6 +4,14 @@ on:
   release:
     types: [ published ]
   repository_dispatch:
+  pull_request:
+    paths:
+      - '.github/scripts/check_release.py'
+      - '.github/workflows/release.yml'
+      - 'tests/standalone_native_wheel_smoke.py'
+      - 'MANIFEST.in'
+      - 'pyproject.toml'
+      - 'requirements.txt'
   workflow_dispatch:
     inputs:
       upload_pypi:
@@ -31,7 +39,20 @@ jobs:
         run: |
           python -m build --sdist
           twine check dist/*
-          pip install dist/*
+
+      - name: Test installed source package
+        run: |
+          python -m venv "$RUNNER_TEMP/tokenicer-release"
+          "$RUNNER_TEMP/tokenicer-release/bin/python" -m pip install packaging dist/*
+          "$RUNNER_TEMP/tokenicer-release/bin/python" -I tests/standalone_native_wheel_smoke.py
+
+      - name: Check release version
+        if: github.event_name == 'release'
+        env:
+          TOKENICER_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          TOKENICER_GITHUB_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          "$RUNNER_TEMP/tokenicer-release/bin/python" -I .github/scripts/check_release.py
 
       - name: Upload sdist to github artifact
         uses: actions/upload-artifact@v4
@@ -40,7 +61,7 @@ jobs:
           path: dist/*gz
 
       - name: Upload sdist to pypi
-        if: (github.event_name == 'release' || github.event.inputs.upload_pypi == 'true') && !cancelled()
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.upload_pypi)
         env:
           TWINE_USERNAME: "__token__"
           TWINE_PASSWORD: ${{ secrets.PYPI_KEY }}

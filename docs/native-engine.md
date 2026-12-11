@@ -1,9 +1,11 @@
 # Native tokenizer engine
 
 Tokenicer ships a native C engine for byte-level BPE encoding. It is
-compiled on first use into the same per-user JIT cache as the Cython kernels;
-Tokenicer publishes source wheels only and never compiles an extension during
-`pip install`.
+compiled on first use into the same per-user JIT cache as the Cython kernels.
+PyPI hosts Tokenicer's source distribution, which installers build into a
+pure-Python wheel. Installing the required PyPcre dependency from its source
+distribution uses a C compiler and Python development headers. These build
+requirements apply even when Tokenicer's own JIT is disabled.
 
 The engine is used by the tiktoken-compatible `Encoding` class. It reproduces
 the reference token ids exactly (validated against `tiktoken` and the
