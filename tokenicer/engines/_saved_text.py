@@ -21,6 +21,7 @@ from ._saved_unicode9 import (
     SCRIPT_VALUES,
 )
 from .sentencepiece_model_pb2 import NormalizerSpec, TrainerSpec
+from .tiktoken import _flatten_nested_classes, _translate_rust_class_intersection
 from .wordpiece import _tokenize_chinese_chars
 
 BYTE_PATTERN = (
@@ -48,6 +49,9 @@ def byte_alphabet():
 
 BYTE_ENCODER = tuple(byte_alphabet().values())
 BYTE_DECODER = {character: byte for byte, character in enumerate(BYTE_ENCODER)}
+_BYTE_TRANSLATION = str.maketrans(
+    {byte: char for byte, char in enumerate(BYTE_ENCODER) if byte != ord(char)}
+)
 _BYTE_SPLIT = pcre.compile(BYTE_PATTERN)
 _WHITESPACE = pcre.compile(r"\w+|[^\w\s]+")
 _PUNCTUATION = pcre.compile(r"[!-/:-@\[-`{-~]|\p{P}")
@@ -56,7 +60,7 @@ _ONE_DIGIT = pcre.compile(r"\p{N}")
 
 
 def byte_encode(text):
-    return "".join(BYTE_ENCODER[byte] for byte in text.encode())
+    return text.encode().decode("latin-1").translate(_BYTE_TRANSLATION)
 
 
 def byte_decode(tokens):
@@ -69,51 +73,15 @@ def byte_decode(tokens):
     return [raw.decode(errors="replace")]
 
 
-def _flatten_character_classes(pattern):
-    # Oniguruma permits positive sets nested in another character class.
-    # PCRE interprets those brackets literally, apart from POSIX classes.
-    output = []
-    depth = 0
-    index = 0
-    while index < len(pattern):
-        char = pattern[index]
-        if char == "\\" and index + 1 < len(pattern):
-            output.append(pattern[index : index + 2])
-            index += 2
-            continue
-        if char == "[":
-            if depth and pattern.startswith("[:", index):
-                stop = pattern.find(":]", index + 2)
-                if stop >= 0:
-                    output.append(pattern[index : stop + 2])
-                    index = stop + 2
-                    continue
-            depth += 1
-            if depth == 1:
-                output.append(char)
-            elif pattern[index + 1 : index + 2] == "^":
-                raise ValueError(
-                    "Tokenicer: unsupported negation in nested saved character class"
-                )
-        elif char == "]" and depth:
-            depth -= 1
-            if not depth:
-                output.append(char)
-        else:
-            output.append(char)
-        index += 1
-    return "".join(output)
-
-
 def _saved_regex(pattern):
     # The saved graph dialect uses line anchors and m for dot-all.
-    pattern = _flatten_character_classes(pattern)
+    pattern = _translate_rust_class_intersection(_flatten_nested_classes(pattern))
     pattern = pcre.sub(
         r"\(\?([imsx-]+)(?=[:)])",
         lambda match: "(?" + match[1].translate(str.maketrans("ms", "sm")),
         pattern,
     )
-    escapes = {"h": "[0-9a-fA-F]", "H": "[^0-9a-fA-F]", "v": r"\x0b", "V": r"[^\x0b]"}
+    escapes = {"h": r"\p{AHex}", "H": r"\P{AHex}", "v": r"\x0b", "V": "V"}
     pattern = pcre.sub(
         r"\\([\\hHvV])", lambda match: escapes.get(match[1], match[0]), pattern
     )

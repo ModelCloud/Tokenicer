@@ -16,6 +16,9 @@ import pcre
 from ._saved_text import SPACE, decoder, normalizer, pretokenizer
 from .wordpiece import WordPieceProcessor
 
+_PIECE_CACHE_LIMIT = 4096
+_PIECE_CACHE_MAX_LENGTH = 64
+
 
 def _id(value):
     number = operator.index(value)
@@ -431,6 +434,7 @@ class SavedGraph:
                     max_input_chars_per_word=model.get("max_input_chars_per_word", 100),
                 )
                 self.encode_piece = self._wordpiece(wordpiece)
+        self.cache_pieces = not bool(model.get("dropout"))
         self.normalize = normalizer(graph.get("normalizer"))
         self.pre_tokenize = pretokenizer(graph.get("pre_tokenizer"))
         self.decode_pieces = decoder(graph.get("decoder"))
@@ -542,6 +546,9 @@ class SavedGraph:
             text.encode()  # Reject lone surrogates before running graph stages.
         ids = []
         first = True
+        # Keep warm repeated pieces within this request and retain no text
+        # or token lists after the request completes.
+        cache = {} if self.cache_pieces else None
         for raw, raw_id in self.raw_tokens.split(text):
             if raw_id is not None:
                 ids.append(raw_id)
@@ -552,8 +559,17 @@ class SavedGraph:
                     ids.append(token_id)
                 else:
                     for piece in self.pre_tokenize(part, first):
-                        if piece:
+                        if not piece:
+                            continue
+                        if cache is None or len(piece) > _PIECE_CACHE_MAX_LENGTH:
                             ids.extend(self.encode_piece(piece))
+                            continue
+                        encoded = cache.get(piece)
+                        if encoded is None:
+                            encoded = self.encode_piece(piece)
+                            if len(cache) < _PIECE_CACHE_LIMIT:
+                                cache[piece] = encoded
+                        ids.extend(encoded)
                 first = False
         return ids
 
