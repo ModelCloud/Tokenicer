@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 1
+#define TOKENICER_ABI_VERSION 2
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
 #ifdef __cplusplus
@@ -125,6 +125,22 @@ typedef struct {
 
     /* Optimal batch worker count for this host (at least 1). */
     int (*default_threads)(void);
+
+    /*
+     * ABI v2: BPE-encode one already split sequence of bytes without invoking
+     * the pre-tokenizer. The piece need not be UTF-8.
+     *
+     * Appends to out and grows it as needed. Initialize out to zero or reuse
+     * a buffer previously filled by encode or encode_single_piece, and
+     * release it with buffer_free. A NULL piece with length 0 is a no-op.
+     *
+     * Returns 0, -1 on invalid arguments or insufficient storage, and -2
+     * for unrepresentable bytes. On failure, the fields and logical contents
+     * of out are unchanged.
+     */
+    int (*encode_single_piece)(const tokenicer_encoder *encoder,
+                               const uint8_t *piece, size_t length,
+                               tokenicer_buffer *out);
 } TokenicerApi;
 
 #ifdef __cplusplus

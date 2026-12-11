@@ -15,7 +15,9 @@ import subprocess
 import sys
 import sysconfig
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -307,6 +309,89 @@ _PROBE = textwrap.dedent(
         return result;
     }
 
+    static void destroy_piece_encoder(PyObject *capsule) {
+        PyObject *abi_capsule = PyCapsule_GetContext(capsule);
+        const TokenicerApi *api = get_api(abi_capsule);
+        tokenicer_encoder *encoder =
+            PyCapsule_GetPointer(capsule, "tokenicer.test_encoder");
+        api->destroy(encoder);
+        Py_DECREF(abi_capsule);
+    }
+
+    static PyObject *probe_piece_encoder(PyObject *self, PyObject *capsule) {
+        const TokenicerApi *api = get_api(capsule);
+        const uint8_t blob[] = {'a', 'b', 'a', 'b', 0xff};
+        const uint32_t offsets[] = {0, 1, 2, 4, 5};
+        const uint32_t ranks[] = {0, 1, 2, 3};
+        const uint32_t ids[] = {3, 4, 19, 9};
+        tokenicer_encoder *encoder;
+        PyObject *handle;
+
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        encoder = api->create(".", 1, blob, sizeof(blob), offsets, 4, ranks,
+                              ids, NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
+            return NULL;
+        }
+        handle = PyCapsule_New(encoder, "tokenicer.test_encoder", NULL);
+        if (handle == NULL ||
+            PyCapsule_SetContext(handle, capsule) < 0 ||
+            PyCapsule_SetDestructor(handle, destroy_piece_encoder) < 0) {
+            Py_XDECREF(handle);
+            api->destroy(encoder);
+            return NULL;
+        }
+        Py_INCREF(capsule);
+        return handle;
+    }
+
+    static PyObject *probe_piece(PyObject *self, PyObject *args) {
+        PyObject *capsule, *first, *second, *result;
+        const TokenicerApi *api;
+        tokenicer_encoder *encoder;
+        const uint8_t *first_bytes, *second_bytes;
+        size_t first_length, second_length;
+        tokenicer_buffer out = {0};
+        int rc;
+
+        (void)self;
+        if (!PyArg_ParseTuple(args, "OSS", &capsule, &first, &second)) {
+            return NULL;
+        }
+        encoder = PyCapsule_GetPointer(capsule, "tokenicer.test_encoder");
+        if (encoder == NULL) {
+            return NULL;
+        }
+        api = get_api(PyCapsule_GetContext(capsule));
+        if (api == NULL) {
+            return NULL;
+        }
+        first_length = (size_t)PyBytes_GET_SIZE(first);
+        first_bytes = first_length ? (const uint8_t *)PyBytes_AS_STRING(first) : NULL;
+        second_length = (size_t)PyBytes_GET_SIZE(second);
+        second_bytes = second_length ? (const uint8_t *)PyBytes_AS_STRING(second) : NULL;
+
+        Py_BEGIN_ALLOW_THREADS
+        rc = api->encode_single_piece(encoder, first_bytes, first_length, &out);
+        if (rc == 0) {
+            rc = api->encode_single_piece(encoder, second_bytes, second_length, &out);
+        }
+        Py_END_ALLOW_THREADS
+
+        result = PyList_New(0);
+        if (result == NULL || append_ids(result, out.ids, out.length) < 0) {
+            Py_XDECREF(result);
+            api->buffer_free(&out);
+            return NULL;
+        }
+        api->buffer_free(&out);
+        return Py_BuildValue("(iN)", rc, result);
+    }
+
     static PyObject *probe_encode_rollback(PyObject *self, PyObject *capsule) {
         const TokenicerApi *api = get_api(capsule);
         tokenicer_encoder *encoder;
@@ -382,11 +467,12 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
-            api->max_id != NULL, api->default_threads != NULL);
+            api->max_id != NULL, api->default_threads != NULL,
+            api->encode_single_piece != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -396,6 +482,8 @@ _PROBE = textwrap.dedent(
         {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
         {"encode_rollback", probe_encode_rollback, METH_O, "buffer ownership on error"},
         {"table", probe_table, METH_NOARGS, "table completeness"},
+        {"piece_encoder", probe_piece_encoder, METH_O, "create encoder"},
+        {"piece", probe_piece, METH_VARARGS, "encode two pre-split pieces"},
         {NULL, NULL, 0, NULL},
     };
 
@@ -535,6 +623,29 @@ def test_abi_roundtrip_matches_python_engine(probe):
 
 def test_abi_empty_batch_has_terminal_offset(probe):
     assert probe.roundtrip(tokenicer.abi(), ".", *_vocabulary(), [], 0) == ([], [], [])
+
+
+def test_abi_encodes_pre_split_pieces(probe):
+    encoder = probe.piece_encoder(tokenicer.abi())
+    split, _, _ = probe.roundtrip(tokenicer.abi(), ".", *_vocabulary(), ["ab"], 1)
+    assert split == [[0, 1]]
+    assert probe.piece(encoder, b"", b"") == (0, [])
+    assert probe.piece(encoder, b"ab", b"\xff") == (0, [19, 9])
+    assert probe.piece(encoder, b"ab", b"a?") == (-2, [19])
+    assert probe.piece(encoder, b"ab", b"a" * 80 + b"?") == (-2, [19])
+
+
+def test_abi_pre_split_pieces_share_an_encoder_across_threads(probe):
+    encoder = probe.piece_encoder(tokenicer.abi())
+    ready = Barrier(4)
+    piece = b"ab" * 40
+
+    def encode(_):
+        ready.wait(timeout=5)
+        return [probe.piece(encoder, piece, b"ab") for _ in range(25)]
+
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(encode, range(4))) == [[(0, [19] * 41)] * 25] * 4
 
 
 def test_abi_encode_failure_keeps_caller_buffer(probe):
