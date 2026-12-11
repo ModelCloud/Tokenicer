@@ -131,6 +131,60 @@ def test_allowed_special_prefix_survives_a_longer_excluded_match():
     assert encoding.encode("<x>y", allowed_special="all") == [257]
 
 
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "native"])
+def test_unicode_special_tokens_scan_once_in_byte_coordinates(jit):
+    class ScanOnly:
+        def __init__(self, pattern):
+            self.pattern = pattern
+            self.subjects = []
+
+        def finditer(self, text):
+            assert type(text) is bytes
+            self.subjects.append(text)
+            return self.pattern.finditer(text)
+
+    encoding = Encoding(
+        "unicode-special-scan",
+        pat_str=r"(?s).",
+        mergeable_ranks={bytes([i]): i for i in range(256)},
+        special_tokens={"<标>": 256, "<标>🙂": 257},
+        engine_config=EngineConfig(jit=jit),
+    )
+    matcher = ScanOnly(encoding._special_regex)
+    encoding._special_regex = matcher
+    unit = "é<标>🙂中<标>"
+    text = unit * 1024 + "😸"
+    ordinary = [*"é".encode(), 257, *"中".encode(), 256]
+    assert encoding.encode(text, allowed_special="all") == ordinary * 1024 + list(
+        "😸".encode()
+    )
+    assert matcher.subjects == [text.encode()]
+
+
+def test_large_special_matcher_preserves_overlapping_prefix_candidates():
+    from tokenicer.engines.tiktoken import _LargeSpecialVocabulary
+
+    specials = {f"aba<{index:04d}-{'x' * 20}>": index + 256 for index in range(4000)}
+    token = next(iter(specials))
+    longer_token = token + "🙂"
+    specials[longer_token] = 4256
+    encoding = Encoding(
+        "large-overlapping-specials",
+        pat_str=r"(?s).",
+        mergeable_ranks={bytes([i]): i for i in range(256)},
+        special_tokens=specials,
+    )
+    assert isinstance(encoding._special_regex, _LargeSpecialVocabulary)
+    text = f"éab{longer_token}中"
+    assert encoding.encode(text, allowed_special="all") == [
+        *"éab".encode(),
+        4256,
+        *"中".encode(),
+    ]
+    with pytest.raises(ValueError, match="Encountered text corresponding"):
+        encoding.encode(text)
+
+
 def test_allow_all_reuses_the_registered_special_matcher():
     class SpecialVocabulary(frozenset):
         def intersection(self, other):

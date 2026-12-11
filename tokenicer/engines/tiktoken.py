@@ -285,7 +285,7 @@ def _saved_split_can_match_empty(pattern: str) -> bool:
 
 
 class _LiteralMatch(NamedTuple):
-    token: str
+    token: bytes
     position: int
 
     def start(self):
@@ -302,26 +302,30 @@ class _LargeSpecialVocabulary:
     """Find the earliest, longest literal without compiling a vocabulary-sized pattern."""
 
     def __init__(self, tokens):
-        self.tokens = tokens
-        self.lengths = sorted({len(token) for token in tokens}, reverse=True)
-        prefix = os.path.commonprefix(list(tokens))
+        self.tokens = frozenset(tokens)
+        self.lengths = sorted({len(token) for token in self.tokens}, reverse=True)
+        prefix = os.path.commonprefix(list(self.tokens))
         # A shared prefix skips ordinary text in one PCRE call (e.g. Emu3's "<|").
-        starts = {token[0] for token in tokens}
-        self.pattern = pcre.compile(
-            pcre.escape(prefix) if prefix else "|".join(pcre.escape(c) for c in starts)
+        starts = {token[:1] for token in self.tokens}
+        candidate = (
+            pcre.escape(prefix) if prefix else b"|".join(pcre.escape(c) for c in starts)
         )
+        # Rejected prefixes can overlap the beginning of a real special.
+        self.pattern = pcre.compile(b"(?=" + candidate + b")")
 
-    def search(self, text, pos=0):
-        match = self.pattern.search(text, pos)
-        while match is not None:
+    def finditer(self, text):
+        end = 0
+        for match in self.pattern.finditer(text):
             start = match.start()
+            if start < end:
+                continue
             for length in self.lengths:
                 if start + length <= len(text):
                     token = text[start : start + length]
                     if token in self.tokens:
-                        return _LiteralMatch(token, start)
-            match = self.pattern.search(text, start + 1)
-        return None
+                        end = start + length
+                        yield _LiteralMatch(token, start)
+                        break
 
 
 @lru_cache(maxsize=128)
@@ -329,13 +333,12 @@ def _special_regex(special_tokens: frozenset[str]):
     if not special_tokens:
         return None
     # Longest first so overlapping specials resolve deterministically.
-    parts = [
-        pcre.escape(token) for token in sorted(special_tokens, key=len, reverse=True)
-    ]
+    tokens = [token.encode() for token in special_tokens]
+    tokens.sort(key=len, reverse=True)
     try:
-        return pcre.compile("|".join(parts))
+        return pcre.compile(b"|".join(pcre.escape(token) for token in tokens))
     except pcre.PcreErrorPatternTooLarge:
-        return _LargeSpecialVocabulary(special_tokens)
+        return _LargeSpecialVocabulary(tokens)
 
 
 class Encoding:
@@ -718,46 +721,48 @@ class Encoding:
                 if allowed_special is self._all_special_tokens
                 else self._all_special_tokens - allowed_special
             )
-        if disallowed_special:
-            if not isinstance(disallowed_special, frozenset):
-                disallowed_special = frozenset(disallowed_special)
-            if disallowed_special:
-                pattern = _special_regex(disallowed_special)
-                if pattern is not None:
-                    try:
-                        match = pattern.search(text)
-                    except UnicodeEncodeError:
-                        text = text.encode("utf-16", "surrogatepass").decode(
-                            "utf-16", "replace"
-                        )
-                        match = pattern.search(text)
-                    if match is not None:
-                        self._raise_disallowed(match.group())
+        blocked = (
+            _special_regex(frozenset(disallowed_special))
+            if disallowed_special
+            else None
+        )
+        allowed = self._special_regex
+        if allowed_special is not self._all_special_tokens:
+            allowed = _special_regex(
+                self._all_special_tokens.intersection(allowed_special)
+            )
+        if blocked is None and allowed is None:
+            return self.encode_ordinary(text)
 
         try:
-            return self._encode(text, allowed_special)
+            subject = str.encode(text)
         except UnicodeEncodeError:
             text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
-            return self._encode(text, allowed_special)
+            subject = text.encode()
 
-    def _encode(self, text: str, allowed_special) -> list[int]:
+        if blocked is not None:
+            match = next(blocked.finditer(subject), None)
+            if match is not None:
+                self._raise_disallowed(match.group().decode())
+        if allowed is None:
+            return self.encode_ordinary(text)
+
+        # Byte offsets avoid walking the Unicode prefix again for each match.
+        # Every literal starts and ends on a UTF-8 code point boundary.
         output: list[int] = []
-        pattern = self._special_regex
-        if allowed_special is not self._all_special_tokens:
-            pattern = _special_regex(self._all_special_tokens.intersection(allowed_special))
-        if pattern is None:
-            self._encode_ordinary_range(text, 0, len(text), output)
-            return output
         start = 0
-        size = len(text)
-        while True:
-            match = pattern.search(text, start)
-            end = size if match is None else match.start()
-            self._encode_ordinary_range(text, start, end, output)
-            if match is None:
-                break
-            output.append(self._special_tokens[match.group()])
+        for match in allowed.finditer(subject):
+            end = match.start()
+            if start < end:
+                span = subject[start:end].decode()
+                self._encode_ordinary_range(span, 0, len(span), output)
+            output.append(self._special_tokens[match.group().decode()])
             start = match.end()
+        if start == 0:
+            return self.encode_ordinary(text)
+        if start < len(subject):
+            span = subject[start:].decode()
+            self._encode_ordinary_range(span, 0, len(span), output)
         return output
 
     def encode_single_token(self, text_or_bytes: str | bytes) -> int:
