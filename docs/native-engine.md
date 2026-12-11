@@ -173,7 +173,10 @@ the blob fits 24 bits and every token is shorter than 256 bytes (the common
 case), halving the lookup table, and reuses a per-thread output buffer so a
 row decode does not allocate. Token ids are read from CPython's compact
 integer digit when available, avoiding the general overflow-checked
-conversion for every id.
+conversion for every id. Native decoding raises `OverflowError` for IDs
+outside the unsigned 32-bit range and identifies an unknown in-range ID in
+`KeyError`. The Python `Encoding` API still handles special and decode-only
+tokens through its Python decoder.
 
 ### Long-context benchmark
 
