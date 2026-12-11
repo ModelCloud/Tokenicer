@@ -969,6 +969,7 @@ class LeanTokenizer:
     """A small tokenizer facade backed by Tokenicer's engines."""
 
     _graph_pad_multiple = 1
+    _graph_padding_length: int | None = None
     _graph_truncate_second_only = False
     _graph_truncation_length: int | None = None
 
@@ -1181,13 +1182,14 @@ class LeanTokenizer:
             # Transformers uses very large sentinel values for unbounded models.
             if type(model_max_length) is int and 0 < model_max_length < 10**20:
                 max_length = model_max_length
-            elif truncation:
-                max_length = self._graph_truncation_length
-        if truncation and max_length is not None:
+        truncation_length = (
+            max_length if max_length is not None else self._graph_truncation_length
+        )
+        if truncation and truncation_length is not None:
             side = self.config.get("truncation_side") or self._graph_truncation_side
             only_second = self._graph_truncate_second_only
             if self._serialized_post_processor:
-                limit = self._backend._truncation_limit(max_length)
+                limit = self._backend._truncation_limit(truncation_length)
                 rows = [
                     self._backend._encode_truncated(
                         text, limit, side, only_second=only_second
@@ -1195,7 +1197,7 @@ class LeanTokenizer:
                     for text in batch
                 ]
             else:
-                limit = self._content_limit(max_length)
+                limit = self._content_limit(truncation_length)
                 keep = slice(-limit, None) if side == "left" and limit else slice(limit)
                 content = self._encode_content_batch(batch)
                 if only_second and any(len(ids) > limit for ids in content):
@@ -1210,9 +1212,13 @@ class LeanTokenizer:
             ]
         width = 0
         if padding in (True, "longest", "max_length"):
-            if padding == "max_length" and max_length is not None:
-                width = max_length
-            else:
+            if padding == "max_length":
+                width = (
+                    max_length if max_length is not None else self._graph_padding_length
+                )
+                if width is None and truncation:
+                    width = truncation_length
+            if padding != "max_length" or width is None:
                 width = max((len(row) for row in rows), default=0)
             multiple = self._graph_pad_multiple
             width = ((width + multiple - 1) // multiple) * multiple
@@ -1523,6 +1529,10 @@ def load(
     if isinstance(padding, dict):
         if padding.get("direction") == "Left":
             tokenizer._graph_padding_side = "left"
+        strategy = padding.get("strategy")
+        fixed_width = strategy.get("Fixed") if isinstance(strategy, dict) else None
+        if type(fixed_width) is int and fixed_width >= 0:
+            tokenizer._graph_padding_length = fixed_width
         multiple = padding.get("pad_to_multiple_of")
         if type(multiple) is int and multiple > 0:
             tokenizer._graph_pad_multiple = multiple

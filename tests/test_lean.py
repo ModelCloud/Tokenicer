@@ -769,6 +769,59 @@ def test_lean_batch_sides_match_saved_graph(
     assert tokenizer(texts)["input_ids"] == unpadded
 
 
+@pytest.mark.parametrize("serialized", [False, True])
+@pytest.mark.parametrize("padding_multiple", [None, 4])
+def test_batch_uses_saved_graph_fixed_padding(tmp_path, serialized, padding_multiple):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab["ab"] = len(vocab)
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens(["<pad>"])
+    if serialized:
+        reference.add_tokens([AddedToken("<label>", single_word=True)])
+    pad_options = {
+        "direction": "left",
+        "pad_id": reference.token_to_id("<pad>"),
+        "pad_token": "<pad>",
+        "pad_to_multiple_of": padding_multiple,
+    }
+    reference.enable_padding(length=6, **pad_options)
+    reference.enable_truncation(2, direction="left")
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+    texts = ["ab", "ab ac", "ab <label>" if serialized else "éab", ""]
+
+    def expected_batch():
+        rows = reference.encode_batch(texts)
+        return {
+            "input_ids": [row.ids for row in rows],
+            "attention_mask": [row.attention_mask for row in rows],
+        }
+
+    assert tokenizer(texts, padding="max_length", truncation=True) == expected_batch()
+    reference.no_truncation()
+    assert tokenizer(texts, padding="max_length") == expected_batch()
+
+    reference.enable_padding(**pad_options)
+    assert tokenizer(texts, padding=True) == expected_batch()
+
+    (tmp_path / "tokenizer_config.json").write_text('{"model_max_length": 4}')
+    tokenizer = load(tmp_path)
+    reference.enable_padding(length=4, **pad_options)
+    reference.enable_truncation(4, direction="left")
+    assert tokenizer(texts, padding="max_length", truncation=True) == expected_batch()
+
+    reference.enable_padding(length=10, **pad_options)
+    reference.enable_truncation(10, direction="left")
+    assert (
+        tokenizer(texts, padding="max_length", truncation=True, max_length=10)
+        == expected_batch()
+    )
+
+
 @pytest.mark.parametrize("saved_length", [0, 2])
 @pytest.mark.parametrize("serialized", [False, True])
 def test_batch_uses_saved_graph_truncation_length(tmp_path, saved_length, serialized):

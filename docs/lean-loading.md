@@ -33,8 +33,9 @@ truncation on the batch call to use the corresponding setting. This also
 applies when a WordPiece or BPE graph uses the serialized backend.
 When omitted, `max_length` uses a finite checkpoint `model_max_length` for
 `padding="max_length"` and truncation. If there is no finite model limit,
-`truncation=True` uses the maximum saved in `tokenizer.json`. Padding honors a saved
-`pad_to_multiple_of`, and `padding="do_not_pad"` leaves rows untouched.
+`truncation=True` uses the truncation maximum saved in `tokenizer.json` and
+`padding="max_length"` uses its saved fixed padding width. Padding honors a
+saved `pad_to_multiple_of`, and `padding="do_not_pad"` leaves rows untouched.
 `return_tensors="np"` produces integer NumPy arrays. The default returns lists.
 Pass one `input_ids` row directly to `decode()` to read its text.
 
