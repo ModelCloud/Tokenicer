@@ -732,8 +732,10 @@ def load(
             if candidate_path.is_file():
                 model_file = candidate_path
                 break
-    if not graph_path.is_file() and model_file is None and not (
-        vocab_file is not None and vocab_file.is_file()
+    if (
+        not graph_path.is_file()
+        and model_file is None
+        and not (vocab_file is not None and vocab_file.is_file())
     ):
         raise ValueError(
             f"Tokenicer: {path!r} is not a checkpoint directory or a tokenizer graph file"
