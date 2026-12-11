@@ -56,10 +56,12 @@ def _input_copies(processor):
 
 class _SerializedTokenizer:
     _input_copies = 1
+    _input_template = None
 
-    def __init__(self, backend, input_copies=1):
+    def __init__(self, backend, input_copies=1, input_template=None):
         self._backend = backend
         self._input_copies = input_copies
+        self._input_template = input_template
 
     def encode(self, text: str, *, special_tokens: bool = True) -> list[int]:
         return self._backend.encode(text, add_special_tokens=special_tokens).ids
@@ -79,6 +81,14 @@ class _SerializedTokenizer:
         limit = min(available // copies, row_length // copies)
         if row_length > limit:
             row.truncate(limit, direction=side)
+        if self._input_template is not None:
+            # The public result only needs the primary window. Reprocessing a
+            # repeated slot would combine the discarded overflow windows.
+            content = row.ids
+            result = []
+            for token in self._input_template:
+                result.extend(content if token is None else (token,))
+            return result
         return self._backend.post_process(row).ids
 
     def _token_to_id(self, token: str) -> int | None:
@@ -86,7 +96,7 @@ class _SerializedTokenizer:
 
 
 def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
-    from tokenizers import Tokenizer
+    from tokenizers import Tokenizer, models
 
     if normalize_legacy_metaspace(graph) or content is None:
         content = json.dumps(graph, ensure_ascii=False).encode("utf-8")
@@ -94,7 +104,20 @@ def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
     if not apply_batch_defaults:
         backend.no_padding()
         backend.no_truncation()
-    return _SerializedTokenizer(backend, _input_copies(graph.get("post_processor")))
+    copies = _input_copies(graph.get("post_processor"))
+    input_template = None
+    if copies > 1 and not apply_batch_defaults:
+        # A one-token probe distinguishes copied slots from the processor's
+        # special IDs without duplicating its graph semantics.
+        probe = Tokenizer(models.WordLevel({"_": 0}, unk_token="_")).encode("_")
+        processed = backend.post_process(probe)
+        input_template = tuple(
+            token if special else None
+            for token, special in zip(
+                processed.ids, processed.special_tokens_mask, strict=True
+            )
+        )
+    return _SerializedTokenizer(backend, copies, input_template)
 
 
 def load_serialized(tokenizer_file):
