@@ -15,6 +15,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define TC_CACHE_MAX_KEY 255u
+
 #ifdef __cplusplus
 extern "C" {
 #endif

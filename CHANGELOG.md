@@ -33,7 +33,7 @@
 - Remove the unused Moses and RoFormer installation extras.
 
 - Size the native piece cache for the incoming document when a worker switches encoders.
-- Skip native cache allocation for direct rank lookups and reuse the cache handle across each segmented worker run.
+- Skip native cache allocation for direct rank lookups and pieces longer than 255 bytes. Reuse the cache handle across each segmented worker run.
 - Emit byte IDs directly for long native BPE pieces with no initial merge candidates.
 - Keep segmented encoding parallel beyond 1 MiB with compact match metadata and one shared output buffer.
 - Shrink substantially oversized native batch result buffers after encoding. Accept NULL text pointers for zero-length C ABI batch items in every batch path.

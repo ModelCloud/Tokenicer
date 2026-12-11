@@ -1012,8 +1012,15 @@ direct_reads = counter()
 segmented = Encoding("segmented", pat_str=r"\S+|\s+", mergeable_ranks=ranks, special_tokens={})
 native_encoder = segmented._native_encoder
 assert native_encoder is not None
+long_piece = b"0123456789abcdef" * 32_768
+assert segmented.encode_ordinary(long_piece.decode()) == list(long_piece)
+long_document_reads = counter()
+assert native_encoder.encode_single_piece(long_piece) == list(long_piece)
+long_piece_reads = counter()
+assert segmented.encode_ordinary(long_piece.decode() + " token") == [*long_piece, 32, 256]
+mixed_reads = counter()
 assert native_encoder.encode_batch(["token " * 32_000], 4) == [[256, 32] * 32_000]
-print(direct_reads, counter())
+print(direct_reads, long_document_reads, long_piece_reads, mixed_reads, counter())
 """,
             str(module),
         ],
@@ -1021,8 +1028,17 @@ print(direct_reads, counter())
         text=True,
         timeout=20,
     )
-    direct_reads, segmented_reads = map(int, output.split())
+    (
+        direct_reads,
+        long_document_reads,
+        long_piece_reads,
+        mixed_reads,
+        segmented_reads,
+    ) = map(int, output.split())
     assert direct_reads == 0
+    assert long_document_reads == 0
+    assert long_piece_reads == 0
+    assert mixed_reads == 1
     assert 0 < segmented_reads < 128
 
 

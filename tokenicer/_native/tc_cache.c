@@ -21,7 +21,6 @@
 #include <pthread.h>
 #endif
 
-#define TC_CACHE_MAX_KEY 255u
 #define TC_CACHE_MAX_IDS 255u
 
 /*

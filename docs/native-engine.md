@@ -217,7 +217,8 @@ Pieces of eight bytes or fewer keep their bytes inline in the cache entry, so
 a hit is one key compare and no second read into the key blob. The encoder
 acquires the thread cache on the first piece that needs it and reuses that
 handle for the document or segmented worker run. The direct rank tables
-emit one- and two-byte pieces without touching the cache.
+emit one- and two-byte pieces without touching the cache. Pieces longer
+than the cache's 255-byte key limit also skip cache acquisition.
 
 The separate Python and Cython fallback cache holds up to 16,384 pieces per
 encoding. It admits matches of at most 64 characters that emit at most 64 IDs.
