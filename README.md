@@ -25,10 +25,8 @@ Pass a checkpoint directory to `tokenicer.load`. It reads `tokenizer.json`, `tok
 ```python
 from tokenicer import load
 
-tokenizer = load("/path/to/checkpoint")
-batch = tokenizer(["Hello", "How are you?"], padding=True)
-print(batch["input_ids"])
-print(batch["attention_mask"])
+t = load("/path/to/checkpoint")
+t(["Hello", "How are you?"], padding=True)
 ```
 
 ## Render chats
