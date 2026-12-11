@@ -6,8 +6,9 @@
  *
  * The cache starts small so a process with many short-lived request threads
  * does not pay megabytes per thread.  A thread that sees a large document
- * grows its own cache for that encoder. A switch to another encoder sizes
- * the cache for the incoming document.
+ * grows its own cache for that encoder. Sustained smaller inputs can return
+ * it to a lower tier. A switch to another encoder sizes the cache for the
+ * incoming document.
  */
 
 #include "tc_cache.h"
@@ -32,6 +33,7 @@
 #define TC_CACHE_TIER1_SLOTS 16384u
 #define TC_CACHE_TIER2_SLOTS 65536u
 #define TC_CACHE_TIER3_SLOTS 131072u
+#define TC_CACHE_SHRINK_AFTER 64u
 
 /* Pieces up to this length keep their key inline in the entry. */
 #define TC_CACHE_INLINE_KEY 8u
@@ -56,6 +58,8 @@ struct tc_cache {
     uint32_t key_used;
     uint32_t id_used;
     uint32_t count;
+    uint32_t smaller_acquires;
+    uint32_t smaller_max_slots;
 };
 
 #if defined(_WIN32)
@@ -229,12 +233,29 @@ static tc_cache *tc_cache_acquire_tier(uint64_t owner, uint32_t wanted) {
         return cache;
     }
     if (cache->owner != owner) {
+        cache->smaller_acquires = 0;
+        cache->smaller_max_slots = 0;
         if (cache->slots != wanted && tc_cache_allocate(cache, wanted) == 0) {
             cache->owner = owner;
         } else {
             tc_cache_reset(cache, owner);
         }
-    } else if (cache->slots < wanted) {
+        return cache;
+    }
+    if (wanted < cache->slots) {
+        if (cache->smaller_max_slots < wanted) {
+            cache->smaller_max_slots = wanted;
+        }
+        if (++cache->smaller_acquires < TC_CACHE_SHRINK_AFTER) {
+            return cache;
+        }
+        wanted = cache->smaller_max_slots;
+    }
+    /* Grow immediately. Shrink only after a full window of smaller inputs,
+     * and keep the current tier if a replacement allocation fails. */
+    cache->smaller_acquires = 0;
+    cache->smaller_max_slots = 0;
+    if (cache->slots != wanted) {
         (void)tc_cache_allocate(cache, wanted);
     }
     return cache;

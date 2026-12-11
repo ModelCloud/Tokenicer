@@ -911,7 +911,7 @@ int main(void) {
     sys.platform == "win32" or shutil.which("cc") is None,
     reason="needs a POSIX C compiler",
 )
-def test_changing_piece_cache_owner_releases_large_tier(tmp_path):
+def test_piece_cache_releases_large_tier_after_owner_or_workload_change(tmp_path):
     source = tmp_path / "cache_probe.c"
     source.write_text(
         """
@@ -938,6 +938,26 @@ int main(void) {
     assert(tc_cache_acquire_for_text(3, 5)->slots == TC_CACHE_TIER2_SLOTS);
     cache = tc_cache_acquire_for_text(4, 512u << 10);
     assert(cache != NULL && cache->slots == TC_CACHE_TIER3_SLOTS);
+    tc_cache_put_on(cache, piece, 5, &input_id, 1);
+
+    /* Interleaving large requests preserves the larger cache and its hits. */
+    for (int i = 0; i < 128; ++i) {
+        assert(tc_cache_acquire(4)->slots == TC_CACHE_TIER3_SLOTS);
+        assert(tc_cache_acquire_for_text(4, 512u << 10)->slots == TC_CACHE_TIER3_SLOTS);
+    }
+    assert(tc_cache_get_on(cache, piece, 5, &returned_id, 1, &returned_count));
+    assert(returned_count == 1 && returned_id == 42);
+
+    /* Use the highest tier seen across a sustained smaller workload. */
+    for (int i = 0; i < 64; ++i) {
+        cache = tc_cache_acquire_for_text(4, i % 2 == 0 ? (32u << 10) : 5);
+    }
+    assert(cache->slots == TC_CACHE_TIER1_SLOTS);
+    for (int i = 0; i < 128; ++i) {
+        cache = tc_cache_acquire(4);
+    }
+    assert(cache->slots == TC_CACHE_TIER0_SLOTS);
+    assert(tc_cache_acquire_for_text(4, 512u << 10)->slots == TC_CACHE_TIER3_SLOTS);
     return 0;
 }
 """,
