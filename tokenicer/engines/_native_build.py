@@ -72,7 +72,11 @@ def _command(output: Path) -> list[str]:
     command.extend(["-o", str(output)])
     if sys.platform == "win32":
         version = f"{sys.version_info.major}{sys.version_info.minor}"
-        threading_suffix = "t" if sysconfig.get_config_var("Py_GIL_DISABLED") else ""
+        free_threaded = sysconfig.get_config_var("Py_GIL_DISABLED")
+        threading_suffix = "t" if free_threaded else ""
+        if free_threaded:
+            # Windows uses shared headers for both CPython object layouts.
+            command.append("-DPy_GIL_DISABLED=1")
         debug_suffix = "_d" if sysconfig.get_config_var("Py_DEBUG") else ""
         library = f"python{version}{threading_suffix}{debug_suffix}.lib"
         # CPython's DLL search does not include the compiler's PATH.
