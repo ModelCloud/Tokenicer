@@ -21,8 +21,12 @@ batch. Use `padding="max_length", max_length=128` to pad shorter sequences
 to 128 tokens. Also pass `truncation=True` to limit longer sequences.
 Truncation reserves room for checkpoint template tokens such as `[CLS]` and
 `[SEP]`. It raises `ValueError` if `max_length` cannot fit them.
-The padding ID comes from `pad_token_id` or the checkpoint vocabulary entry
-named by `pad_token`. The attention mask marks inserted padding with zeros.
+The padding ID comes from `pad_token_id`, the vocabulary entry named by
+`pad_token`, or the saved graph's padding ID. The attention mask marks inserted
+padding with zeros. The `padding_side` and `truncation_side` settings in
+`tokenizer_config.json` take precedence over the saved graph's directions.
+Both default to right when the checkpoint omits them. Enable padding or
+truncation on the batch call to use the corresponding setting.
 
 ## What it reads
 

@@ -151,6 +151,60 @@ def test_lean_padding_matches_saved_wordpiece_graph(tmp_path, config, pad_id, wi
     assert result["attention_mask"] == [item.attention_mask for item in expected]
 
 
+@pytest.mark.parametrize(
+    ("graph_side", "config", "expected_padding_side", "expected_truncation_side"),
+    [
+        (None, {"padding_side": "left", "truncation_side": "left"}, "left", "left"),
+        ("left", {}, "left", "left"),
+        ("right", {"padding_side": "left"}, "left", "right"),
+        ("left", {"padding_side": "right"}, "right", "left"),
+        ("left", {"truncation_side": "right"}, "left", "right"),
+        (None, {}, "right", "right"),
+    ],
+)
+@pytest.mark.parametrize("max_length", [2, 4])
+def test_lean_batch_sides_match_saved_graph(
+    tmp_path,
+    graph_side,
+    config,
+    expected_padding_side,
+    expected_truncation_side,
+    max_length,
+):
+    vocab = {"[UNK]": 0, "[PAD]": 1, "[CLS]": 2, "[SEP]": 3, "a": 4, "b": 5, "c": 6}
+    reference = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.post_processor = processors.BertProcessing(("[SEP]", 3), ("[CLS]", 2))
+    if graph_side:
+        reference.enable_padding(direction=graph_side, pad_id=1, pad_token="[PAD]")
+        reference.enable_truncation(max_length, direction=graph_side)
+    reference.save(str(tmp_path / "tokenizer.json"))
+    pad_id = 1
+    if graph_side is None or config:
+        if graph_side:
+            # The tokenizer config takes precedence over the graph's pad ID too.
+            pad_id = 0
+        (tmp_path / "tokenizer_config.json").write_text(
+            json.dumps(config | {"pad_token_id": pad_id})
+        )
+
+    reference.enable_padding(
+        direction=expected_padding_side, pad_id=pad_id, length=max_length
+    )
+    reference.enable_truncation(max_length, direction=expected_truncation_side)
+    texts = ["a b c", "a", ""]
+    expected = reference.encode_batch(texts)
+    tokenizer = load(tmp_path)
+    result = tokenizer(
+        texts, padding="max_length", truncation=True, max_length=max_length
+    )
+    assert result["input_ids"] == [item.ids for item in expected]
+    assert result["attention_mask"] == [item.attention_mask for item in expected]
+
+    # Loading serialized settings does not turn on padding or truncation.
+    assert tokenizer(texts)["input_ids"] == [[2, 4, 5, 6, 3], [2, 4, 3], [2, 3]]
+
+
 def test_lean_resolves_named_bpe_boundary_tokens(tmp_path, monkeypatch):
     monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
     _write_checkpoint(tmp_path)
