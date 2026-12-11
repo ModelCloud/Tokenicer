@@ -3,6 +3,7 @@
 ## 0.0.31 (unreleased)
 
 - Release cached native Python token IDs when the encoder is destroyed, including allocations that lose concurrent publication.
+- Preserve ordinary BPE added tokens by using the serialized graph for their normalization, word-boundary and whitespace rules.
 - Reject out-of-range IDs during native decoding and report unknown IDs by value.
 - Accept compiler arguments in `CC` for native JIT builds and fall back to the normal build when a testing override has an unsupported extension filename.
 - Honor the saved left and right flags on Strip normalizers.

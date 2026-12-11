@@ -9,6 +9,7 @@ import sys
 
 import pytest
 from tokenizers import (
+    AddedToken,
     Tokenizer,
     decoders,
     models,
@@ -733,3 +734,45 @@ def test_load_dispatches_legacy_qwen_assets(tmp_path, monkeypatch):
 
     monkeypatch.setattr(local_asset, "load_qwen_bpe", lambda *args, **kwargs: sentinel)
     assert load(tmp_path) is sentinel
+
+
+def test_bpe_ordinary_added_tokens_match_serialized_graph(tmp_path):
+    from tokenicer.lean import _BYTE_ENCODER
+
+    vocab = {char: byte for byte, char in _BYTE_ENCODER.items()}
+    vocab["Ġa"] = 256
+    reference = Tokenizer(models.BPE(vocab, [("Ġ", "a")]))
+    reference.normalizer = normalizers.Lowercase()
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.add_tokens(
+        [
+            AddedToken("xyz"),
+            AddedToken("word", single_word=True, lstrip=True, rstrip=True),
+            AddedToken("RAW", normalized=False),
+        ]
+    )
+    reference.add_special_tokens(["<s>", "<pad>"])
+    reference.post_processor = processors.TemplateProcessing(
+        single="<s> $A", special_tokens=[("<s>", reference.token_to_id("<s>"))]
+    )
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"pad_token": "<pad>"}))
+
+    tokenizer = load(path)
+    texts = ["xyz", "a  WORD  b", "xword", "wordé", "RAW raw", "é👋 xyz汉", "\nXYZ"]
+    for text in texts:
+        for special_tokens in (True, False):
+            ids = reference.encode(text, add_special_tokens=special_tokens).ids
+            assert tokenizer.encode(text, special_tokens=special_tokens) == ids
+            for skip_special in (True, False):
+                assert tokenizer.decode(
+                    ids, skip_special_tokens=skip_special
+                ) == reference.decode(ids, skip_special_tokens=skip_special)
+
+    reference.enable_padding(pad_id=reference.token_to_id("<pad>"), pad_token="<pad>")
+    expected = reference.encode_batch(texts)
+    batch = tokenizer(texts, padding=True)
+    assert batch["input_ids"] == [row.ids for row in expected]
+    assert batch["attention_mask"] == [row.attention_mask for row in expected]

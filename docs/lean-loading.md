@@ -57,6 +57,10 @@ current messages, configuration, and keyword arguments.
   vocabulary entry. All vocabulary entries remain available for decoding.
   Non-inverted `Split` graphs with `Isolated` or `Removed` behavior encode
   unmatched spans separately. `Isolated` also encodes the delimiters.
+  Graphs that declare ordinary added tokens use the serialized backend for
+  content encoding and decoding. This preserves the tokens' IDs, word-boundary,
+  normalization and whitespace settings. The lean wrapper still applies
+  checkpoint boundary tokens, padding and truncation.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
   CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls

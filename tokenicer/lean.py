@@ -26,6 +26,7 @@ from .engines.sentencepiece import (
 )
 from .engines.tiktoken import Encoding
 from .engines.wordpiece import WordPieceProcessor
+from .local_asset import _load_serialized_graph, _SerializedTokenizer
 
 _GPT2_PATTERN = (
     r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"
@@ -568,6 +569,8 @@ class LeanTokenizer:
             return None
 
         backend = self._backend
+        if isinstance(backend, _SerializedTokenizer):
+            return backend._token_to_id(token)
         if isinstance(backend, WordPieceProcessor):
             return backend.special_tokens.get(token, backend.vocab.get(token))
         if isinstance(backend, Encoding):
@@ -589,6 +592,8 @@ class LeanTokenizer:
         return _apply_normalizer(text, self._normalizer) if self._normalizer else text
 
     def _encode_ordinary(self, text: str) -> list[int]:
+        if isinstance(self._backend, _SerializedTokenizer):
+            return self._backend.encode(text, special_tokens=False)
         if hasattr(self._backend, "encode_ordinary"):
             return self._backend.encode_ordinary(text)
         return self._backend.encode(text)
@@ -712,7 +717,8 @@ def load(
     ``tokenizer_config.json``); the legacy Qwen2/Dream ``vocab.json`` +
     ``merges.txt`` layout is also accepted.  A file path is read as a
     serialized tokenizer graph.  A graph whose model type the lean engines do
-    not implement is loaded with the serialized backend.
+    not implement is loaded with the serialized backend. BPE graphs with
+    ordinary added tokens also use that backend for content tokenization.
     """
     root = _local_files(path)
     graph_path = root / "tokenizer.json" if root.is_dir() else root
@@ -771,7 +777,15 @@ def load(
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
     json_vocab = _json_vocab(graph)
     special_ids = _special_tokens(graph, config).values()
-    if (
+    if model_type == "BPE" and any(
+        not entry.get("special") for entry in graph.get("added_tokens", [])
+    ):
+        # Added-token matching depends on the graph's normalization, word
+        # boundaries and whitespace rules. The lean wrapper still owns
+        # batching, padding, truncation and boundary-token insertion.
+        backend = _load_serialized_graph(graph | {"padding": None, "truncation": None})
+        normalizer = None
+    elif (
         model_file is not None
         and model_file.is_file()
         and (model_type != "BPE" or pattern is None or model.get("byte_fallback"))
