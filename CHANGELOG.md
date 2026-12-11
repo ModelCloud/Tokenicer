@@ -5,6 +5,7 @@
 - Preserve saved BPE decoder and added-token behavior, including ByteLevel special tokens and decoder-free graphs.
 - Validate the truncation budget for empty batches and honor the saved `only_second` strategy for single inputs.
 - Honor explicit WordPiece role IDs and named added-token matching flags. Apply BERT decoder cleanup before joining pieces.
+- Raise an error when WordPiece needs an unknown token missing from the vocabulary.
 - Match legacy fast Llama prefix handling for compatible model-only checkpoints. Resolve SentencePiece special IDs by vocabulary name and type, preserve leading whitespace during decode, and apply denormalizer settings independently.
 - Match Jinja `join`, loop metadata, macro defaults, and namespace truthiness in chat templates.
 - Validate single-token input types, accept integer index objects when decoding token bytes, and round-trip configured special IDs outside the native 32-bit range.

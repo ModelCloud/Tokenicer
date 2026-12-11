@@ -181,9 +181,9 @@ class WordPieceProcessor:
             for piece in self._wordpiece(word):
                 token_id = self.vocab.get(piece)
                 if token_id is None:
-                    if self.unk_id is None:
-                        continue
-                    token_id = self.unk_id
+                    raise ValueError(
+                        f"WordPiece error: Missing {self.unk_token} token from the vocabulary"
+                    )
                 ids.append(token_id)
         return ids
 

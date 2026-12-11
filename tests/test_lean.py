@@ -659,6 +659,32 @@ def test_wordpiece_checkpoint_normalization_matches_serialized_graph(
     assert tokenizer.encode(text) == reference.encode(text).ids
 
 
+@pytest.mark.parametrize("asset", ["graph", "vocab"])
+def test_wordpiece_requires_unknown_token_only_for_unknown_words(tmp_path, asset):
+    reference = Tokenizer(models.WordPiece({"hello": 0}, unk_token="<unknown>"))
+    reference.normalizer = normalizers.BertNormalizer()
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
+    if asset == "graph":
+        reference.save(str(tmp_path / "tokenizer.json"))
+    else:
+        (tmp_path / "vocab.txt").write_text("hello\n", encoding="utf-8")
+        (tmp_path / "tokenizer_config.json").write_text(
+            '{"unk_token": "<unknown>"}', encoding="utf-8"
+        )
+
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("hello") == reference.encode("hello").ids == [0]
+    assert tokenizer(["hello", "hello"])["input_ids"] == [[0], [0]]
+    text = "hello world"
+    with pytest.raises(Exception, match="token from the vocabulary"):
+        reference.encode(text)
+    with pytest.raises(ValueError, match="Missing <unknown> token from the vocabulary"):
+        tokenizer.encode(text)
+    with pytest.raises(ValueError, match="Missing <unknown> token from the vocabulary"):
+        tokenizer(["hello", text])
+
+
 def test_saved_wordpiece_unicode_uses_checkpoint_tables(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
