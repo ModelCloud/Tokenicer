@@ -148,7 +148,8 @@ the per-call keyword overrides it. There is no environment-variable switch.
 core once. On Linux, the default is calculated from CPU affinity when an
 automatic batch first needs workers. Loading an encoding and using an explicit
 worker count skip this discovery. Native BPE may use fewer threads based on
-batch size and document length.
+batch size and document length. A batch with one nonempty document can enter
+automatic segmented encoding once that document reaches 512 KiB.
 `threads=1` runs inline. Each batch uses at most the requested number of
 threads, including the caller, even when the pool has more workers available.
 If worker items fail, native encoding reports the first failure in input

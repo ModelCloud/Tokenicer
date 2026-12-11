@@ -609,6 +609,19 @@ class Encoding:
             # Apply the scalar path's surrogate repair to this batch.
             return self._ordinary_batch_fallback(text, threads)
 
+    def _can_use_segmented_batch(self, text: str, threads: int) -> bool:
+        # Match the native single-document thresholds. Character count is a
+        # lower bound on UTF-8 byte length and avoids encoding text twice.
+        minimum_length = (512 if threads == 0 else 64) << 10
+        return (
+            threads != 1
+            and self._native_encoder is not None
+            and not self._split_gaps
+            and self._native_scan_is_linear
+            and isinstance(text, str)
+            and len(text) >= minimum_length
+        )
+
     def encode_ordinary_batch(
         self, text: list[str], *, threads: int | None = None
     ) -> list[list[int]]:

@@ -1207,34 +1207,37 @@ def test_concurrent_batch_calls_are_thread_safe():
 @pytest.mark.skipif(
     not os.path.isdir("/proc/self/task"), reason="needs Linux task accounting"
 )
-@pytest.mark.parametrize("long_pieces", [False, True])
-def test_large_segmented_batch_uses_workers(long_pieces):
+@pytest.mark.parametrize(("long_pieces", "threads"), [(False, 4), (True, 4), (True, 0)])
+def test_large_segmented_batch_uses_workers(long_pieces, threads):
     subprocess.run(
         [
             sys.executable,
             "-c",
-            rf"""
+            f"""
 import os
-from tokenicer.engines import Encoding
+from tokenicer.engines import Encoding, EngineConfig, RuntimeConfig
+from tokenicer.engines._jit import native
 
 if {long_pieces!r}:
-    pattern = r"\S+|\s+"
     ranks = {{b"a": 0, b"b": 1, b" ": 2, b"ab": 3, b"abab": 4, b"abababab": 5}}
     text = ("ab" * 4096 + " ") * 64
     expected = ([5] * 1024 + [2]) * 64
 else:
-    pattern = {QWEN_PATTERN!r}
     ranks = {{b"a": 0, b" ": 1, b" a": 2}}
     text = "a " * 600_000
     expected = [0] + [2] * 599_999 + [1]
 encoding = Encoding(
-    "long-segments", pat_str=pattern, mergeable_ranks=ranks, special_tokens={{}},
+    "long-segments", pat_str={QWEN_PATTERN!r}, mergeable_ranks=ranks,
+    special_tokens={{}}, runtime=RuntimeConfig(threads=1),
 )
-native = encoding._native_encoder
-assert native is not None
+assert encoding._native_encoder is not None
 before = len(os.listdir("/proc/self/task"))
-assert native.encode_batch([text], 4) == [expected]
-assert len(os.listdir("/proc/self/task")) > before
+assert encoding.encode_ordinary_batch([text]) == [expected]
+assert encoding.encode_ordinary_batch(["a"], threads=0) == [[0]]
+assert len(os.listdir("/proc/self/task")) == before
+assert encoding.encode_ordinary_batch([text], threads={threads}) == [expected]
+if {threads} > 1 or native(EngineConfig()).default_threads() > 1:
+    assert len(os.listdir("/proc/self/task")) > before
 """,
         ],
         timeout=20,

@@ -1129,18 +1129,25 @@ class LeanTokenizer:
     def _encode_content_batch(self, texts: list[str]) -> list[list[int]]:
         backend = self._backend
         threads = self.runtime.threads
+        if (
+            isinstance(backend, Encoding)
+            and not self._special
+            and (
+                len(texts) > 1
+                or (texts and backend._can_use_segmented_batch(texts[0], threads))
+            )
+        ):
+            normalized = [self._normalize(text) for text in texts]
+            if self._unicode_content is None or all(
+                text.isascii() for text in normalized
+            ):
+                try:
+                    return backend.encode_ordinary_batch(normalized, threads=threads)
+                except KeyError:
+                    if self._unicode_content is None:
+                        raise
+                    # Retry by row so only missing symbols use the saved graph.
         if len(texts) > 1:
-            if isinstance(backend, Encoding) and not self._special:
-                normalized = [self._normalize(text) for text in texts]
-                if self._unicode_content is None or all(
-                    text.isascii() for text in normalized
-                ):
-                    try:
-                        return backend.encode_ordinary_batch(normalized, threads=threads)
-                    except KeyError:
-                        if self._unicode_content is None:
-                            raise
-                        # Retry by row so only rows with missing symbols use the saved graph.
             if isinstance(backend, SentencePieceProcessor):
                 return backend.encode(
                     [self._normalize(text) for text in texts], threads=threads
