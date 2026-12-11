@@ -53,6 +53,7 @@
 - Skip native cache allocation for direct rank lookups and pieces longer than 255 bytes. Reuse the cache handle across each segmented worker run.
 - Emit byte IDs directly for long native BPE pieces with no initial merge candidates.
 - Keep segmented encoding parallel beyond 1 MiB with compact match metadata and one shared output buffer.
+- Split native worker runs by matched bytes as well as piece count to parallelize batches with fewer long pieces.
 - Shrink substantially oversized native batch result buffers after encoding. Accept NULL text pointers for zero-length C ABI batch items in every batch path.
 - Base native batch fan-out on nonempty rows and skip worker setup for all-empty batches.
 - Defer BPE worker discovery until a batch needs automatic parallelism.

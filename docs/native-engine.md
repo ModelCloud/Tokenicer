@@ -404,7 +404,10 @@ Decode (ms):
 Tokenicer now wins every encode and decode case in this table, including the
 many-medium-document batches that the Rust batch pipeline previously led.
 For few large documents the engine records match and gap lengths in the
-batch's ID buffer and stores one descriptor per run. Workers replace that plan
+batch's ID buffer and stores one descriptor per run. The planner starts a new
+run after reaching either its piece count or its matched-byte target, keeping
+long pieces intact and giving workers useful work even when a document has
+few matches. Workers replace that plan
 with token IDs in disjoint slices of the same buffer. The engine compacts
 those slices in document order after workers finish. Recording matches against
 the original document preserves the pre-tokenizer's context.

@@ -694,6 +694,7 @@ typedef struct {
     size_t *run_offsets;
     size_t *run_counts;
     size_t pieces_per_run;
+    size_t bytes_per_run;
     _Atomic int status;
     tc_batch_error error;
 } tc_segmented_batch;
@@ -704,8 +705,10 @@ typedef struct {
     size_t doc;
     size_t length;
     size_t pieces_per_run;
+    size_t bytes_per_run;
     size_t max_runs;
     size_t pieces;
+    size_t bytes;
     size_t count;
     size_t previous_end;
     int invalid;
@@ -753,8 +756,10 @@ static int tc_record_piece(void *raw, size_t start, size_t end) {
     plan->steps[start] = (uint32_t)length;
     run->end = end;
     plan->previous_end = end;
-    if (++plan->pieces == plan->pieces_per_run) {
+    plan->bytes += length;
+    if (++plan->pieces == plan->pieces_per_run || plan->bytes >= plan->bytes_per_run) {
         plan->pieces = 0;
+        plan->bytes = 0;
     }
 
     return 0;
@@ -774,6 +779,7 @@ static void tc_plan_document(void *raw, size_t doc) {
     plan.doc = doc;
     plan.length = context->lengths[doc];
     plan.pieces_per_run = context->pieces_per_run;
+    plan.bytes_per_run = context->bytes_per_run;
     plan.max_runs = context->run_offsets[doc + 1] - context->run_offsets[doc];
 
     if (context->encoder->fast_digits > 0) {
@@ -783,6 +789,7 @@ static void tc_plan_document(void *raw, size_t doc) {
                                   tc_record_piece, &plan);
         if (result != 0) {
             plan.pieces = 0;
+            plan.bytes = 0;
             plan.count = 0;
             plan.previous_end = 0;
             plan.invalid = 0;
@@ -860,11 +867,15 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
     context.texts = texts;
     context.lengths = lengths;
     context.out = out;
-    context.pieces_per_run = (total_bytes / 4) / ((size_t)threads * 2);
+    context.bytes_per_run = total_bytes / ((size_t)threads * 2);
+    context.pieces_per_run = context.bytes_per_run / 4;
     if (context.pieces_per_run < 64) {
         context.pieces_per_run = 64;
     } else if (context.pieces_per_run > 1024) {
         context.pieces_per_run = 1024;
+    }
+    if (context.bytes_per_run < 4096) {
+        context.bytes_per_run = 4096;
     }
     atomic_init(&context.status, 0);
 
@@ -876,7 +887,9 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
     for (doc = 0; doc < count; doc++) {
         context.run_offsets[doc + 1] = context.run_offsets[doc];
         if (lengths[doc] != 0) {
-            context.run_offsets[doc + 1] += lengths[doc] / context.pieces_per_run + 1;
+            /* Each finished run has reached the piece or byte target. */
+            context.run_offsets[doc + 1] += lengths[doc] / context.pieces_per_run +
+                                            lengths[doc] / context.bytes_per_run + 1;
         }
     }
     context.runs = (tc_run *)calloc(context.run_offsets[count], sizeof(tc_run));
