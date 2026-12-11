@@ -794,6 +794,30 @@ def test_segmented_large_batch_matches_sequential():
     assert encoding.encode_ordinary_batch(texts) == expected
 
 
+def test_native_decode_accepts_integer_index_protocol():
+    class TokenID:
+        def __init__(self, value):
+            self.value = value
+
+        def __index__(self):
+            return self.value
+
+    encoding = Encoding(
+        "index-protocol",
+        pat_str=".",
+        mergeable_ranks={b"a": 0, b"b": 1},
+        special_tokens={},
+    )
+    ids = [TokenID(0), TokenID(1)]
+    assert encoding.decode(ids) == "ab"
+    assert encoding.decode_bytes(ids) == b"ab"
+    assert encoding.decode_batch([ids, ids], threads=2) == ["ab", "ab"]
+    with pytest.raises(OverflowError):
+        encoding.decode([TokenID(1 << 32)])
+    with pytest.raises(TypeError):
+        encoding.decode([0.0])
+
+
 def test_native_special_tokens_round_trip():
     ranks = {bytes([value]): value for value in range(256)}
     encoding = Encoding(

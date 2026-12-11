@@ -453,13 +453,8 @@ static int tc_parse_ids(PyObject *tokens_obj, uint32_t **ids_out,
     }
     for (index = 0; index < count; index++) {
         PyObject *item = PySequence_Fast_GET_ITEM(sequence, index);
+        PyObject *indexed = NULL;
         unsigned long value;
-        if (!PyLong_Check(item)) {
-            free(ids);
-            Py_DECREF(sequence);
-            PyErr_SetString(PyExc_TypeError, "tokens must be integers");
-            return -1;
-        }
 #if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_LIMITED_API)
         /*
          * Token ids are small non-negative ints, which CPython stores in a
@@ -476,7 +471,35 @@ static int tc_parse_ids(PyObject *tokens_obj, uint32_t **ids_out,
             }
         }
 #endif
+        if (!PyLong_Check(item)) {
+            if (PyList_Check(sequence)) {
+                /* __index__ can change the caller's list. Keep our own
+                 * references before invoking it or reading later items. */
+                PyObject *snapshot = PyList_AsTuple(sequence);
+                Py_DECREF(sequence);
+                if (snapshot == NULL) {
+                    free(ids);
+                    return -1;
+                }
+                sequence = snapshot;
+                if (PyTuple_GET_SIZE(sequence) != count) {
+                    free(ids);
+                    Py_DECREF(sequence);
+                    PyErr_SetString(PyExc_RuntimeError, "token list changed during decoding");
+                    return -1;
+                }
+                item = PyTuple_GET_ITEM(sequence, index);
+            }
+            indexed = PyNumber_Index(item);
+            if (indexed == NULL) {
+                free(ids);
+                Py_DECREF(sequence);
+                return -1;
+            }
+            item = indexed;
+        }
         value = PyLong_AsUnsignedLong(item);
+        Py_XDECREF(indexed);
         if (value == (unsigned long)-1 && PyErr_Occurred()) {
             free(ids);
             Py_DECREF(sequence);
