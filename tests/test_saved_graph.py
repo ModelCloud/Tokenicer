@@ -73,3 +73,20 @@ def test_saved_added_tokens_scale_past_regex_size_limit(tmp_path):
     text = "<shared_prefix_07999><shared_prefix_00010>"
     assert actual.encode(text) == reference.encode(text).ids == [8000, 11]
     assert actual.decode([8000, 11], skip_special_tokens=True) == ""
+
+
+def test_saved_regex_keeps_unicode_categories_with_older_pcre(tmp_path, monkeypatch):
+    from tokenicer.engines import _saved_text
+
+    monkeypatch.setattr(_saved_text, "_host_has_saved_categories", lambda: False)
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    ref = Tokenizer(models.BPE(vocab, []))
+    ref.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(r"[\p{L}\p{M}]+"), behavior="removed"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    ref.save(str(tmp_path / "tokenizer.json"))
+    text = "\U000105c9\u0307.\U00016ea0"
+    assert load(tmp_path).encode(text) == ref.encode(text).ids

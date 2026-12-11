@@ -6,8 +6,8 @@
 import base64
 import unicodedata
 from bisect import bisect_right
-from functools import partial
-from itertools import groupby
+from functools import cache, partial
+from itertools import groupby, pairwise
 
 import pcre
 
@@ -52,11 +52,6 @@ BYTE_DECODER = {character: byte for byte, character in enumerate(BYTE_ENCODER)}
 _BYTE_TRANSLATION = str.maketrans(
     {byte: char for byte, char in enumerate(BYTE_ENCODER) if byte != ord(char)}
 )
-_BYTE_SPLIT = pcre.compile(BYTE_PATTERN)
-_WHITESPACE = pcre.compile(r"\w+|[^\w\s]+")
-_PUNCTUATION = pcre.compile(r"[!-/:-@\[-`{-~]|\p{P}")
-_DIGITS = pcre.compile(r"\p{N}+")
-_ONE_DIGIT = pcre.compile(r"\p{N}")
 
 
 def byte_encode(text):
@@ -73,6 +68,92 @@ def byte_decode(tokens):
     return [raw.decode(errors="replace")]
 
 
+@cache
+def _host_has_saved_categories():
+    letter = pcre.compile(r"\p{L}")
+    return bool(letter.fullmatch("\U000105c9")) and not letter.fullmatch("\U00016ea0")
+
+
+@cache
+def _category_contents(category, complement):
+    from ._saved_unicode16 import CATEGORY_RANGES
+
+    if category in CATEGORY_RANGES:
+        keys = (category,)
+    elif category in {"L", "M", "N", "P", "S", "Z", "C"}:
+        keys = tuple(key for key in CATEGORY_RANGES if key.startswith(category))
+    else:
+        return None
+    ranges = sorted(
+        (start, stop)
+        for key in keys
+        for start, stop in zip(CATEGORY_RANGES[key][::2], CATEGORY_RANGES[key][1::2])
+    )
+    if complement:
+        ranges = [(0, 0), *ranges, (0x110000, 0x110000)]
+        ranges = [
+            (left[1], right[0])
+            for left, right in pairwise(ranges)
+            if left[1] < right[0]
+        ]
+    merged = []
+    for start, stop in ranges:
+        if merged and merged[-1][1] == start:
+            merged[-1] = merged[-1][0], stop
+        else:
+            merged.append((start, stop))
+    # PCRE UTF patterns cannot mention surrogate code units.
+    scalar_ranges = [
+        (max(start, low), min(stop, high))
+        for start, stop in merged
+        for low, high in ((0, 0xD800), (0xE000, 0x110000))
+        if max(start, low) < min(stop, high)
+    ]
+    return "".join(
+        f"\\x{{{start:x}}}"
+        if stop == start + 1
+        else f"\\x{{{start:x}}}-\\x{{{stop - 1:x}}}"
+        for start, stop in scalar_ranges
+    )
+
+
+def _saved_categories(pattern):
+    # A wheel can use the system PCRE2, with a Unicode version different
+    # from the saved graph dialect. Only that case needs explicit ranges.
+    if "\\p{" not in pattern and "\\P{" not in pattern:
+        return pattern
+    if _host_has_saved_categories():
+        return pattern
+    output = []
+    in_class = False
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\" and index + 1 < len(pattern):
+            mode = pattern[index + 1 : index + 3]
+            if mode in ("p{", "P{"):
+                stop = pattern.find("}", index + 3)
+                if stop >= 0:
+                    category = pattern[index + 3 : stop]
+                    explicit = _category_contents(category, in_class and mode == "P{")
+                    if explicit:
+                        prefix = "" if in_class else "[^" if mode == "P{" else "["
+                        suffix = "" if in_class else "]"
+                        output.append(prefix + explicit + suffix)
+                        index = stop + 1
+                        continue
+            output.append(pattern[index : index + 2])
+            index += 2
+            continue
+        if char == "[":
+            in_class = True
+        elif char == "]":
+            in_class = False
+        output.append(char)
+        index += 1
+    return "".join(output)
+
+
 def _saved_regex(pattern):
     # The saved graph dialect uses line anchors and m for dot-all.
     pattern = _translate_rust_class_intersection(_flatten_nested_classes(pattern))
@@ -85,7 +166,18 @@ def _saved_regex(pattern):
     pattern = pcre.sub(
         r"\\([\\hHvV])", lambda match: escapes.get(match[1], match[0]), pattern
     )
-    return pcre.compile(pattern, pcre.MULTILINE)
+    return pcre.compile(_saved_categories(pattern), pcre.MULTILINE)
+
+
+@cache
+def _byte_split_pattern():
+    return _saved_regex(BYTE_PATTERN)
+
+
+@cache
+def _whitespace_pattern():
+    word = r"\p{L}\p{M}\p{Nl}\p{Nd}\p{Pc}\x{200C}\x{200D}"
+    return _saved_regex(f"[{word}]+|[^{word}\\s]+")
 
 
 def _literal_fold(pattern):
@@ -317,7 +409,7 @@ def _merge_runs(runs, behavior):
 def _byte_level(prefix_space, use_regex, text, _first):
     if prefix_space and not text.startswith(" "):
         text = " " + text
-    parts = _BYTE_SPLIT.findall(text) if use_regex else (text,)
+    parts = _byte_split_pattern().findall(text) if use_regex else (text,)
     return [byte_encode(part) for part in parts]
 
 
@@ -427,20 +519,21 @@ def pretokenizer(node):
     if kind == "UnicodeScripts":
         return _unicode_scripts
     if kind == "Whitespace":
-        return lambda text, _first: _WHITESPACE.findall(text)
+        regex = _whitespace_pattern()
+        return lambda text, _first: regex.findall(text)
     if kind == "WhitespaceSplit":
         return lambda text, _first: pcre.findall(r"\S+", text)
     if kind == "BertPreTokenizer":
         return _bert_pretokenize
     if kind == "Digits":
-        regex = _ONE_DIGIT if node.get("individual_digits") else _DIGITS
+        regex = _saved_regex(r"\p{N}" if node.get("individual_digits") else r"\p{N}+")
         return lambda text, _first: _split(
             partial(_match_spans, regex), "Isolated", False, text
         )
     if kind == "Split":
         spans = _spans(node["pattern"])
     elif kind == "Punctuation":
-        spans = partial(_match_spans, _PUNCTUATION)
+        spans = partial(_match_spans, _saved_regex(r"[!-/:-@\[-`{-~]|\p{P}"))
     elif kind == "CharDelimiterSplit":
         spans = _spans({"String": node["delimiter"]})
     else:
