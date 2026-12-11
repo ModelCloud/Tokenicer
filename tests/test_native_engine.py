@@ -648,6 +648,43 @@ def test_batch_repairs_surrogates_like_scalar_encode(threads):
 
 
 @pytest.mark.parametrize("pattern", [QWEN_PATTERN, LLAMA3_PATTERN])
+def test_native_pretokenizer_uses_runtime_unicode_properties(pattern):
+    # Cyrillic U+1C89 became a letter in Unicode 16. Kawi U+11F50
+    # became a decimal digit in Unicode 15.
+    # U+3C88 collides with U+1C89 in the bounded property cache.
+    fragments = ["a\u1c89", "7\U00011f50!", "a\u3c88", "'\u017f"]
+    ranks = {bytes([value]): value for value in range(256)}
+    for fragment in fragments:
+        raw = fragment.encode()
+        for start in range(len(raw)):
+            for end in range(start + 2, len(raw) + 1):
+                ranks.setdefault(raw[start:end], len(ranks))
+
+    encoding = Encoding(
+        "runtime-unicode", pat_str=pattern, mergeable_ranks=ranks, special_tokens={}
+    )
+    fallback = Encoding(
+        "runtime-unicode-fallback",
+        pat_str=pattern,
+        mergeable_ranks=ranks,
+        special_tokens={},
+        engine_config=EngineConfig(jit=False),
+    )
+    # Include a large input so the native batch can build its split segments.
+    texts = fragments + [("a " + " ".join(fragments) + " ") * 8192]
+    expected = [fallback.encode_ordinary(text) for text in texts]
+    ready = Barrier(len(texts))
+
+    def encode_concurrently(text):
+        ready.wait(timeout=10)
+        return encoding.encode_ordinary(text)
+
+    with ThreadPoolExecutor(max_workers=len(texts)) as pool:
+        assert list(pool.map(encode_concurrently, texts)) == expected
+    assert encoding.encode_ordinary_batch(texts, threads=2) == expected
+
+
+@pytest.mark.parametrize("pattern", [QWEN_PATTERN, LLAMA3_PATTERN])
 def test_fast_pretokenizer_matches_pcre(pattern):
     ranks = {bytes([value]): value for value in range(256)}
     ranks[b"ab"] = 300

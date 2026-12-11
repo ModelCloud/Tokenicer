@@ -6,6 +6,7 @@
 #ifndef TOKENICER_TC_UNICODE_H
 #define TOKENICER_TC_UNICODE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -15,32 +16,19 @@ extern "C" {
 #define TC_CLASS_LETTER 1u
 #define TC_CLASS_NUMBER 2u
 #define TC_CLASS_SPACE 4u
+#define TC_CLASS_FOLD_SHIFT 3u
 
-/* BMP classification bitmap; valid after tc_unicode_prepare(). */
-extern uint8_t tc_unicode_bmp[0x10000];
+/* Stable ASCII letter, number and space properties used by the fast scanner. */
+extern const uint8_t tc_ascii_class[0x80];
 
-/*
- * Classification of the ASCII range.  The scanner reads this table directly
- * so a plain byte never pays for UTF-8 decoding or a BMP lookup.
- */
-extern uint8_t tc_ascii_class[0x80];
+typedef struct tc_unicode_classifier tc_unicode_classifier;
 
-/*
- * Classification of the two-byte UTF-8 range U+0080..U+07FF.  Keeping this
- * window in its own 2 KiB table lets the common non-Latin scripts stay in L1
- * instead of reaching into the 64 KiB BMP bitmap.
- */
-extern uint8_t tc_class2[0x800 - 0x80];
+tc_unicode_classifier *tc_unicode_create(void);
+void tc_unicode_free(tc_unicode_classifier *classifier);
 
-/* Build the BMP bitmap once.  Safe to call from any thread. */
-void tc_unicode_prepare(void);
-
-/* Unicode general-category flags for one code point. */
-int tc_unicode_class(uint32_t cp);
-
-static inline int tc_unicode_class_fast(uint32_t cp) {
-    return cp < 0x10000u ? (int)tc_unicode_bmp[cp] : tc_unicode_class(cp);
-}
+/* Classify a validated UTF-8 scalar, or return -1 on a PyPcre error. */
+int tc_unicode_class(tc_unicode_classifier *classifier, uint32_t cp,
+                     const uint8_t *text, size_t length);
 
 #ifdef __cplusplus
 }
