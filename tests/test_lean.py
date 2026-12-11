@@ -417,6 +417,26 @@ def test_split_isolated_emits_the_gaps():
     assert encoding.encode_ordinary("a, b") == [0, 2, 3, 1]
 
 
+@pytest.mark.parametrize(
+    "filename",
+    ["tokenizer.model", "spiece.model", "sentencepiece.bpe.model", "sentencepiece.model"],
+)
+@pytest.mark.parametrize("model_type", [1, 2], ids=["unigram", "bpe"])
+def test_load_sentencepiece_only_directory(tmp_path, filename, model_type):
+    from tokenicer.engines.sentencepiece_model_pb2 import NORMAL, UNKNOWN, ModelProto
+
+    proto = ModelProto()
+    proto.trainer_spec.model_type = model_type
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    proto.pieces.add(piece="x", type=NORMAL)
+    proto.normalizer_spec.add_dummy_prefix = False
+    (tmp_path / filename).write_bytes(proto.SerializeToString())
+
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("x") == [1]
+    assert tokenizer.decode([1]) == "x"
+
+
 def test_sentencepiece_bpe_from_tokenizer_json(tmp_path):
     graph = {
         "model": {
