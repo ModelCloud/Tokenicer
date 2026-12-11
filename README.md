@@ -1,10 +1,8 @@
-<div align="center">
-  <img width="40%" alt="Tokenicer" src="https://github.com/user-attachments/assets/af392964-8d3f-47a6-89e6-337743398051">
-</div>
+![TokeNicer — a nicer tokenizer](docs/assets/tokenicer-banner.png)
 
-# Tokenicer
+# TokeNicer
 
-Tokenicer is a standalone tokenizer for LLM training and inference. It reads a checkpoint's own tokenizer files, resolves padding for batching, and runs a native GIL-free BPE engine. It runs on the standard library plus PyPcre, with no model framework required.
+TokeNicer is a standalone tokenizer for LLM training and inference. It reads a checkpoint's own tokenizer files, resolves padding for batching, and runs a native GIL-free BPE engine. It runs on the standard library plus PyPcre, with no model framework required.
 
 ## Install
 
@@ -40,19 +38,19 @@ print(batch["attention_mask"])
 ## Native GIL-free BPE engine
 
 The tiktoken-compatible `Encoding` uses a native C engine that is compiled
-on first use into the JIT cache. Tokenicer publishes source wheels only, so
+on first use into the JIT cache. TokeNicer publishes source wheels only, so
 nothing is compiled during `pip install`.
 
 - PyPcre's PCRE2 JIT C ABI and an immutable BPE table, with the GIL released
-  for the whole encode path. Tokenicer consumes PyPcre's ABI rather than
+  for the whole encode path. TokeNicer consumes PyPcre's ABI rather than
   linking or binding PCRE2 itself.
 - Safe concurrent calls on free-threaded CPython (`PYTHON_GIL=0`); the module
   declares `Py_MOD_GIL_NOT_USED`.
 - Thread-local piece cache, heap-based merging, and a parallel
   `encode_ordinary_batch`.
-- Validated against `tiktoken` and the Tokenicer corpus, including adversarial
+- Validated against `tiktoken` and the TokeNicer corpus, including adversarial
   Unicode, long pieces, and missing-byte `KeyError` behavior.
-- On the Tokenicer corpus with a Qwen vocabulary the native engine is roughly
+- On the TokeNicer corpus with a Qwen vocabulary the native engine is roughly
   6x faster than `tiktoken` and 1.3x faster than Rust `tokenizers` 1.0rc at
   1M-character encode, and roughly 2x faster than Rust `tokenizers` 1.0rc at
   1M-token decode. It scales across cores in batch mode.
@@ -62,7 +60,7 @@ See [the native engine design, memory-safety notes, and algorithm credits](docs/
 ## Checkpoint loading
 
 `tokenicer.load()` reads a checkpoint's own `tokenizer.json`,
-`tokenizer.model`, and `tokenizer_config.json` and builds a Tokenicer engine.
+`tokenizer.model`, and `tokenizer_config.json` and builds a TokeNicer engine.
 It does not call `from_pretrained` or any framework tokenizer API.
 
 ```python
@@ -106,17 +104,17 @@ A graph whose model type the lean engines do not implement is read with the
 
 ## Attributions and citations
 
-Please cite Tokenicer and the upstream tokenizer you use.
+Please cite TokeNicer and the upstream tokenizer you use.
 
-### Tokenicer
+### TokeNicer
 
-ModelCloud.ai, Qubitium, and the Tokenicer contributors. If you use Tokenicer,
+ModelCloud.ai, Qubitium, and the TokeNicer contributors. If you use TokeNicer,
 please cite it.
 
 ```bibtex
 @misc{modelcloud2025tokenicer,
-  author = {{ModelCloud.ai} and Qubitium and {Tokenicer contributors}},
-  title = {Tokenicer},
+  author = {{ModelCloud.ai} and Qubitium and {TokeNicer contributors}},
+  title = {{TokeNicer}},
   year = {2025},
   url = {https://github.com/ModelCloud/Tokenicer}
 }
@@ -124,7 +122,7 @@ please cite it.
 
 ### SentencePiece
 
-Taku Kudo and John Richardson presented SentencePiece at EMNLP 2018. Tokenicer follows the original project’s model format, normalization rules, and BPE and unigram segmentation behavior. [Paper](https://aclanthology.org/D18-2012/) · [Original implementation](https://github.com/google/sentencepiece)
+Taku Kudo and John Richardson presented SentencePiece at EMNLP 2018. TokeNicer follows the original project’s model format, normalization rules, and BPE and unigram segmentation behavior. [Paper](https://aclanthology.org/D18-2012/) · [Original implementation](https://github.com/google/sentencepiece)
 
 ```bibtex
 @inproceedings{kudo-richardson-2018-sentencepiece,
@@ -139,7 +137,7 @@ Taku Kudo and John Richardson presented SentencePiece at EMNLP 2018. Tokenicer f
 
 ### tiktoken
 
-OpenAI, Shantanu Jain, and the tiktoken contributors developed the original tokenizer. Tokenicer follows its byte-level BPE encoding, merge ranks, and special-token behavior. The software citation below credits the names in the upstream copyright notice. [Original implementation](https://github.com/openai/tiktoken) · [Upstream notice](LICENSE-tiktoken)
+OpenAI, Shantanu Jain, and the tiktoken contributors developed the original tokenizer. TokeNicer follows its byte-level BPE encoding, merge ranks, and special-token behavior. The software citation below credits the names in the upstream copyright notice. [Original implementation](https://github.com/openai/tiktoken) · [Upstream notice](LICENSE-tiktoken)
 
 ```bibtex
 @misc{openai2022tiktoken,
@@ -152,7 +150,7 @@ OpenAI, Shantanu Jain, and the tiktoken contributors developed the original toke
 
 ### Native engine algorithms
 
-Tokenicer's native engine is an independent implementation. These works
+TokeNicer's native engine is an independent implementation. These works
 informed its design. The full list, including the GB/s engineering projects,
 is in [docs/native-engine.md](docs/native-engine.md#algorithm-credits).
 
