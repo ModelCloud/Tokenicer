@@ -113,6 +113,7 @@
 - Report missing configured chat template files and accept unhashable compiler callables.
 - Add `encode_chat(tokenizer, messages, *, compile=None, special_tokens=True, **options)`, which renders the checkpoint's chat template and encodes the prompt in one call. `render_chat` keeps returning the prompt string.
 - `load()` now also accepts the legacy Qwen2/Dream `vocab.json` + `merges.txt` + `tokenizer_config.json` layout, so callers no longer need `load_qwen_bpe` for a normal checkpoint directory.
+- Accept legacy Qwen2 vocabularies without an empty added-token declaration map and reject empty saved tokenizer graphs even beside a usable SentencePiece model.
 - **Breaking:** rename `render_chat(..., compile_template=...)` to `render_chat(..., compile=...)`. The hook is an optional `source -> template` compiler for simple templates; it is not the template source.
 - **Breaking:** rename the `add_special_tokens` keyword on `tokenicer.load()` tokenizers to `special_tokens` (`encode(..., special_tokens=False)`), matching the rest of the lean API. The serialized fallback and WordPiece engine accept the same keyword.
 - Render the benchmark charts as SVG, one full-width x-aligned panel per chart, and add `benchmarks/plot_concurrency.py` with encode/decode throughput and speedup from 1 to 1024 concurrent requests.
