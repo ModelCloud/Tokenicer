@@ -242,15 +242,10 @@ def _load_fast_llama_model(proto, config, *, add_prefix_space, legacy_added=None
         )
 
     merges.sort(key=merge_priority)
-    added_types = (
-        (CONTROL, USER_DEFINED)
-        if legacy_added is None
-        else (CONTROL, UNKNOWN, USER_DEFINED)
-    )
     tokens = {
         index: {"content": piece.piece, "special": piece.type != USER_DEFINED}
         for index, piece in enumerate(proto.pieces)
-        if piece.type in added_types
+        if piece.type in (CONTROL, UNKNOWN, USER_DEFINED)
     }
     declarations = config.get("added_tokens_decoder")
     for key, entry in (declarations if isinstance(declarations, dict) else {}).items():
