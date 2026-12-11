@@ -59,6 +59,9 @@ omits special IDs resolved from checkpoint token names and configured padding.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /
   `add_eos_token`.
 
+Each checkpoint JSON file that `load()` reads must contain a JSON object.
+A different top-level value raises `ValueError` with the file path.
+
 For chat templates, `tokenizer_config.json` can provide inline Jinja source or
 a path to a `.jinja` file. Relative paths resolve from the checkpoint directory.
 `apply_chat_template()` makes configured special-token strings such as

@@ -71,6 +71,22 @@ def test_lean_loader_does_not_import_transformers_or_tokenizers(tmp_path):
     assert result.stdout.strip() == "False False"
 
 
+@pytest.mark.parametrize(
+    "filename", ["tokenizer.json", "tokenizer_config.json", "config.json"]
+)
+@pytest.mark.parametrize("value", [None, [], "checkpoint"])
+def test_checkpoint_json_requires_object(tmp_path, filename, value):
+    _write_checkpoint(tmp_path)
+    invalid = tmp_path / filename
+    invalid.write_text(json.dumps(value), encoding="utf-8")
+
+    with pytest.raises(ValueError) as exc_info:
+        load(tmp_path)
+
+    assert str(invalid) in str(exc_info.value)
+    assert "JSON object" in str(exc_info.value)
+
+
 def test_wordpiece_checkpoint_normalization_unicode(tmp_path):
     vocab = {
         "[UNK]": 0,
