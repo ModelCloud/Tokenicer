@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Grow the native BPE piece cache under pressure and retain warm entries across batches of medium and large documents.
+- Reduce shared Python integer reference-count contention during concurrent encoding on free-threaded CPython.
+- Decode short ordinary-token batches with one native call on CPython 3.13 and newer.
+
 ## 0.1.0
 
 - Normalize sdist archives when SOURCE_DATE_EPOCH is set and use the checkout commit timestamp for release builds.

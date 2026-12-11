@@ -58,6 +58,8 @@ struct tc_cache {
     uint32_t key_used;
     uint32_t id_used;
     uint32_t count;
+    uint32_t growth_limit;
+    uint32_t grown_slots;
     uint32_t smaller_max_slots;
     uint16_t smaller_acquires;
     uint8_t generation;
@@ -186,7 +188,8 @@ static int tc_cache_thread_set(tc_cache *cache) {
 #endif
 }
 
-static int tc_cache_allocate(tc_cache *cache, uint32_t slots) {
+/* Preserving offsets is safe on growth because both backing arenas grow. */
+static int tc_cache_resize(tc_cache *cache, uint32_t slots, int keep_entries) {
     tc_cache_entry *entries;
     uint8_t *keys;
     uint32_t *ids;
@@ -202,6 +205,29 @@ static int tc_cache_allocate(tc_cache *cache, uint32_t slots) {
         free(ids);
         return -1;
     }
+    if (keep_entries) {
+        uint32_t mask = slots - 1;
+        memcpy(keys, cache->keys, cache->key_used);
+        memcpy(ids, cache->ids, (size_t)cache->id_used * sizeof(*ids));
+        for (uint32_t i = 0; i < cache->slots; i++) {
+            tc_cache_entry entry = cache->entries[i];
+            uint32_t slot;
+            if (entry.generation != cache->generation) {
+                continue;
+            }
+            slot = tc_cache_slot(entry.key, entry.key_length, mask);
+            while (entries[slot].generation != 0) {
+                slot = (slot + 1) & mask;
+            }
+            entry.generation = 1;
+            entries[slot] = entry;
+        }
+    } else {
+        cache->key_used = 0;
+        cache->id_used = 0;
+        cache->count = 0;
+        cache->grown_slots = 0;
+    }
     free(cache->entries);
     free(cache->keys);
     free(cache->ids);
@@ -211,14 +237,16 @@ static int tc_cache_allocate(tc_cache *cache, uint32_t slots) {
     cache->slots = slots;
     cache->key_bytes = key_bytes;
     cache->id_bytes = id_bytes;
-    cache->key_used = 0;
-    cache->id_used = 0;
-    cache->count = 0;
     cache->generation = 1;
     return 0;
 }
 
-static tc_cache *tc_cache_acquire_tier(uint64_t owner, uint32_t wanted) {
+static int tc_cache_allocate(tc_cache *cache, uint32_t slots) {
+    return tc_cache_resize(cache, slots, 0);
+}
+
+static tc_cache *tc_cache_acquire_tier(uint64_t owner, uint32_t wanted,
+                                      uint32_t growth_limit) {
     tc_cache *cache = tc_cache_thread_get();
 
     if (cache == NULL) {
@@ -233,21 +261,30 @@ static tc_cache *tc_cache_acquire_tier(uint64_t owner, uint32_t wanted) {
             return NULL;
         }
         cache->owner = owner;
+        cache->growth_limit = growth_limit;
         if (!tc_cache_thread_set(cache)) {
             tc_cache_destroy(cache);
             return NULL;
         }
         return cache;
     }
+    cache->growth_limit = growth_limit;
     if (cache->owner != owner) {
         cache->smaller_acquires = 0;
         cache->smaller_max_slots = 0;
+        cache->grown_slots = 0;
         if (cache->slots != wanted && tc_cache_allocate(cache, wanted) == 0) {
             cache->owner = owner;
         } else {
             tc_cache_reset(cache, owner);
         }
         return cache;
+    }
+    /* Keep a tier earned under pressure while rows of that size still arrive. */
+    uint32_t retained = cache->grown_slots < growth_limit
+                            ? cache->grown_slots : growth_limit;
+    if (wanted < retained) {
+        wanted = retained;
     }
     if (wanted < cache->slots) {
         if (cache->smaller_max_slots < wanted) {
@@ -263,28 +300,43 @@ static tc_cache *tc_cache_acquire_tier(uint64_t owner, uint32_t wanted) {
     cache->smaller_acquires = 0;
     cache->smaller_max_slots = 0;
     if (cache->slots != wanted) {
-        (void)tc_cache_allocate(cache, wanted);
+        uint32_t grown_slots = cache->grown_slots;
+        if (tc_cache_allocate(cache, wanted) == 0) {
+            cache->grown_slots = grown_slots < wanted ? grown_slots : wanted;
+        }
     }
     return cache;
 }
 
 tc_cache *tc_cache_acquire(uint64_t owner) {
-    return tc_cache_acquire_tier(owner, TC_CACHE_TIER0_SLOTS);
+    return tc_cache_acquire_tier(owner, TC_CACHE_TIER0_SLOTS, TC_CACHE_TIER0_SLOTS);
 }
 
 tc_cache *tc_cache_acquire_for_text(uint64_t owner, size_t text_length) {
-    uint32_t wanted;
-
+    /* Repeated rows can have a larger working set than any individual row.
+     * Permit growth on saturation, but size the limit from the current row
+     * so many workers serving tiny requests retain the initial footprint. */
     if (text_length >= (512u << 10)) {
-        wanted = TC_CACHE_TIER3_SLOTS;
-    } else if (text_length >= (128u << 10)) {
-        wanted = TC_CACHE_TIER2_SLOTS;
-    } else if (text_length >= (32u << 10)) {
-        wanted = TC_CACHE_TIER1_SLOTS;
-    } else {
-        wanted = TC_CACHE_TIER0_SLOTS;
+        return tc_cache_acquire_tier(owner, TC_CACHE_TIER3_SLOTS,
+                                     TC_CACHE_TIER3_SLOTS);
     }
-    return tc_cache_acquire_tier(owner, wanted);
+    if (text_length >= (128u << 10)) {
+        return tc_cache_acquire_tier(owner, TC_CACHE_TIER2_SLOTS,
+                                     TC_CACHE_TIER3_SLOTS);
+    }
+    if (text_length >= (32u << 10)) {
+        return tc_cache_acquire_tier(owner, TC_CACHE_TIER1_SLOTS,
+                                     TC_CACHE_TIER2_SLOTS);
+    }
+    if (text_length >= (8u << 10)) {
+        return tc_cache_acquire_tier(owner, TC_CACHE_TIER0_SLOTS,
+                                     TC_CACHE_TIER1_SLOTS * 2);
+    }
+    if (text_length >= (1u << 10)) {
+        return tc_cache_acquire_tier(owner, TC_CACHE_TIER0_SLOTS,
+                                     TC_CACHE_TIER0_SLOTS * 2);
+    }
+    return tc_cache_acquire(owner);
 }
 
 int tc_cache_get_on(tc_cache *cache, const uint8_t *key, size_t length,
@@ -351,12 +403,19 @@ void tc_cache_put_on(tc_cache *cache, const uint8_t *key, size_t length,
     }
     long_key = length > TC_CACHE_INLINE_KEY;
     packed = long_key ? tc_cache_hash(key, length) : tc_pack_key(key, length);
-    slot = tc_cache_slot(packed, (uint8_t)length, cache->slots - 1);
     if (cache->count * 4 >= cache->slots * 3 ||
         (long_key && cache->key_used + length > cache->key_bytes) ||
         cache->id_used + count > cache->id_bytes / sizeof(uint32_t)) {
-        tc_cache_reset(cache, cache->owner);
+        if (cache->slots < cache->growth_limit &&
+            tc_cache_resize(cache, cache->slots * 2, 1) == 0) {
+            cache->grown_slots = cache->slots;
+            cache->smaller_acquires = 0;
+            cache->smaller_max_slots = 0;
+        } else {
+            tc_cache_reset(cache, cache->owner);
+        }
     }
+    slot = tc_cache_slot(packed, (uint8_t)length, cache->slots - 1);
     for (uint32_t probe = 0; probe < cache->slots; probe++) {
         tc_cache_entry *entry = &cache->entries[slot];
         if (entry->generation != cache->generation) {

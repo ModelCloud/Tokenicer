@@ -240,7 +240,17 @@ Python integer per token ID and publishes it atomically for concurrent
 callers. The table has at most one slot per ID up to the vocabulary's maximum
 ID and is used when that maximum is below 1,048,576. The encoder releases
 its cached references on destruction. Returned lists hold their own references
-and can outlive the encoder.
+and can outlive the encoder. On free-threaded builds the first thread state
+to use the cache owns it for the encoder's lifetime. Other callers create
+their own integer objects to avoid contention on shared reference counts.
+For batches of at least 4,096 IDs those callers reuse repeated integers
+within the current batch through a 1,024-slot table on the stack.
+
+On CPython 3.13 and newer, small serial decode batches can collect up to
+512 ordinary token IDs across up to 16 rows and decode them in one native
+call. The call detaches from Python once and stages up to 2 KiB of decoded
+UTF-8 on the stack. Special IDs, nonstandard input objects, custom error
+modes, and requests that exceed either buffer use the ordinary decoder.
 
 On systems using the interpreted regex fallback for long generic inputs, a
 mixed batch still uses native batching for runs of short rows. Automatic
@@ -252,12 +262,16 @@ eight-core cap, using the process affinity for the current request.
 The thread-local piece cache starts at 4k slots (~160 KiB per thread) so a
 process with hundreds of short-lived request threads does not pay megabytes
 per thread. Document sizes of 32 KiB, 128 KiB, and 512 KiB select tiers of
-16k, 64k, and 128k slots respectively. For the same encoder, 64 consecutive
-cache acquisitions below the current tier resize the cache to the largest
-tier requested in that window. This preserves a warmed cache during brief
-changes in input size. Switching encoders selects a tier from the incoming
-document size. A reset within the same tier advances a generation tag and
-invalidates the old entries. The table is cleared when the tag wraps.
+16k, 64k, and 128k slots respectively. When the table or an arena fills, a
+thread can double the cache and retain its entries. Documents of at least
+1 KiB, 8 KiB, 32 KiB, and 128 KiB allow growth up to 8k, 32k, 64k, and 128k
+slots respectively. This lets a worker reuse pieces across a stream of
+different documents. For the same encoder, 64 consecutive cache acquisitions
+below the current tier resize the cache to the largest tier requested in
+that window. Switching encoders selects a tier from the incoming document
+size. At the growth limit or when allocation fails, the cache advances its
+generation tag and invalidates the old entries. The table is cleared when
+the tag wraps.
 
 Pieces of eight bytes or fewer keep their bytes inline in the cache entry, so
 a hit is one key compare and no second read into the key blob. The encoder

@@ -690,10 +690,26 @@ class Encoding:
         errors: str = "replace",
         threads: int | None = None,
     ) -> list[str]:
+        threads = self._threads(threads)
+        if (
+            threads in (0, 1)
+            and type(self) is Encoding
+            and "decode" not in vars(self)
+            and type(batch) in (list, tuple)
+            and len(batch) <= 16
+            and type(errors) is str
+            and errors == "replace"
+            and not self._has_wide_special_id
+        ):
+            decode_batch = getattr(self._native_encoder, "decode_small_batch", None)
+            if decode_batch is not None:
+                decoded = decode_batch(batch)
+                if decoded is not None:
+                    return decoded
         return map_batch(
             lambda ids: self.decode(ids, errors),
             batch,
-            self._threads(threads),
+            threads,
             auto_parallel=True,
             worker_default=self._automatic_decode_threads,
         )

@@ -41,6 +41,9 @@ typedef struct {
     tc_encoder *encoder;
     _Atomic(PyObject *) *shared_ids;
     uint32_t shared_count;
+#ifdef Py_GIL_DISABLED
+    _Atomic uint64_t shared_owner;
+#endif
 } TcEncoderObject;
 
 /*
@@ -99,21 +102,55 @@ static void tc_shared_ids_build(TcEncoderObject *self) {
     }
     self->shared_ids = slots;
     self->shared_count = size;
+#ifdef Py_GIL_DISABLED
+    atomic_init(&self->shared_owner, 0);
+#endif
+}
+
+/* Entries borrow from the output lists still owned by the current batch. */
+#define TC_BATCH_ID_SLOTS 1024u
+typedef struct {
+    uint32_t id;
+    PyObject *value;
+} tc_batch_id_slot;
+
+static uint32_t tc_id_cache_count(TcEncoderObject *self, size_t length) {
+#ifdef Py_GIL_DISABLED
+    if (length != 0 && self->shared_count != 0) {
+        /* The first thread state to return IDs may reuse cached PyLongs.
+         * Other threads allocate their own to avoid contending on refcounts. */
+        uint64_t current = PyThreadState_GetID(PyThreadState_Get());
+        uint64_t owner =
+            atomic_load_explicit(&self->shared_owner, memory_order_relaxed);
+        if (owner == 0 &&
+            atomic_compare_exchange_strong_explicit(
+                &self->shared_owner, &owner, current,
+                memory_order_relaxed, memory_order_relaxed)) {
+            owner = current;
+        }
+        if (owner != current) {
+            return 0;
+        }
+    }
+#else
+    (void)length;
+#endif
+    return self->shared_count;
 }
 
 static PyObject *tc_ids_to_list(TcEncoderObject *self, const uint32_t *ids,
-                                size_t length) {
-    PyObject *list;
+                                size_t length, uint32_t shared_count,
+                                tc_batch_id_slot *local) {
+    PyObject *list = PyList_New((Py_ssize_t)length);
     size_t index;
 
-    list = PyList_New((Py_ssize_t)length);
     if (list == NULL) {
         return NULL;
     }
     for (index = 0; index < length; index++) {
         uint32_t id = ids[index];
         PyObject *item = NULL;
-        if (self->shared_ids != NULL && id < self->shared_count) {
+        if (id < shared_count) {
             item = atomic_load_explicit(&self->shared_ids[id],
                                         memory_order_acquire);
             if (item == NULL) {
@@ -135,10 +172,20 @@ static PyObject *tc_ids_to_list(TcEncoderObject *self, const uint32_t *ids,
             }
             Py_INCREF(item);
         } else {
-            item = PyLong_FromUnsignedLong((unsigned long)id);
-            if (item == NULL) {
-                Py_DECREF(list);
-                return NULL;
+            tc_batch_id_slot *slot =
+                local == NULL ? NULL : &local[id & (TC_BATCH_ID_SLOTS - 1)];
+            if (slot != NULL && slot->value != NULL && slot->id == id) {
+                item = Py_NewRef(slot->value);
+            } else {
+                item = PyLong_FromUnsignedLong((unsigned long)id);
+                if (item == NULL) {
+                    Py_DECREF(list);
+                    return NULL;
+                }
+                if (slot != NULL) {
+                    slot->id = id;
+                    slot->value = item;
+                }
             }
         }
         PyList_SET_ITEM(list, (Py_ssize_t)index, item);
@@ -315,7 +362,8 @@ static PyObject *TcEncoder_encode_ordinary(TcEncoderObject *self,
         tc_scratch_trim(scratch);
         return tc_error_from_code(result);
     }
-    list = tc_ids_to_list(self, buffer.ids, buffer.length);
+    list = tc_ids_to_list(self, buffer.ids, buffer.length,
+                          tc_id_cache_count(self, buffer.length), NULL);
     tc_scratch_trim(scratch);
     return list;
 }
@@ -346,7 +394,8 @@ static PyObject *TcEncoder_encode_single_piece(TcEncoderObject *self,
         tc_buffer_free(&buffer);
         return tc_error_from_code(result);
     }
-    list = tc_ids_to_list(self, buffer.ids, buffer.length);
+    list = tc_ids_to_list(self, buffer.ids, buffer.length,
+                          tc_id_cache_count(self, buffer.length), NULL);
     tc_buffer_free(&buffer);
     return list;
 }
@@ -360,6 +409,11 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     const uint8_t **texts = NULL;
     size_t *lengths = NULL;
     tc_batch batch;
+    tc_batch_id_slot *batch_cache = NULL;
+    uint32_t shared_count;
+#ifdef Py_GIL_DISABLED
+    tc_batch_id_slot local[TC_BATCH_ID_SLOTS];
+#endif
     PyObject *result = NULL;
     int status;
 
@@ -413,9 +467,17 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
         tc_batch_free(&batch);
         goto done;
     }
+    shared_count = tc_id_cache_count(self, batch.offsets[count]);
+#ifdef Py_GIL_DISABLED
+    if (shared_count == 0 && batch.offsets[count] >= 4 * TC_BATCH_ID_SLOTS) {
+        memset(local, 0, sizeof(local));
+        batch_cache = local;
+    }
+#endif
     for (index = 0; index < count; index++) {
         PyObject *ids = tc_ids_to_list(self, batch.ids + batch.offsets[index],
-                                       batch.counts[index]);
+                                       batch.counts[index], shared_count,
+                                       batch_cache);
         if (ids == NULL) {
             Py_CLEAR(result);
             break;
@@ -756,6 +818,111 @@ static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
     return output;
 }
 
+#if PY_VERSION_HEX >= 0x030D0000 && !defined(Py_LIMITED_API)
+#define TC_SMALL_DECODE_ROWS 16u
+#define TC_SMALL_DECODE_IDS 512u
+
+static size_t tc_read_small_ids(PyObject *row, uint32_t *ids, size_t capacity) {
+    int list = PyList_CheckExact(row);
+    if (!list && !PyTuple_CheckExact(row)) {
+        return SIZE_MAX;
+    }
+
+    size_t count;
+    size_t i = 0;
+    Py_BEGIN_CRITICAL_SECTION(row);
+    count = (size_t)(list ? PyList_GET_SIZE(row) : PyTuple_GET_SIZE(row));
+    if (count <= capacity) {
+        for (; i < count; i++) {
+            PyObject *item =
+                list ? PyList_GET_ITEM(row, i) : PyTuple_GET_ITEM(row, i);
+            if (!PyLong_CheckExact(item) ||
+                !PyUnstable_Long_IsCompact((PyLongObject *)item)) {
+                break;
+            }
+            Py_ssize_t id = PyUnstable_Long_CompactValue((PyLongObject *)item);
+            if (id < 0 || (size_t)id > UINT32_MAX) {
+                break;
+            }
+            ids[i] = (uint32_t)id;
+        }
+    }
+    Py_END_CRITICAL_SECTION();
+    return i == count ? count : SIZE_MAX;
+}
+
+static PyObject *TcEncoder_decode_small_batch(TcEncoderObject *self,
+                                              PyObject *rows) {
+    uint32_t ids[TC_SMALL_DECODE_IDS];
+    uint8_t bytes[4 * TC_SMALL_DECODE_IDS];
+    size_t input_offsets[TC_SMALL_DECODE_ROWS + 1] = {0};
+    size_t output_offsets[TC_SMALL_DECODE_ROWS + 1] = {0};
+    Py_ssize_t count, i;
+
+    if (PyList_CheckExact(rows)) {
+        /* Copy a bounded number of row references before inspecting them. */
+        rows = PyList_GetSlice(rows, 0, TC_SMALL_DECODE_ROWS + 1);
+        if (rows == NULL) {
+            return NULL;
+        }
+    } else if (PyTuple_CheckExact(rows)) {
+        Py_INCREF(rows);
+    } else {
+        Py_RETURN_NONE;
+    }
+
+    count = PySequence_Fast_GET_SIZE(rows);
+    if (self->encoder == NULL || count > TC_SMALL_DECODE_ROWS) {
+        Py_DECREF(rows);
+        Py_RETURN_NONE;
+    }
+    for (i = 0; i < count; i++) {
+        size_t start = input_offsets[i];
+        size_t length = tc_read_small_ids(PySequence_Fast_GET_ITEM(rows, i),
+                                          ids + start, TC_SMALL_DECODE_IDS - start);
+        if (length == SIZE_MAX) {
+            Py_DECREF(rows);
+            Py_RETURN_NONE;
+        }
+        input_offsets[i + 1] = start + length;
+    }
+    Py_DECREF(rows);
+
+    Py_BEGIN_ALLOW_THREADS
+    for (i = 0; i < count; i++) {
+        size_t start = output_offsets[i];
+        size_t length;
+        if (tc_encoder_decode_into(self->encoder, ids + input_offsets[i],
+                                   input_offsets[i + 1] - input_offsets[i],
+                                   bytes + start, sizeof(bytes) - start,
+                                   &length, NULL) != 0) {
+            break;
+        }
+        output_offsets[i + 1] = start + length;
+    }
+    Py_END_ALLOW_THREADS
+    if (i != count) {
+        Py_RETURN_NONE;
+    }
+
+    PyObject *result = PyList_New(count);
+    if (result == NULL) {
+        return NULL;
+    }
+    for (i = 0; i < count; i++) {
+        PyObject *text = PyUnicode_DecodeUTF8(
+            (const char *)bytes + output_offsets[i],
+            (Py_ssize_t)(output_offsets[i + 1] - output_offsets[i]), "replace");
+        if (text == NULL) {
+            Py_DECREF(result);
+            return NULL;
+        }
+        PyList_SET_ITEM(result, i, text);
+    }
+    return result;
+}
+#endif
+
 static PyMethodDef TcEncoder_methods[] = {
     {"encode_ordinary", (PyCFunction)TcEncoder_encode_ordinary, METH_VARARGS,
      "Encode ordinary text, treating special-token spellings as text."},
@@ -767,6 +934,10 @@ static PyMethodDef TcEncoder_methods[] = {
      "Concatenate the byte strings for a sequence of token ids."},
     {"decode_str", (PyCFunction)TcEncoder_decode_str, METH_VARARGS,
      "Decode token ids straight to str, avoiding an intermediate bytes copy."},
+#if PY_VERSION_HEX >= 0x030D0000 && !defined(Py_LIMITED_API)
+    {"decode_small_batch", (PyCFunction)TcEncoder_decode_small_batch, METH_O,
+     "Decode a small batch of ordinary token IDs to strings."},
+#endif
     {NULL, NULL, 0, NULL},
 };
 
