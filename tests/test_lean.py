@@ -139,6 +139,7 @@ def test_lean_padding_matches_saved_wordpiece_graph(tmp_path, config, pad_id, wi
     reference = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
     reference.normalizer = normalizers.BertNormalizer()
     reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
     reference.save(str(tmp_path / "tokenizer.json"))
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(config))
     texts = ["hi", "hi hi"]
@@ -197,6 +198,7 @@ def test_wordpiece_checkpoint_normalization_matches_serialized_graph(
     }
     reference = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
     reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
     if normalizer_kind.startswith("bert"):
         reference.normalizer = normalizers.BertNormalizer(
             handle_chinese_chars=(normalizer_kind == "bert-with-han")
@@ -211,6 +213,51 @@ def test_wordpiece_checkpoint_normalization_matches_serialized_graph(
     assert tokenizer.encode(text) == reference.encode(text).ids
 
 
+@pytest.mark.parametrize("pre_tokenizer", ["whitespace", "whitespace-split", "none"])
+def test_wordpiece_respects_graph_pre_tokenizer(tmp_path, pre_tokenizer):
+    vocab = {
+        "[UNK]": 0,
+        "hello": 1,
+        "!!": 2,
+        "!": 3,
+        "hello!!": 4,
+        "[CLS]": 5,
+        "[SEP]": 6,
+    }
+    reference = Tokenizer(models.WordPiece(vocab))
+    reference.pre_tokenizer = {
+        "whitespace": pre_tokenizers.Whitespace(),
+        "whitespace-split": pre_tokenizers.WhitespaceSplit(),
+        "none": None,
+    }[pre_tokenizer]
+    reference.post_processor = processors.BertProcessing(("[SEP]", 6), ("[CLS]", 5))
+    reference.decoder = decoders.WordPiece()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    texts = ["hello!!", "hello", ""]
+    expected = [item.ids for item in reference.encode_batch(texts)]
+    assert [tokenizer.encode(text) for text in texts] == expected
+    assert tokenizer(texts)["input_ids"] == expected
+
+
+@pytest.mark.parametrize("decoder", ["custom-prefix", "none", "fuse"])
+def test_wordpiece_respects_graph_decoder(tmp_path, decoder):
+    vocab = {"[UNK]": 0, "hello": 1, "##ing": 2, "@@ing": 3}
+    reference = Tokenizer(models.WordPiece(vocab))
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = {
+        "custom-prefix": decoders.WordPiece(prefix="@@"),
+        "none": None,
+        "fuse": decoders.Fuse(),
+    }[decoder]
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    for ids in ([1, 2], [1, 3], [2], []):
+        assert tokenizer.decode(ids) == reference.decode(ids)
+
+
 @pytest.mark.parametrize("max_length", [1, 2, 3, 5])
 @pytest.mark.parametrize("processor_kind", ["template", "bert"])
 def test_lean_truncation_preserves_wordpiece_boundaries(
@@ -220,6 +267,7 @@ def test_lean_truncation_preserves_wordpiece_boundaries(
     reference = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
     reference.normalizer = normalizers.BertNormalizer()
     reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
     if processor_kind == "bert":
         reference.post_processor = processors.BertProcessing(("[SEP]", 3), ("[CLS]", 2))
     else:
@@ -284,6 +332,7 @@ def test_template_uses_declared_special_ids_outside_model_vocab(tmp_path, model_
     else:
         reference = Tokenizer(models.WordPiece({"[UNK]": 0, "a": 1}, unk_token="[UNK]"))
         reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+        reference.decoder = decoders.WordPiece()
     reference.add_special_tokens(["<s>", "<x>", "</s>"])
     bos = reference.token_to_id("<s>")
     extra = reference.token_to_id("<x>")

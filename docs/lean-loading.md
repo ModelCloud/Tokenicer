@@ -68,7 +68,9 @@ current messages, configuration, and keyword arguments.
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
   CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls
   normalization, including Han character splitting through `handle_chinese_chars`.
-  WordPiece graphs with other normalizers use the serialized backend.
+  The lean path handles a BERT pre-tokenizer and a WordPiece decoder whose
+  prefix matches the model. The serialized backend handles other pre-tokenizers
+  or decoders, missing pre-tokenizers or decoders, and other normalizers.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
   the continuation prefix on the first decoded token. The processor builds its
   ID-to-token lookup once when it loads the vocabulary.

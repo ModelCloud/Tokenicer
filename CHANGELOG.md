@@ -34,6 +34,7 @@
 - Refresh the 1-1024 concurrent-request table with all eleven levels and note that above ~16 Python threads the benchmark's dispatch, not the engine, bounds wall time.
 - Add a reproducible small/medium/large speedup chart (`benchmarks/plot_speedup.py`) and refresh the encode/decode tables with raw milliseconds, decimal GB/s, `x` speedup, and percentage time reduction against tiktoken and Rust `tokenizers` 1.0rc.
 - Preserve boundary tokens from saved `BertProcessing` graphs in WordPiece encoding and truncation.
+- Honor saved WordPiece pre-tokenizer and decoder settings through the serialized backend when the lean engine cannot reproduce that pipeline.
 - Fix a native-encoder memory-safety bug: a vocabulary id of `UINT32_MAX` wrapped the decode-table size to zero and then wrote past the empty allocation (a segfault reachable from a crafted `tokenizer.json`). The encoder now rejects ids that do not fit the table.
 - Fix `tokenicer.load()` crashing on `*_token_id: null` in `tokenizer_config.json`, on a BPE merge whose result is absent from the vocabulary, and on inline `chat_template` strings (it now compiles the Jinja source stored in the config instead of requiring a `.jinja` path).
 - Read the explicit token ID lists in serialized `TemplateProcessing` declarations, including tokens outside the model vocabulary.
