@@ -28,6 +28,9 @@ typedef struct tc_cache tc_cache;
 /* Current thread's cache, created on first use.  NULL only on OOM. */
 tc_cache *tc_cache_acquire(uint64_t owner);
 
+/* Acquire the tier appropriate to the document and encoder. */
+tc_cache *tc_cache_acquire_for_text(uint64_t owner, size_t text_length);
+
 /* 1 on hit (ids copied to out), 0 on miss. */
 int tc_cache_get_on(tc_cache *cache, const uint8_t *key, size_t length,
                     uint32_t *out, size_t capacity, size_t *out_len);

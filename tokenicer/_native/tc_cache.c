@@ -6,8 +6,8 @@
  *
  * The cache starts small so a process with many short-lived request threads
  * does not pay megabytes per thread.  A thread that sees a large document
- * grows its own cache once; large-document encoding is normally a single
- * thread, so the extra memory is not multiplied by request concurrency.
+ * grows its own cache for that encoder. A switch to another encoder sizes
+ * the cache for the incoming document.
  */
 
 #include "tc_cache.h"
@@ -208,7 +208,7 @@ static int tc_cache_allocate(tc_cache *cache, uint32_t slots) {
     return 0;
 }
 
-tc_cache *tc_cache_acquire(uint64_t owner) {
+static tc_cache *tc_cache_acquire_tier(uint64_t owner, uint32_t wanted) {
     tc_cache *cache = tc_cache_thread_get();
 
     if (cache == NULL) {
@@ -216,7 +216,9 @@ tc_cache *tc_cache_acquire(uint64_t owner) {
         if (cache == NULL) {
             return NULL;
         }
-        if (tc_cache_allocate(cache, TC_CACHE_TIER0_SLOTS) != 0) {
+        if (tc_cache_allocate(cache, wanted) != 0 &&
+            (wanted == TC_CACHE_TIER0_SLOTS ||
+             tc_cache_allocate(cache, TC_CACHE_TIER0_SLOTS) != 0)) {
             free(cache);
             return NULL;
         }
@@ -228,13 +230,22 @@ tc_cache *tc_cache_acquire(uint64_t owner) {
         return cache;
     }
     if (cache->owner != owner) {
-        tc_cache_reset(cache, owner);
+        if (cache->slots != wanted && tc_cache_allocate(cache, wanted) == 0) {
+            cache->owner = owner;
+        } else {
+            tc_cache_reset(cache, owner);
+        }
+    } else if (cache->slots < wanted) {
+        (void)tc_cache_allocate(cache, wanted);
     }
     return cache;
 }
 
-void tc_cache_hint(uint64_t owner, size_t text_length) {
-    tc_cache *cache;
+tc_cache *tc_cache_acquire(uint64_t owner) {
+    return tc_cache_acquire_tier(owner, TC_CACHE_TIER0_SLOTS);
+}
+
+tc_cache *tc_cache_acquire_for_text(uint64_t owner, size_t text_length) {
     uint32_t wanted;
 
     if (text_length >= (512u << 10)) {
@@ -244,14 +255,14 @@ void tc_cache_hint(uint64_t owner, size_t text_length) {
     } else if (text_length >= (32u << 10)) {
         wanted = TC_CACHE_TIER1_SLOTS;
     } else {
-        return;
+        wanted = TC_CACHE_TIER0_SLOTS;
     }
-    cache = tc_cache_acquire(owner);
-    if (cache == NULL || cache->slots >= wanted) {
-        return;
-    }
-    if (tc_cache_allocate(cache, wanted) == 0) {
-        cache->owner = owner;
+    return tc_cache_acquire_tier(owner, wanted);
+}
+
+void tc_cache_hint(uint64_t owner, size_t text_length) {
+    if (text_length >= (32u << 10)) {
+        (void)tc_cache_acquire_for_text(owner, text_length);
     }
 }
 
