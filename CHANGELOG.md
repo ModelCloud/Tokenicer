@@ -2,6 +2,7 @@
 
 ## 0.0.31 (unreleased)
 
+- Let forked workers initialize native tokenizers while a parent thread is building the JIT extension.
 - Require PyPcre 0.8.0 so native BPE works on macOS with a PCRE2 build that lacks JIT support.
 
 - Refresh the README with the Token Fold banner and add the matching WebP logo.

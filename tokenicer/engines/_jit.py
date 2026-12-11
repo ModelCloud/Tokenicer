@@ -25,12 +25,30 @@ _lock = Lock()
 _backend = None
 _native_backend = None
 _native_failed = False
+_build_lock_fd = None
+
+
+def _after_fork():
+    global _lock, _build_lock_fd
+    _lock = Lock()
+    # A flock is shared by both copies of the open description. Closing the
+    # child's copy lets the remaining owner release it normally.
+    if _build_lock_fd is not None:
+        os.close(_build_lock_fd)
+        _build_lock_fd = None
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
 
 
 @contextmanager
 def _build_lock(path):
+    global _build_lock_fd
+    # Both builders call this under _lock.
     # Keep the inode in place so waiters and new builders lock the same file.
     fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    owner = os.getpid()
     try:
         if os.name == "nt":
             import errno
@@ -45,13 +63,21 @@ def _build_lock(path):
                     if exc.errno != errno.EACCES:
                         raise
                     time.sleep(0.05)
+            yield
         else:
             import fcntl
 
+            _build_lock_fd = fd
             fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+            try:
+                yield
+            finally:
+                if os.getpid() == owner:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
-        os.close(fd)
+        if os.getpid() == owner:
+            _build_lock_fd = None
+            os.close(fd)
 
 
 _USER_SITE_BUILDER = """
