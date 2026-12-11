@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import pickle
 
 import pytest
 from tokenizers import (
@@ -228,6 +229,39 @@ def test_decode_skips_configured_additional_special_tokens(tmp_path):
     assert tokenizer.decode(ids, skip_special_tokens=True) == reference.decode(ids)
 
 
+@pytest.mark.parametrize("versioned", [False, True])
+def test_serialized_decode_omits_wide_virtual_boundary_ids(tmp_path, versioned):
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+    reference.add_special_tokens(["<keep>"])
+    graph = json.loads(reference.to_str())
+    if not versioned:
+        graph.pop("version")
+    (tmp_path / "tokenizer.json").write_text(json.dumps(graph))
+    bos_id, pad_id = (1 << 32) + 7, (1 << 32) + 8
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "add_bos_token": True,
+                "bos_token": "<start>",
+                "bos_token_id": bos_id,
+                "pad_token": "<pad>",
+                "pad_token_id": pad_id,
+            }
+        )
+    )
+    tokenizer = load(tmp_path)
+
+    for loaded in (tokenizer, pickle.loads(pickle.dumps(tokenizer))):
+        ids = loaded(["a<keep>", "abba"], padding=True)["input_ids"][0]
+        assert ids == [bos_id, *reference.encode("a<keep>").ids, pad_id, pad_id]
+        for skip in (False, True):
+            assert loaded.decode(iter(ids), skip_special_tokens=skip) == (
+                reference.decode([100, *ids[1:-2], 101, 101], skip_special_tokens=skip)
+            )
+        with pytest.raises(OverflowError):
+            loaded.decode(iter([pad_id, pad_id + 1, 0]))
+
+
 @pytest.mark.parametrize("hashable", [False, True])
 @pytest.mark.parametrize("serialized", [False, True])
 def test_decode_skips_index_protocol_special_ids(tmp_path, hashable, serialized):
@@ -364,6 +398,32 @@ def test_sentencepiece_decode_round_trips_batch_rows(tmp_path, tensor_kind):
         assert tokenizer.decode(row) == reference.decode(ids)
         if ids:
             assert tokenizer.decode(row[0]) == reference.decode(ids[0])
+
+
+def test_sentencepiece_checkpoint_accepts_decode_iterators_after_pickle(tmp_path):
+    reference = pytest.importorskip("sentencepiece")
+    proto = ModelProto()
+    proto.trainer_spec.model_type = 2
+    proto.normalizer_spec.add_dummy_prefix = False
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    proto.pieces.add(piece="<s>", type=CONTROL)
+    proto.pieces.add(piece="</s>", type=CONTROL)
+    proto.pieces.add(piece="a", type=NORMAL)
+    proto.pieces.add(piece="<pad>", type=CONTROL)
+    model = proto.SerializeToString()
+    (tmp_path / "spiece.model").write_bytes(model)
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"add_bos_token": True, "add_eos_token": True, "pad_token": "<pad>"})
+    )
+    processor = reference.SentencePieceProcessor(model_proto=model)
+    tokenizer = load(tmp_path)
+
+    for loaded in (tokenizer, pickle.loads(pickle.dumps(tokenizer))):
+        for ids in loaded(["aaa", "a", ""], padding=True)["input_ids"]:
+            for skip in (False, True):
+                assert loaded.decode(
+                    (value for value in ids), skip_special_tokens=skip
+                ) == (processor.decode(ids))
 
 
 def test_batch_uses_saved_padding_multiple_and_skips_named_boundaries(tmp_path):

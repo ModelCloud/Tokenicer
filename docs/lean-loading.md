@@ -54,8 +54,9 @@ and 524,288 characters for automatic scheduling. With
 token names and configured padding.
 The filter reads integer-like token IDs through their `__index__` method.
 Serialized BPE and WordPiece graphs use their saved decoder's filtering
-rules for normalized added specials. Their checkpoint decoder also accepts
-one-shot ID iterators.
+rules for normalized added specials. A saved decoder omits virtual special
+IDs outside the graph's 32-bit ID range. Checkpoint decoders accept one-shot
+ID iterators, including on model-only SentencePiece checkpoints.
 
 ## What it reads
 

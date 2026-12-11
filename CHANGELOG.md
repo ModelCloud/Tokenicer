@@ -50,6 +50,7 @@
 - Validate explicit batch lengths and preserve unsigned NumPy lengths during left truncation.
 - Decode SentencePiece ID rows directly from NumPy arrays or PyTorch tensors.
 - Accept integer-like scalar IDs in SentencePiece decode and validate WordPiece IDs through the integer index protocol.
+- Accept one-shot ID iterators for model-only SentencePiece checkpoints and omit wide virtual specials when decoding through a saved graph.
 - Skip configured additional specials during decode and resolve integer-like token IDs before filtering. Honor vocabulary-only BERT added-token IDs and matching flags, the Han-splitting option, and the reference Unicode tables.
 - Match Jinja whitespace modifiers, string escapes, macro scoping, and `dictsort` behavior.
 - Preserve SentencePiece constructor defaults for `None` call options, support the `return_type` alias, and validate batch worker overrides. Respect reserved BPE pieces and leading whitespace following empty unknown pieces.
