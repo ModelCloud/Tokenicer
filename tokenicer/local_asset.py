@@ -46,8 +46,8 @@ class _SerializedTokenizer:
     def __init__(self, backend):
         self._backend = backend
 
-    def encode(self, text: str, *, add_special_tokens: bool = True) -> list[int]:
-        return self._backend.encode(text, add_special_tokens=add_special_tokens).ids
+    def encode(self, text: str, *, special_tokens: bool = True) -> list[int]:
+        return self._backend.encode(text, add_special_tokens=special_tokens).ids
 
     def decode(self, ids: list[int], *, skip_special_tokens: bool = False) -> str:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)

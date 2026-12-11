@@ -38,7 +38,7 @@ runtime = import_module(package)
 loader = getattr(runtime, 'load_serialized', None) or runtime.load
 tokenizer = loader(sys.argv[1])
 assert tokenizer.encode('one') == [1, 2]
-assert tokenizer.encode('one', add_special_tokens=False) == [2]
+assert tokenizer.encode('one', special_tokens=False) == [2]
 assert tokenizer.decode([1, 2]) == '<s>one'
 assert tokenizer.decode([1, 2], skip_special_tokens=True) == 'one'
 """, str(asset), "tokenicer"], check=True)
