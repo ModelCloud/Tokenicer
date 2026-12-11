@@ -277,7 +277,10 @@ outside the unsigned 32-bit range and identifies an unknown in-range ID in
 tokens through its Python decoder. Construction rejects vocabularies with
 duplicate emitted IDs. Each parallel batch carries the failing worker's
 missing span back to the caller. Segmented batches reuse their output arena
-for the piece plan, worker output, and final compaction.
+for the piece plan, worker output, and final compaction. They plan only the
+nonempty rows and hold run counts in the unpublished result. Document workers
+use local views of the ID arena and record each result length directly in
+its output slot.
 
 ### Long-context benchmark
 

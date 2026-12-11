@@ -62,6 +62,7 @@
 - Split native worker runs by matched bytes as well as piece count to parallelize batches with fewer long pieces.
 - Shrink substantially oversized native batch result buffers after encoding. Accept NULL text pointers for zero-length C ABI batch items in every batch path.
 - Base native batch fan-out on nonempty rows and skip worker setup for all-empty batches.
+- Reuse native batch result metadata during encoding to bound temporary row storage in sparse batches.
 - Defer BPE worker discovery until a batch needs automatic parallelism.
 - Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.
 - Match checkpoint BPE splits, added-token options, unknown-token rules, whole-piece lookup, and decoder stages. Preserve WordPiece added-token rules and BERT Unicode normalization.

@@ -910,6 +910,49 @@ def test_empty_abi_rows_do_not_inflate_worker_selection(probe, shape):
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize("length", [256, 65536], ids=["per-row", "segmented"])
+@pytest.mark.skipif(
+    sys.platform not in {"darwin", "linux"}, reason="needs process RSS accounting"
+)
+def test_sparse_abi_batch_peak_is_bounded_by_output_metadata(probe, length):
+    script = textwrap.dedent(
+        """
+        import resource
+        import sys
+
+        import _tokenicer_abi_probe as probe
+        import tokenicer
+
+        capsule = tokenicer.abi()
+        document = b"a" * int(sys.argv[1])
+
+        def peak_rss():
+            value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            return value * 1024 if sys.platform == "linux" else value
+
+        before = peak_rss()
+        assert probe.batch_work(capsule, document, 1_000_000)
+        print(peak_rss() - before)
+        """
+    )
+    root = Path(__file__).resolve().parent.parent
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join((str(Path(probe.__file__).parent), str(root)))
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(length)],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    # The result needs about 16 MiB of row metadata on 64-bit systems.
+    # Leave room for the input-sized ID arena, planning and allocator overhead.
+    assert int(result.stdout) < 28 * 1024 * 1024
+
+
 @pytest.mark.parametrize("single_piece", [False, True])
 def test_abi_scalar_output_does_not_reserve_one_id_per_input_byte(probe, single_piece):
     document = b"a" * (2 * 1024 * 1024)
