@@ -193,7 +193,10 @@ def test_checkpoint_directory_reads_sole_declared_versioned_graph(
 
 
 @pytest.mark.parametrize("model_type", ["wordpiece", "wordlevel"])
-@pytest.mark.parametrize("extras", [["[USER]"], {"user_token": {"content": "[USER]"}}])
+@pytest.mark.parametrize(
+    "extras",
+    [["[USER]"], {"user_token": {"content": "[USER]", "single_word": True}}],
+)
 @pytest.mark.parametrize("ordinary", [None, "graph", "config"])
 def test_saved_graph_respects_configured_extra_special_tokens(
     tmp_path, model_type, extras, ordinary
@@ -217,11 +220,16 @@ def test_saved_graph_respects_configured_extra_special_tokens(
         config["added_tokens_decoder"] = {"1": {"content": "[USER]", "special": False}}
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(config), encoding="utf-8")
     if ordinary is None:
-        reference.add_special_tokens(["[USER]"])
+        reference.add_special_tokens(
+            [AddedToken("[USER]", single_word=isinstance(extras, dict), special=True)]
+        )
 
     for path in (tmp_path, graph_path, alternate_path):
         tokenizer = load(path)
         assert tokenizer.encode("a") == [2]
+        if model_type == "wordpiece":
+            for text in ("a [USER] a", "a[USER]a", "é [USER] a"):
+                assert tokenizer.encode(text) == reference.encode(text).ids
         for skip in (True, False):
             assert tokenizer.decode(
                 [1, 2], skip_special_tokens=skip

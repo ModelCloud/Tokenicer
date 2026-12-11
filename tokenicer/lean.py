@@ -207,6 +207,34 @@ def _special_tokens(graph: dict[str, Any], config: dict[str, Any]) -> dict[str, 
     return {token: token_id for token, token_id in special.items() if token_id >= 0}
 
 
+def _graph_extra_special_tokens(
+    graph: dict[str, Any], config: dict[str, Any], *, only_undeclared: bool = False
+) -> Iterable[tuple[str, Any]]:
+    entries = config.get("extra_special_tokens")
+    if isinstance(entries, dict):
+        entries = tuple(entries.values())
+    if not isinstance(entries, (list, tuple)) or not entries:
+        return
+
+    added_tokens = graph.get("added_tokens", ())
+    configured = config.get("added_tokens_decoder")
+    if isinstance(configured, dict):
+        added_tokens = (*added_tokens, *configured.values())
+    declared_special = {
+        token: bool(entry.get("special"))
+        for entry in added_tokens
+        if isinstance(entry, dict) and isinstance(token := _token_content(entry), str)
+    }
+    for entry in entries:
+        token = _token_content(entry)
+        if not isinstance(token, str) or not token:
+            continue
+        if only_undeclared and token in declared_special:
+            continue
+        if declared_special.get(token, True):
+            yield token, entry
+
+
 class _ByteLevelPrefixEncoding(Encoding):
     """Apply standalone ByteLevel prefixing to each ordinary text segment."""
 
@@ -1106,29 +1134,8 @@ class LeanTokenizer:
         return self._lookup_token_id(token) if isinstance(token, str) else None
 
     def _add_graph_extra_special_ids(self, graph: dict[str, Any]) -> None:
-        entries = self.config.get("extra_special_tokens")
-        if isinstance(entries, dict):
-            entries = tuple(entries.values())
-        if not isinstance(entries, (list, tuple)) or not entries:
-            return
-
-        added_tokens = graph.get("added_tokens", ())
-        configured = self.config.get("added_tokens_decoder")
-        if isinstance(configured, dict):
-            added_tokens = (*added_tokens, *configured.values())
-        declared_special = {
-            token: bool(entry.get("special"))
-            for entry in added_tokens
-            if isinstance(entry, dict)
-            and isinstance(token := _token_content(entry), str)
-        }
-        for entry in entries:
-            token = _token_content(entry)
-            if (
-                isinstance(token, str)
-                and declared_special.get(token, True)
-                and (token_id := self._lookup_token_id(token)) is not None
-            ):
+        for token, _entry in _graph_extra_special_tokens(graph, self.config):
+            if (token_id := self._lookup_token_id(token)) is not None:
                 self._special_ids.add(token_id)
 
     def _lookup_token_id(self, token: str) -> int | None:
@@ -1633,8 +1640,19 @@ def load(
     vocab_pad_id = None
     wordpiece_roles = None
     processor_type = (graph.get("post_processor") or {}).get("type")
-    if processor_type == "Sequence":
+    wordpiece_extras = {}
+    if model_type == "WordPiece":
+        wordpiece_extras = {
+            token: entry if isinstance(entry, dict) else {}
+            for token, entry in _graph_extra_special_tokens(
+                graph, config, only_undeclared=True
+            )
+            if token in json_vocab
+        }
+    if processor_type == "Sequence" or wordpiece_extras:
         backend = _load_serialized_content(graph, content)
+        if wordpiece_extras:
+            backend._register_special_tokens(wordpiece_extras)
         normalizer = None
     elif legacy_qwen:
         from .local_asset import load_qwen_bpe
