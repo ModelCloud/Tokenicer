@@ -16,6 +16,12 @@ text = tokenizer.decode(ids)
 batch = tokenizer(["Hello", "How are you?"], padding=True)
 ```
 
+For lean tokenizers, `padding=True` pads to the longest sequence in the
+batch. Use `padding="max_length", max_length=128` to pad shorter sequences
+to 128 tokens. Also pass `truncation=True` to limit longer sequences.
+The padding ID comes from `pad_token_id` or the checkpoint vocabulary entry
+named by `pad_token`. The attention mask marks inserted padding with zeros.
+
 ## What it reads
 
 - `tokenizer.json`: the BPE, WordPiece, or Unigram model, merge list or
