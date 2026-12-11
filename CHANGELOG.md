@@ -30,7 +30,7 @@
 - Accept integer index objects such as NumPy scalar IDs in native decoding.
 - Reject out-of-range IDs during native decoding and report unknown IDs by value.
 - Accept compiler arguments in `CC` for native JIT builds and fall back to the normal build when a testing override has an unsupported extension filename.
-- Make dependencies from the enabled Python user site available to both isolated JIT builders.
+- Make dependencies from the enabled Python user site and target-directory installations available to both isolated JIT builders. Make both Windows JIT builds usable by linking the native engine with the CPython import library and shortening Cython's generated paths.
 - Honor the saved left and right flags on Strip normalizers.
 - Expose `tokenicer.chat_template.parse(source)` for static template inspection and `renderer_fingerprint()` for cache keys. Fix `lstrip_blocks` stripping a space before a mid-line block tag.
 - Keep batching and chat on serialized and legacy Qwen loaders, apply composed post-processors, and read the model configuration padding ID.
