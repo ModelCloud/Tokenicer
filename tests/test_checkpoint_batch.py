@@ -241,6 +241,33 @@ def test_sentencepiece_only_padding_precedence(
     }
 
 
+@pytest.mark.parametrize("tensor_kind", ["numpy", "torch"])
+def test_sentencepiece_decode_round_trips_batch_rows(tmp_path, tensor_kind):
+    pytest.importorskip("numpy")
+    sentencepiece = pytest.importorskip("sentencepiece")
+    torch = pytest.importorskip("torch") if tensor_kind == "torch" else None
+    proto = ModelProto()
+    proto.trainer_spec.model_type = 2
+    proto.normalizer_spec.add_dummy_prefix = False
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    proto.pieces.add(piece="<s>", type=CONTROL)
+    proto.pieces.add(piece="</s>", type=CONTROL)
+    proto.pieces.add(piece="a", type=NORMAL)
+    proto.pieces.add(piece="b", type=NORMAL)
+    model = proto.SerializeToString()
+    (tmp_path / "spiece.model").write_bytes(model)
+    reference = sentencepiece.SentencePieceProcessor(model_proto=model)
+    tokenizer = load(tmp_path)
+
+    for text in ("ab", "", "x"):
+        row = tokenizer(text, return_tensors="np")["input_ids"][0]
+        ids = row.tolist()
+        assert ids == reference.encode(text)
+        if torch is not None:
+            row = torch.tensor(ids, dtype=torch.int64)
+        assert tokenizer.decode(row) == reference.decode(ids)
+
+
 def test_batch_uses_saved_padding_multiple_and_skips_named_boundaries(tmp_path):
     ref = _wordpiece(tmp_path, {"cls_token": "[CLS]", "sep_token": "[SEP]"})
     ref.post_processor = processors.BertProcessing(("[SEP]", 4), ("[CLS]", 3))

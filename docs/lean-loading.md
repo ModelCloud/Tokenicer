@@ -36,6 +36,7 @@ When omitted, `max_length` uses a finite checkpoint `model_max_length` for
 `truncation=True` uses the maximum saved in `tokenizer.json`. Padding honors a saved
 `pad_to_multiple_of`, and `padding="do_not_pad"` leaves rows untouched.
 `return_tensors="np"` produces integer NumPy arrays. The default returns lists.
+Pass one `input_ids` row directly to `decode()` to read its text.
 
 Eligible BPE and SentencePiece batches use their engine's batch path with the
 thread count from `RuntimeConfig`. With `skip_special_tokens=True`, decoding
