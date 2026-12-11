@@ -345,26 +345,44 @@ def _sentencepiece_bpe_encoding(
     )
 
 
-def _wordpiece_post_processor(graph: dict[str, Any], vocab: dict[str, int]):
-    node = graph.get("post_processor")
-    if not isinstance(node, dict) or node.get("type") != "TemplateProcessing":
-        return None
+def _template_post_processor(node: dict[str, Any], vocab: dict[str, int]):
     single = node.get("single")
     if not isinstance(single, list):
         return None
+    special_tokens = node.get("special_tokens")
+    if not isinstance(special_tokens, dict):
+        special_tokens = {}
+
+    steps: list[tuple[int, ...] | None] = []
+    for entry in single:
+        if not isinstance(entry, dict):
+            continue
+        if "SpecialToken" in entry:
+            value = entry["SpecialToken"].get("id")
+            if isinstance(value, int):
+                steps.append((value,))
+            elif isinstance(value, str):
+                descriptor = special_tokens.get(value)
+                if isinstance(descriptor, dict) and isinstance(
+                    token_ids := descriptor.get("ids"), list
+                ):
+                    if any(
+                        type(token_id) is not int or token_id < 0
+                        for token_id in token_ids
+                    ):
+                        raise ValueError(
+                            "Tokenicer: template special token IDs must be nonnegative integers"
+                        )
+                    steps.append(tuple(token_ids))
+                elif value in vocab:
+                    steps.append((vocab[value],))
+        elif "Sequence" in entry:
+            steps.append(None)
 
     def post_process(ids: list[int]) -> list[int]:
         output: list[int] = []
-        for entry in single:
-            if not isinstance(entry, dict):
-                continue
-            if "SpecialToken" in entry:
-                token = entry["SpecialToken"].get("id")
-                token_id = vocab.get(str(token))
-                if token_id is not None:
-                    output.append(token_id)
-            elif "Sequence" in entry:
-                output.extend(ids)
+        for step in steps:
+            output.extend(ids if step is None else step)
         return output
 
     return post_process
@@ -391,26 +409,7 @@ def _post_processor(graph: dict[str, Any], vocab: dict[str, int] | None = None):
         return None
     kind = node.get("type")
     if kind == "TemplateProcessing":
-        single = node.get("single")
-        if not isinstance(single, list):
-            return None
-
-        def template(ids: list[int]) -> list[int]:
-            output: list[int] = []
-            for entry in single:
-                if not isinstance(entry, dict):
-                    continue
-                if "SpecialToken" in entry:
-                    value = entry["SpecialToken"].get("id")
-                    if isinstance(value, int):
-                        output.append(value)
-                    elif isinstance(value, str) and value in vocab:
-                        output.append(vocab[value])
-                elif "Sequence" in entry:
-                    output.extend(ids)
-            return output
-
-        return template
+        return _template_post_processor(node, vocab)
     if kind == "RobertaProcessing":
         cls = node.get("cls")
         sep = node.get("sep")
@@ -475,6 +474,7 @@ def _wordpiece_encoding(
     bert_defaults = bool(normalizer)
     special = _special_tokens(graph, config)
     decoder = graph.get("decoder") or {}
+    post_processor = graph.get("post_processor")
     return WordPieceProcessor(
         vocab,
         unk_token=str(model.get("unk_token", "[UNK]")),
@@ -487,7 +487,12 @@ def _wordpiece_encoding(
             normalizer.get("handle_chinese_chars", bert_defaults)
         ),
         special_tokens=special,
-        post_processor=_wordpiece_post_processor(graph, vocab),
+        post_processor=(
+            _template_post_processor(post_processor, vocab)
+            if isinstance(post_processor, dict)
+            and post_processor.get("type") == "TemplateProcessing"
+            else None
+        ),
         cleanup=bool(decoder.get("cleanup", True)),
     )
 

@@ -22,6 +22,7 @@
 - Add a reproducible small/medium/large speedup chart (`benchmarks/plot_speedup.py`) and refresh the encode/decode tables with raw milliseconds, decimal GB/s, `x` speedup, and percentage time reduction against tiktoken and Rust `tokenizers` 1.0rc.
 - Fix a native-encoder memory-safety bug: a vocabulary id of `UINT32_MAX` wrapped the decode-table size to zero and then wrote past the empty allocation (a segfault reachable from a crafted `tokenizer.json`). The encoder now rejects ids that do not fit the table.
 - Fix `tokenicer.load()` crashing on `*_token_id: null` in `tokenizer_config.json`, on a BPE merge whose result is absent from the vocabulary, and on inline `chat_template` strings (it now compiles the Jinja source stored in the config instead of requiring a `.jinja` path).
+- Read the explicit token ID lists in serialized `TemplateProcessing` declarations, including tokens outside the model vocabulary.
 - Reserve room for checkpoint template tokens when truncating lean batches, preserving required separators and other boundary tokens.
 - Fix `encode_single_token()` returning the merge rank instead of the emitted token id when the two differ, and WordPiece decode missing the reference `n't` / `'m` / `'s` / `'ve` / `'re` cleanup.
 - Prefer the SentencePiece engine when `byte_fallback` is set and a `tokenizer.model` exists, so Gemma/GRMR-style checkpoints load instead of raising a missing-byte `KeyError`.
