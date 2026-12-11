@@ -389,8 +389,10 @@ class Encoding:
         # Kimi's vocabulary uses Rust-style class intersection
         # (``[\p{Lu}&&[^\p{Han}]]``), which is rewritten for PCRE2.
         self._pat = pcre.compile(translated)
+        # Older PyPcre can report JIT for a pattern with (*NO_JIT), even
+        # though the engine interprets it.
         self._native_scan_is_linear = (
-            self._pat.jit
+            (self._pat.jit and "(*NO_JIT)" not in translated)
             or translated in _FULL_COVERAGE_SPLITS
             or _pypcre_streaming_is_linear()
         )

@@ -206,11 +206,10 @@ def test_generic_native_streaming_checks_pypcre_version(monkeypatch, version, ex
     monkeypatch.setattr(pcre, "__version__", version)
     encoding = Encoding(
         "generic-interpreted",
-        pat_str=r"(*NO_JIT)\S+|\s+",
+        pat_str=r"(*UTF)(*NO_JIT)\S+|\s+",
         mergeable_ranks={b"a": 0, b" ": 1},
         special_tokens={},
     )
-    assert not encoding._pat.jit
     assert encoding._native_scan_is_linear is expected
     assert encoding.encode_ordinary("a " * 4096) == [0, 1] * 4096
 
