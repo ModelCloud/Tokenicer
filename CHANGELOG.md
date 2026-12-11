@@ -5,6 +5,7 @@
 - Grow the native BPE piece cache under pressure and retain warm entries across batches of medium and large documents.
 - Reduce shared Python integer reference-count contention during concurrent encoding on free-threaded CPython.
 - Decode short ordinary-token batches with one native call on CPython 3.13 and newer.
+- Extend native serial decoding to typical 8 KiB batches and skip ID collection when a batch exceeds the native budget.
 
 ## 0.1.0
 
