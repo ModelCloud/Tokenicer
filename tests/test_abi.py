@@ -370,6 +370,8 @@ def probe(tmp_path_factory):
         "-o",
         str(target),
     ]
+    if sys.platform == "darwin":
+        command.extend(["-undefined", "dynamic_lookup"])
     result = subprocess.run(command, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     sys.path.insert(0, str(build))
