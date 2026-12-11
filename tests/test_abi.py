@@ -457,6 +457,40 @@ def probe(tmp_path_factory):
         sys.modules.pop("_tokenicer_abi_probe", None)
 
 
+@pytest.mark.parametrize(
+    ("tokens", "ranks", "texts", "expected"),
+    [
+        ([b"a"], [2**32 - 1], ["a", "aaaa", "aaaaa"], [[0], [0] * 4, [0] * 5]),
+        (
+            [b"a", b"aa"],
+            [0, 2**32 - 1],
+            ["aaa", "aaaa", "aaaaa"],
+            [[1, 0], [1, 1], [1, 1, 0]],
+        ),
+    ],
+    ids=["single-byte-rank", "merge-rank"],
+)
+def test_abi_maximum_rank_is_valid(probe, tokens, ranks, texts, expected):
+    blob = b"".join(tokens)
+    offsets = [0]
+    for token in tokens:
+        offsets.append(offsets[-1] + len(token))
+
+    single, batch, decoded = probe.roundtrip(
+        tokenicer.abi(),
+        "a+",
+        blob,
+        array.array("I", offsets).tobytes(),
+        array.array("I", ranks).tobytes(),
+        array.array("I", range(len(tokens))).tobytes(),
+        texts,
+        1,
+    )
+
+    assert single == batch == expected
+    assert decoded == texts
+
+
 def _vocabulary():
     ranks = {b"a": 0, b"b": 1, b"ab": 2, b" ": 3}
     blob = b"".join(ranks)

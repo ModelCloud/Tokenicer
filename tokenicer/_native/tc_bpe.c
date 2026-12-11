@@ -267,7 +267,7 @@ static int tc_bpe_encode_short(const tc_bpe *table, const uint8_t *piece,
         ends[i] = (uint32_t)(i + 1);
     }
     for (;;) {
-        uint32_t best = TC_NO_RANK;
+        uint64_t best = (uint64_t)UINT32_MAX + 1;
         size_t best_index = (size_t)-1;
         for (i = 0; i + 1 < count; i++) {
             uint32_t index;
@@ -310,7 +310,6 @@ typedef struct {
     uint32_t end;
     uint32_t version;
     uint32_t index;
-    uint32_t rank;
     uint32_t pair_rank;
 } tc_node;
 
@@ -437,12 +436,8 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
         nodes[i].end = (uint32_t)(i + 1);
         nodes[i].version = 0;
         nodes[i].pair_rank = TC_NO_RANK;
+        (void)tc_rank_span(table, piece + i, 1, &index);
         nodes[i].index = index;
-        nodes[i].rank = TC_NO_RANK;
-        if (tc_rank_span(table, piece + i, 1, &index)) {
-            nodes[i].index = index;
-            nodes[i].rank = table->ranks[index];
-        }
     }
 
     heap.items = entries;
@@ -463,7 +458,6 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
         int32_t right_index;
         tc_node *right;
         uint32_t pair_index;
-        uint32_t pair_rank;
 
         if (entry.node < 0 || (size_t)entry.node >= length) {
             continue;
@@ -480,7 +474,6 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
             table->ranks[pair_index] != entry.rank) {
             continue;
         }
-        pair_rank = table->ranks[pair_index];
 
         left->end = right->end;
         left->next = right->next;
@@ -491,7 +484,6 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
         right->prev = TC_NO_NODE;
         left->version++;
         left->index = pair_index;
-        left->rank = pair_rank;
         left->pair_rank = TC_NO_RANK;
 
         if (left->prev != TC_NO_NODE) {
@@ -521,7 +513,7 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
         int32_t cursor = 0;
         while (cursor != TC_NO_NODE) {
             tc_node *node = &nodes[cursor];
-            if (node->rank == TC_NO_RANK) {
+            if (node->index == TC_NO_INDEX) {
                 tc_set_missing(piece + node->start,
                                (size_t)(node->end - node->start));
                 if (allocated) {
