@@ -321,7 +321,10 @@ missing span back to the caller. Segmented batches reuse their output arena
 for the piece plan, worker output, and final compaction. They plan only the
 nonempty rows and hold run counts in the unpublished result. Document workers
 use local views of the ID arena and record each result length directly in
-its output slot.
+its output slot. The C ABI returns compact, contiguous storage. Python
+batch encoding reads the offsets and counts of the temporary rows directly.
+This lets the Python binding avoid a final cross-row copy and shrink before
+creating the ID lists.
 
 ### Long-context benchmark
 

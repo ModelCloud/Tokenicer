@@ -420,6 +420,7 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     tc_batch batch;
     const tc_batch_id_cache *batch_cache = NULL;
     uint32_t shared_count;
+    size_t total_ids = 0;
 #ifdef Py_GIL_DISABLED
     tc_batch_id_cache local_cache;
     tc_batch_id_slot local[TC_BATCH_ID_SLOTS];
@@ -468,8 +469,8 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
         lengths[index] = (size_t)length;
     }
     Py_BEGIN_ALLOW_THREADS
-    status = tc_encode_batch(self->encoder, texts, lengths, (size_t)count,
-                             threads, &batch);
+    status = tc_encode_batch_rows(self->encoder, texts, lengths, (size_t)count,
+                                  threads, &batch);
     Py_END_ALLOW_THREADS
     if (status != 0) {
         tc_error_from_code(status);
@@ -480,10 +481,15 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
         tc_batch_free(&batch);
         goto done;
     }
-    shared_count = tc_id_cache_count(self, batch.offsets[count]);
 #ifdef Py_GIL_DISABLED
-    if (shared_count == 0 && batch.offsets[count] >= 4 * TC_BATCH_ID_SLOTS) {
-        if (batch.offsets[count] >= 2 * TC_LARGE_BATCH_ID_SLOTS) {
+    for (index = 0; index < count; index++) {
+        total_ids += batch.counts[index];
+    }
+#endif
+    shared_count = tc_id_cache_count(self, total_ids);
+#ifdef Py_GIL_DISABLED
+    if (shared_count == 0 && total_ids >= 4 * TC_BATCH_ID_SLOTS) {
+        if (total_ids >= 2 * TC_LARGE_BATCH_ID_SLOTS) {
             heap_cache = calloc(TC_LARGE_BATCH_ID_SLOTS, sizeof(*heap_cache));
         }
         if (heap_cache != NULL) {
