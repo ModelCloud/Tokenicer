@@ -666,6 +666,57 @@ _PROBE = textwrap.dedent(
                              (unsigned long long)capacity);
     }
 
+    static PyObject *probe_merged_piece_storage(PyObject *self, PyObject *args) {
+        PyObject *capsule;
+        const char *document;
+        Py_ssize_t length;
+        int seeded;
+        const uint8_t vocabulary[] = "aaaaaaaaaaaaaaa";
+        const uint32_t offsets[] = {0, 1, 3, 7, 15};
+        const uint32_t ranks[] = {0, 1, 2, 3};
+        const uint32_t ids[] = {17, 19, 21, 23};
+        tokenicer_buffer out = {0};
+
+        (void)self;
+        if (!PyArg_ParseTuple(args, "Oy#p", &capsule, &document, &length, &seeded)) {
+            return NULL;
+        }
+        const TokenicerApi *api = get_api(capsule);
+        if (api == NULL) {
+            return NULL;
+        }
+        tokenicer_encoder *encoder = api->create(
+            ".+", 2, vocabulary, sizeof(vocabulary) - 1,
+            offsets, 4, ranks, ids, NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
+            return NULL;
+        }
+
+        int result = 0;
+        int valid = 0;
+        size_t capacity;
+        Py_BEGIN_ALLOW_THREADS
+        if (seeded) {
+            result = api->encode_single_piece(encoder, vocabulary, 1, &out);
+        }
+        if (result == 0) {
+            result = api->encode_single_piece(
+                encoder, (const uint8_t *)document, (size_t)length, &out);
+        }
+        if (result == 0) {
+            valid = out.length == (size_t)length / 8 + (size_t)seeded;
+            for (size_t index = 0; valid && index < out.length; ++index) {
+                valid = out.ids[index] == ids[seeded && index == 0 ? 0 : 3];
+            }
+        }
+        capacity = out.capacity;
+        api->buffer_free(&out);
+        api->destroy(encoder);
+        Py_END_ALLOW_THREADS
+        return Py_BuildValue("(iiK)", result, valid, (unsigned long long)capacity);
+    }
+
     static PyObject *probe_table(PyObject *self, PyObject *ignored) {
         PyObject *module = PyImport_ImportModule("tokenicer");
         PyObject *capsule;
@@ -706,6 +757,7 @@ _PROBE = textwrap.dedent(
         {"table", probe_table, METH_NOARGS, "table completeness"},
         {"batch_storage", probe_batch_storage, METH_VARARGS, "batch output ownership"},
         {"batch_work", probe_batch_work, METH_VARARGS, "batch worker selection"},
+        {"merged_piece_storage", probe_merged_piece_storage, METH_VARARGS, "merged piece storage"},
         {"scalar_storage", probe_scalar_storage, METH_VARARGS, "scalar buffer ownership"},
         {"piece_encoder", probe_piece_encoder, METH_O, "create encoder"},
         {"piece", probe_piece, METH_VARARGS, "encode two pre-split pieces"},
@@ -1026,6 +1078,17 @@ def test_abi_short_exact_pieces_need_only_small_output_storage(probe):
     assert status == 0
     assert valid and rollback
     assert capacity <= 64
+
+
+@pytest.mark.parametrize("seeded", [False, True])
+def test_abi_large_merged_piece_owns_compact_storage(probe, seeded):
+    document = b"a" * (256 * 1024)
+    status, valid, capacity = probe.merged_piece_storage(
+        tokenicer.abi(), document, seeded
+    )
+    assert status == 0
+    assert valid
+    assert len(document) // 8 + seeded <= capacity <= len(document) // 4
 
 
 def test_abi_encodes_pre_split_pieces(probe):

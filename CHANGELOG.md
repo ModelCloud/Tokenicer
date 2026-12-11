@@ -123,6 +123,7 @@
 - Preserve the caller’s C ABI encode buffer and its existing IDs if encoding fails.
 - Grow large C ABI scalar outputs as pieces are emitted and reserve one ID for a large exact pre-split token.
 - Use bounded stack staging for short pre-split C ABI results when the caller's spare capacity is below the input byte count.
+- Compact substantially oversized C ABI result buffers after merging large pre-split pieces.
 - **C ABI version change:** append `encode_single_piece` in ABI v2 for BPE encoding a pre-split byte sequence. The v1 table prefix stays compatible. Consumers with an exact version check must accept v2.
 - Correct the C ABI examples to use `tokenicer.abi()` and provide the documented terminal zero offset in successful empty batches.
 - Report missing configured chat template files and accept unhashable compiler callables.
