@@ -9,9 +9,15 @@ on:
       - '.github/scripts/check_release.py'
       - '.github/workflows/release.yml'
       - 'tests/standalone_native_wheel_smoke.py'
+      - 'CHANGELOG.md'
+      - 'LICENSE*'
+      - 'README.md'
+      - 'docs/**'
+      - 'tokenicer/**'
       - 'MANIFEST.in'
       - 'pyproject.toml'
       - 'requirements.txt'
+      - 'setup.cfg'
       - 'setup.py'
   workflow_dispatch:
     inputs:
