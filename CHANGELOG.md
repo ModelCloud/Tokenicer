@@ -57,6 +57,7 @@
 - PyPcre ABI 2 also caches up to four per-thread match states keyed by pattern id, so a thread serving several tokenizers no longer rebuilds match data and JIT stacks on every pattern switch.
 - Skip normalization for WordPiece graphs without a normalizer, respect the BERT normalizer’s Han character setting, and use the serialized backend for other normalizers.
 - Reuse the WordPiece decode lookup across calls, retain special tokens by default, and preserve the continuation prefix on the first decoded token.
+- **Breaking:** SentencePiece metadata accessors now raise `IndexError` for out-of-range token IDs, including negative IDs.
 
 ## 0.0.29 (unreleased)
 

@@ -18,7 +18,7 @@ jobs:
         run: |
           python -I -c "from importlib.util import find_spec; assert all(find_spec(p) is None for p in ('sentencepiece', 'tiktoken', 'transformers'))"
           python -I -c "from importlib.metadata import distributions; assert 'protobuf' not in {d.metadata['Name'].lower() for d in distributions()}"
-          python -Im pytest -q tests/test_native_engine.py tests/test_lean.py tests/test_cache_import_scope.py
+          python -Im pytest -q tests/test_native_engine.py tests/test_lean.py tests/test_sentencepiece.py tests/test_cache_import_scope.py
 
   corpus-accuracy:
     runs-on: ubuntu-latest
