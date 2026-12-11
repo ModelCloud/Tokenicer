@@ -30,7 +30,7 @@ auditable renderer with a hard boundary:
 | --- | --- |
 | `{{ expr }}` | names, attributes, items, slices, calls, literals |
 | `{% if %} / {% elif %} / {% else %}` | |
-| `{% for %}` | tuple targets, `{% else %}`, filtered form, `break`/`continue` |
+| `{% for %}` | tuple targets, `{% else %}`, filtered form, `break`/`continue`. An undefined source is empty. Defined noniterable values raise `TypeError`. Tuple targets require a value for each name. |
 | `{% set %}` | plain names and `namespace` attributes |
 | `{% macro %}` | positional and keyword arguments, defaults, lexical scope |
 | `{% generation %}` | renders its body |
@@ -51,6 +51,11 @@ Filters: `tojson`, `default`, `trim`, `length`, `string`, `safe`, `upper`,
 
 `dictsort` sorts case-insensitively by default and accepts `case_sensitive`,
 `by` (`"key"` or `"value"`), and `reverse`.
+
+`round` accepts `precision` and `method` (`common`, `ceil`, or `floor`).
+`sum` accepts an `attribute` and a `start` value. `min` and `max` accept
+`case_sensitive` and `attribute`, and return undefined for empty input.
+`namespace` accepts a mapping followed by keyword overrides.
 
 Tests: `defined`, `undefined`, `none`, `string`, `number`, `integer`, `float`,
 `boolean`, `mapping`, `sequence`, `iterable`, `callable`, `true`, `false`,

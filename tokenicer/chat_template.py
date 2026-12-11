@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from html import escape as html_escape
+from math import ceil, floor
 from weakref import WeakSet
 
 
@@ -35,6 +36,9 @@ class _Undefined:
 
     def __bool__(self):
         return False
+
+    def __iter__(self):
+        return iter(())
 
     def __repr__(self):
         return "Undefined"
@@ -1021,6 +1025,44 @@ def _filter_unique(value, case_sensitive=False, attribute=None):
     return result
 
 
+def _filter_round(value, precision=0, method="common"):
+    if method == "common":
+        return round(value, precision)
+    if method not in ("ceil", "floor"):
+        raise TemplateError("round method must be common, ceil, or floor")
+    factor = 10**precision
+    operation = ceil if method == "ceil" else floor
+    return operation(value * factor) / factor
+
+
+def _filter_sum(value, attribute=None, start=0):
+    if attribute is not None:
+        path = _attribute_path(attribute)
+        value = (_attribute_value(item, path) for item in value)
+    return sum(value, start)
+
+
+def _filter_extreme(operation, value, case_sensitive=False, attribute=None):
+    path = _attribute_path(attribute)
+
+    def key(item):
+        field = _attribute_value(item, path)
+        return field.lower() if not case_sensitive and isinstance(field, str) else field
+
+    return operation(value, key=key, default=UNDEFINED)
+
+
+def _filter_reverse(value):
+    if isinstance(value, str):
+        return value[::-1]
+    try:
+        return list(reversed(value))
+    except TypeError:
+        items = list(value)
+        items.reverse()
+        return items
+
+
 def _filter_escape(value):
     if type(value) is _SafeText:
         return value
@@ -1071,13 +1113,15 @@ _FILTERS = {
     "int": _filter_int,
     "float": _filter_float,
     "abs": abs,
-    "round": round,
-    "sum": sum,
-    "min": min,
-    "max": max,
-    "reverse": lambda value: (
-        value[::-1] if isinstance(value, str) else list(reversed(value))
+    "round": _filter_round,
+    "sum": _filter_sum,
+    "min": lambda value, case_sensitive=False, attribute=None: _filter_extreme(
+        min, value, case_sensitive, attribute
     ),
+    "max": lambda value, case_sensitive=False, attribute=None: _filter_extreme(
+        max, value, case_sensitive, attribute
+    ),
+    "reverse": _filter_reverse,
     "sort": _filter_sort,
     "unique": _filter_unique,
     "items": lambda value: [] if value is UNDEFINED else list(value.items()),
@@ -1095,17 +1139,21 @@ def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _is_sequence(value):
+    return type(value) in (dict, list, tuple, str, _SafeText, range, _Undefined)
+
+
 _TESTS = {
     "defined": lambda value: value is not UNDEFINED,
     "undefined": lambda value: value is UNDEFINED,
     "none": lambda value: value is None,
     "string": lambda value: isinstance(value, str),
-    "number": _is_number,
+    "number": lambda value: isinstance(value, (int, float)),
     "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
     "float": lambda value: isinstance(value, float),
     "boolean": lambda value: isinstance(value, bool),
     "mapping": lambda value: isinstance(value, dict),
-    "sequence": lambda value: isinstance(value, (list, tuple, str)),
+    "sequence": _is_sequence,
     "iterable": lambda value: hasattr(value, "__iter__"),
     "callable": callable,
     "true": lambda value: value is True,
@@ -1127,8 +1175,8 @@ _TESTS = {
 }
 
 
-def _namespace(**fields):
-    return _Namespace(fields)
+def _namespace(*args, **fields):
+    return _Namespace(*args, **fields)
 
 
 def _raise_exception(message=""):
@@ -1510,12 +1558,7 @@ def _bind(frame, variables, item):
     if len(variables) == 1:
         frame[variables[0]] = item
         return
-    try:
-        values = list(item)
-    except TypeError:
-        values = [item]
-    for index, name in enumerate(variables):
-        frame[name] = values[index] if index < len(values) else UNDEFINED
+    frame.update(zip(variables, item, strict=True))
 
 
 def _raise_break(frame, out):
@@ -1557,13 +1600,8 @@ def _compile_for(node):
 
     def run_for(frame, out):
         items = iterable(frame)
-        if items is UNDEFINED or items is None:
-            items = []
-        elif not isinstance(items, (list, tuple)):
-            try:
-                items = list(items)
-            except TypeError:
-                items = []
+        if not isinstance(items, (list, tuple)):
+            items = list(items)
         if filter_ is not None:
             kept = []
             for item in items:
