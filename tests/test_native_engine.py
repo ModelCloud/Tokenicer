@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import random
+import shlex
 import shutil
 import subprocess
 import sys
@@ -83,6 +84,49 @@ def test_native_engine_is_active():
     )
     assert encoding._native_encoder is not None
     assert encoding._backend is None
+
+
+@pytest.mark.parametrize("setting", ["CC", "TOKENICER_NATIVE_MODULE"])
+def test_native_jit_configuration_from_cold_cache(tmp_path, setting):
+    compiler = shutil.which("cc") or shutil.which("gcc")
+    if sys.platform == "win32" or compiler is None:
+        pytest.skip("needs a POSIX C compiler")
+
+    env = os.environ.copy()
+    env["CC"] = shlex.quote(compiler)
+    env.pop("TOKENICER_NATIVE_MODULE", None)
+    if setting == "CC":
+        env["CC"] = shlex.join([compiler, "-pipe"])
+    else:
+        external = tmp_path / "module.txt"
+        external.write_text("invalid extension suffix", encoding="utf-8")
+        env["TOKENICER_NATIVE_MODULE"] = str(external)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import tokenicer
+
+with patch.object(Path, "home", return_value=Path(sys.argv[1])):
+    assert tokenicer.abi() is not None
+""",
+            str(tmp_path),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    if setting == "TOKENICER_NATIVE_MODULE":
+        assert "TOKENICER_NATIVE_MODULE could not be loaded" in result.stderr
 
 
 def test_native_bpe_matches_reference_on_random_vocabularies():

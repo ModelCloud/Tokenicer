@@ -2,6 +2,7 @@
 
 ## 0.0.31 (unreleased)
 
+- Accept compiler arguments in `CC` for native JIT builds and fall back to the normal build when a testing override has an unsupported extension filename.
 - Honor the saved left and right flags on Strip normalizers.
 
 - Resolve configured special token IDs from explicit IDs or checkpoint token names. Honor `max_length` when the lean batch call uses `padding="max_length"`.

@@ -15,6 +15,13 @@ capsule and the `pcre/include/pypcre_abi.h` header the engine consumes. If the
 JIT build fails for another reason (no compiler, unsupported platform),
 Tokenicer falls back to the compiled Cython kernels.
 
+The native JIT compiler honors `CC` with shell-style quoting and arguments,
+such as `CC="cc -pipe"` or `CC="ccache clang"`. The build starts the command
+directly. For sanitizer testing, `TOKENICER_NATIVE_MODULE` can point to a
+prebuilt `_toknicer` extension. If the extension filename is unsupported or
+the module fails to load, Tokenicer logs a warning and tries the usual JIT
+build.
+
 ## Design
 
 | Layer | File | Responsibility |
