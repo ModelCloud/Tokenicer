@@ -642,16 +642,51 @@ def _wordpiece_from_vocab(
     config: dict[str, Any],
     name: str,
 ) -> WordPieceProcessor:
-    vocab: dict[str, int] = {}
-    for index, line in enumerate(vocab_path.read_text(encoding="utf-8").splitlines()):
-        vocab[line] = index
+    with vocab_path.open(encoding="utf-8", newline="\n") as rows:
+        vocab = {line.rstrip(_STRIP_SPACE): index for index, line in enumerate(rows)}
+
+    defaults = {
+        "unk_token": "[UNK]",
+        "cls_token": "[CLS]",
+        "sep_token": "[SEP]",
+        "pad_token": "[PAD]",
+        "mask_token": "[MASK]",
+    }
+    names = {
+        field: _token_content(config.get(field)) or defaults.get(field)
+        for field in _SPECIAL_TOKEN_FIELDS
+    }
+    special = _special_tokens({}, config)
+    for token in names.values():
+        if isinstance(token, str) and token in vocab:
+            special.setdefault(token, vocab[token])
+
+    cls, sep = names["cls_token"], names["sep_token"]
+    post_processor = None
+    if (
+        isinstance(cls, str)
+        and isinstance(sep, str)
+        and cls in special
+        and sep in special
+    ):
+        post_processor = _post_processor(
+            {
+                "post_processor": {
+                    "type": "BertProcessing",
+                    "cls": (cls, special[cls]),
+                    "sep": (sep, special[sep]),
+                }
+            },
+            vocab,
+        )
     return WordPieceProcessor(
         vocab,
-        unk_token=str(_token_content(config.get("unk_token")) or "[UNK]"),
+        unk_token=str(names["unk_token"]),
         continuing_subword_prefix=str(config.get("continuing_subword_prefix") or "##"),
         lowercase=bool(config.get("do_lower_case", True)),
         strip_accents=config.get("strip_accents"),
-        special_tokens=_special_tokens({}, config),
+        special_tokens=special,
+        post_processor=post_processor,
     )
 
 
@@ -1032,6 +1067,7 @@ def load(
         normalizer = None
     elif vocab_file is not None and vocab_file.is_file():
         backend = _wordpiece_from_vocab(vocab_file, config, label)
+        special_ids = backend.special_tokens.values()
         normalizer = None
     else:
         # A serialized graph whose model type the lean engines do not

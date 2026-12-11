@@ -232,6 +232,48 @@ def test_bpe_split_then_bytelevel_applies_prefix_space_per_piece(tmp_path):
     assert load(path).encode("a.b") == reference.encode("a.b").ids
 
 
+@pytest.mark.parametrize("configured", [False, True])
+def test_vocab_only_wordpiece_keeps_bert_special_tokens(tmp_path, configured):
+    from tokenizers import BertWordPieceTokenizer
+
+    names = (
+        ["<pad>", "<unk>", "<cls>", "<sep>", "<mask>"]
+        if configured
+        else ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"]
+    )
+    config = dict(
+        zip(("pad_token", "unk_token", "cls_token", "sep_token", "mask_token"), names)
+    )
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_text("\n".join([*names, "hello"]) + "\n")
+    if configured:
+        (tmp_path / "tokenizer_config.json").write_text(json.dumps(config))
+    reference = BertWordPieceTokenizer(
+        str(vocab_file), **(config if configured else {})
+    )
+    tokenizer = load(tmp_path)
+
+    for text in ("hello", names[-1] + " hello", ""):
+        for boundaries in (False, True):
+            ids = reference.encode(text, add_special_tokens=boundaries).ids
+            assert tokenizer.encode(text, special_tokens=boundaries) == ids
+            assert tokenizer.decode(ids, skip_special_tokens=True) == reference.decode(
+                ids, skip_special_tokens=True
+            )
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\x85"])
+def test_vocab_only_wordpiece_uses_lf_and_rust_trailing_whitespace(tmp_path, separator):
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_bytes(f"[UNK]\r\na{separator}b\r\nhello \t\r\n".encode())
+    reference = Tokenizer(models.WordPiece.from_file(str(vocab_file)))
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    tokenizer = load(tmp_path)
+
+    assert tokenizer.encode("hello") == reference.encode("hello").ids == [2]
+    assert tokenizer._backend.vocab[f"a{separator}b"] == 1
+
+
 def test_lean_load_wordpiece_checkpoint(tmp_path):
     vocab = {
         "[PAD]": 0,
