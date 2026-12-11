@@ -30,7 +30,8 @@ named by `pad_token`. The attention mask marks inserted padding with zeros.
   vocabulary, pre-tokenizer, normalizer, decoder, post-processor, and added
   tokens.
 - `tokenizer.model`, `spiece.model`, `sentencepiece.bpe.model`, or
-  `sentencepiece.model`: SentencePiece BPE or unigram models.
+  `sentencepiece.model`: SentencePiece BPE or unigram models. Pass the
+  directory containing the model to `load()`. The model file alone is enough.
 - `vocab.txt`: WordPiece vocabularies for BERT-family checkpoints that do not
   ship `tokenizer.json`.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /

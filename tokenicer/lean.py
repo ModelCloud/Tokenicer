@@ -727,8 +727,22 @@ def load(
                 merges_file=qwen_merges,
                 tokenizer_config_file=qwen_config,
             )
-    if not graph_path.is_file() and not (
-        vocab_file is not None and vocab_file.is_file()
+    model_file = None
+    if root.is_dir():
+        for candidate in (
+            "tokenizer.model",
+            "spiece.model",
+            "sentencepiece.bpe.model",
+            "sentencepiece.model",
+        ):
+            candidate_path = root / candidate
+            if candidate_path.is_file():
+                model_file = candidate_path
+                break
+    if (
+        not graph_path.is_file()
+        and model_file is None
+        and not (vocab_file is not None and vocab_file.is_file())
     ):
         raise ValueError(
             f"Tokenicer: {path!r} is not a checkpoint directory or a tokenizer graph file"
@@ -747,18 +761,6 @@ def load(
     if model_type is None and (graph.get("decoder") or {}).get("type") == "WordPiece":
         model_type = "WordPiece"
     label = name or (root.parent.name if root.is_file() else root.name)
-    model_file = None
-    if root.is_dir():
-        for candidate in (
-            "tokenizer.model",
-            "spiece.model",
-            "sentencepiece.bpe.model",
-            "sentencepiece.model",
-        ):
-            path = root / candidate
-            if path.is_file():
-                model_file = path
-                break
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
     json_vocab = _json_vocab(graph)
     special_ids = _special_tokens(graph, config).values()
