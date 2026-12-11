@@ -158,10 +158,20 @@ tc_bpe *tc_bpe_create(const uint8_t *blob, size_t blob_len,
         uint32_t begin = table->offsets[i];
         uint32_t end = table->offsets[i + 1];
         uint32_t span = end - begin;
-        uint64_t hash = tc_hash(table->blob + begin, (size_t)(end - begin));
-        uint32_t slot = (uint32_t)hash & table->mask;
-        while (table->slots[slot] != TC_SLOT_EMPTY) {
+        const uint8_t *key = table->blob + begin;
+        uint32_t slot = (uint32_t)tc_hash(key, span) & table->mask;
+        uint32_t previous;
+
+        while ((previous = table->slots[slot]) != TC_SLOT_EMPTY &&
+               !tc_span_equal(table, previous - 1, key, span)) {
             slot = (slot + 1) & table->mask;
+        }
+        if (previous != TC_SLOT_EMPTY) {
+            uint32_t index = previous - 1;
+            if (ranks[index] < ranks[i] ||
+                (ranks[index] == ranks[i] && token_ids[index] <= token_ids[i])) {
+                continue;
+            }
         }
         table->slots[slot] = i + 1;
         if (span > table->max_span) {

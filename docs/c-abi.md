@@ -103,6 +103,9 @@ Rules the implementation guarantees:
   `batch_free` accept `NULL`.
 - `create` rejects a `NULL` pattern, a zero-length vocabulary, and
   inconsistent `offsets`/`ranks`/`token_ids` lengths.
+- Distinct IDs can share a byte spelling. Encoding uses the lowest merge
+  rank for that spelling and the lowest ID when ranks tie. Decoding accepts
+  each ID.
 - On failure, `encode` preserves the buffer pointer, capacity, length and all IDs
   in the original length. A growing large encode stages IDs as pieces are
   emitted. On success the caller's allocation is reused when the appended IDs
