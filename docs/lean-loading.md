@@ -32,9 +32,11 @@ batch = tokenizer(["Hello", "How are you?"], padding=True)
 
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
   DeepSeek, GPT-2, and compatible checkpoints).
-- WordPiece with the BERT normalizer and pre-tokenizer, `##` continuations,
+- WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
-  CamemBERT, ERNIE, BigBird, and compatible checkpoints).
+  CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls
+  normalization, including Han character splitting through `handle_chinese_chars`.
+  WordPiece graphs with other normalizers use the serialized backend.
 - SentencePiece BPE and unigram models loaded from `tokenizer.model`
   (Llama-2, Mistral, TinyLlama, Gemma, T5, BART, XLM-R, and compatible
   checkpoints). Unigram ids are remapped onto the `tokenizer.json`

@@ -129,7 +129,7 @@ class WordPieceProcessor:
                 if current:
                     tokens.append("".join(current))
                     current = []
-            elif _is_punctuation(char) or _is_chinese_char(ord(char)):
+            elif _is_punctuation(char):
                 if current:
                     tokens.append("".join(current))
                     current = []
