@@ -735,6 +735,52 @@ def test_concurrent_batch_calls_are_thread_safe():
             assert rows == expected
 
 
+@pytest.mark.skipif(
+    not os.path.isdir("/proc/self/task"), reason="needs Linux task accounting"
+)
+def test_segmented_batch_over_one_mib_still_uses_workers():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"""
+import os
+from tokenicer.engines import Encoding
+
+encoding = Encoding(
+    "long-segments", pat_str={QWEN_PATTERN!r},
+    mergeable_ranks={{b"a": 0, b" ": 1, b" a": 2}}, special_tokens={{}},
+)
+assert encoding._native_encoder is not None
+text = "a " * 600_000
+before = len(os.listdir("/proc/self/task"))
+assert encoding.encode_ordinary_batch([text], threads=4) == [
+    [0] + [2] * 599_999 + [1]
+]
+assert len(os.listdir("/proc/self/task")) > before
+""",
+        ],
+        timeout=20,
+        check=True,
+    )
+
+
+def test_segment_plan_preserves_long_matches_regex_context_and_document_order():
+    pattern = r"(?<=,)x{255}(?=;)|(?<=,)y{256}(?=;)|(?<=;)z"
+    ranks = {b"x": 0, b"y": 1, b"z": 2}
+    encoding = Encoding(
+        "long-segment-matches",
+        pat_str=pattern,
+        mergeable_ranks=ranks,
+        special_tokens={},
+    )
+    doc = ("gap," + "x" * 255 + ";z" + "skip," + "y" * 256 + ";z") * 450
+    texts = ["gap;z", doc, "unmatched"]
+    expected = [[2], ([0] * 255 + [2] + [1] * 256 + [2]) * 450, []]
+    assert encoding.encode_ordinary_batch(texts, threads=1) == expected
+    assert encoding.encode_ordinary_batch(texts, threads=8) == expected
+
+
 def test_segmented_large_batch_matches_sequential():
     ranks = {bytes([value]): value for value in range(256)}
     encoding = Encoding(

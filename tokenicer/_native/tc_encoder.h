@@ -51,21 +51,6 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
 int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
                            size_t length, tc_buffer *out);
 
-typedef struct {
-    size_t start;
-    size_t end;
-} tc_segment;
-
-/*
- * Split `text` into contiguous segments whose boundaries are exact
- * pre-tokenizer piece boundaries.  Each segment can be encoded independently
- * and concatenated in order without changing the token ids.
- */
-int tc_encode_segments(const tc_encoder *encoder, const uint8_t *text,
-                       size_t length, size_t pieces_per_segment,
-                       tc_segment *segments, size_t max_segments,
-                       size_t *segment_count);
-
 /*
  * Concatenate token bytes for `ids`.  Allocates `*out` (free with free()).
  * Returns 0, or -2 when an id is not in the mergeable vocabulary.
