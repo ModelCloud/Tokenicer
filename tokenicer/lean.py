@@ -145,22 +145,24 @@ def _pre_tokenizer_split(node: Any) -> dict[str, Any] | None:
     return node if node.get("type") == "Split" else None
 
 
+_SPECIAL_TOKEN_FIELDS = (
+    "bos_token",
+    "eos_token",
+    "unk_token",
+    "sep_token",
+    "pad_token",
+    "cls_token",
+    "mask_token",
+)
+
+
 def _special_tokens(graph: dict[str, Any], config: dict[str, Any]) -> dict[str, int]:
     special: dict[str, int] = {}
     for entry in graph.get("added_tokens", []):
         if entry.get("special"):
             special[str(entry["content"])] = int(entry["id"])
-    for field in (
-        "bos_token",
-        "eos_token",
-        "unk_token",
-        "sep_token",
-        "pad_token",
-        "cls_token",
-        "mask_token",
-    ):
-        value = config.get(field)
-        content = value.get("content") if isinstance(value, dict) else value
+    for field in _SPECIAL_TOKEN_FIELDS:
+        content = _token_content(config.get(field))
         if isinstance(content, str) and content:
             token_id = config.get(f"{field}_id", -1)
             if isinstance(token_id, bool) or not isinstance(token_id, int):
@@ -535,6 +537,7 @@ class LeanTokenizer:
     ):
         self._backend = backend
         self.config = config
+        self._checkpoint_dir = Path(".")
         self._normalizer = normalizer
         self._post_processor = (
             backend._post_processor
@@ -672,13 +675,18 @@ class LeanTokenizer:
         template_file = self.config.get("chat_template")
         if not isinstance(template_file, str):
             raise TypeError("Tokenicer: checkpoint does not declare a chat template")
-        path = Path(template_file)
+        path = self._checkpoint_dir / template_file
         if path.suffix == ".jinja" and path.is_file():
-            template = load_chat_template(template_file)
+            template = load_chat_template(path)
         else:
             # ``tokenizer_config.json`` stores the Jinja source inline.
             template = compile_chat_template(template_file)
-        return template.render(list(messages), **kwargs)
+        special_tokens = {
+            field: content
+            for field in _SPECIAL_TOKEN_FIELDS
+            if isinstance(content := _token_content(self.config.get(field)), str)
+        }
+        return template.render(list(messages), **(special_tokens | kwargs))
 
 
 def _local_files(path: str | os.PathLike[str]) -> Path:
@@ -816,7 +824,7 @@ def load(
         from .local_asset import load_serialized
 
         return load_serialized(graph_path)
-    return LeanTokenizer(
+    tokenizer = LeanTokenizer(
         backend,
         config,
         normalizer,
@@ -826,6 +834,8 @@ def load(
         ),
         special_ids=special_ids,
     )
+    tokenizer._checkpoint_dir = config_path.parent.absolute()
+    return tokenizer
 
 
 __all__ = ["LeanTokenizer", "load"]
