@@ -37,9 +37,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - run: python -m pip install '.[chat]' pytest
+      - run: python -m pip install . pytest
       - run: python -I -c "from importlib.util import find_spec; assert find_spec('jinja2') is None"
-      - run: python -Im pytest -q tests/test_lean.py -k chat
+      - run: python -Im pytest -q tests/test_chat_template_engine.py tests/test_lean.py -k "chat or template"
 
   base-wheel:
     runs-on: ubuntu-latest

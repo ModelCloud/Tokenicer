@@ -100,6 +100,9 @@ state in review.
   engine choice come from `RuntimeConfig`/`EngineConfig` arguments.
 - **Small footprint.** Per-thread caches start small and grow only for large
   documents. Do not multiply memory by request concurrency.
+- **Chat templates render in-house.** `tokenicer/chat_template.py` implements
+  the Jinja2 subset the model families use. Jinja2 is an optional fallback for
+  templates outside that subset, never a required dependency.
 
 ## Skill map
 

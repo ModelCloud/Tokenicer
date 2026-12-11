@@ -6,8 +6,6 @@ import json
 import subprocess
 import sys
 
-import pytest
-
 from tokenicer.lean import load
 
 
@@ -140,7 +138,6 @@ def test_lean_null_special_token_ids_do_not_crash(tmp_path):
 
 
 def test_lean_inline_chat_template(tmp_path):
-    pytest.importorskip("datashoal.chat_templates")
     _write_checkpoint(tmp_path)
     template = (
         "{% for message in messages %}"
@@ -156,7 +153,6 @@ def test_lean_inline_chat_template(tmp_path):
 
 
 def test_encode_chat_renders_and_encodes(tmp_path):
-    pytest.importorskip("datashoal.chat_templates")
     _write_checkpoint(tmp_path)
     template = "{% for message in messages %}{{ message['content'] }}{% endfor %}"
     (tmp_path / "tokenizer_config.json").write_text(
@@ -172,7 +168,6 @@ def test_encode_chat_renders_and_encodes(tmp_path):
 
 
 def test_load_chat_template_renders_a_local_file(tmp_path):
-    pytest.importorskip("datashoal.chat_templates")
     from tokenicer import load_chat_template
 
     path = tmp_path / "chat_template.jinja"

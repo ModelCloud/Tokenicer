@@ -1,0 +1,1325 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
+# SPDX-License-Identifier: Apache-2.0
+"""A dependency-free renderer for the Jinja2 subset chat templates use.
+
+This is not a general Jinja2 implementation.  It supports the constructs that
+the chat templates of gptqmodel's model families use: ``{{ }}`` expressions,
+``{% if %}``, ``{% for %}`` (including the filtered form), ``{% set %}``,
+``{% macro %}``, ``{% generation %}``, ``namespace()``, the ``loop`` object,
+slicing, conditional expressions, and a fixed set of filters and tests.
+
+Anything outside that set raises :class:`Unsupported` so the caller can fall
+back to a full Jinja2 environment.  Attribute access is restricted to mapping
+keys, the ``loop`` object, and a whitelist of string and dict methods, so a
+template cannot reach arbitrary Python.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+
+
+class Unsupported(Exception):
+    """The template uses a construct outside the supported subset."""
+
+
+class TemplateError(Exception):
+    """Rendering failed (``raise_exception``, bad operand, ...)."""
+
+
+class _Undefined:
+    __slots__ = ()
+
+    def __bool__(self):
+        return False
+
+    def __repr__(self):
+        return "Undefined"
+
+
+UNDEFINED = _Undefined()
+
+
+class _Break(Exception):
+    pass
+
+
+class _Continue(Exception):
+    pass
+
+
+class _Loop:
+    """The ``loop`` object exposed inside a ``{% for %}`` body."""
+
+    __slots__ = ("depth", "index0", "items", "length")
+
+    def __init__(self, items, depth=1):
+        self.items = items
+        self.index0 = 0
+        self.length = len(items)
+        self.depth = depth
+
+    def get(self, name):
+        index0 = self.index0
+        if name == "index0":
+            return index0
+        if name == "index":
+            return index0 + 1
+        if name == "revindex0":
+            return self.length - index0 - 1
+        if name == "revindex":
+            return self.length - index0
+        if name == "first":
+            return index0 == 0
+        if name == "last":
+            return index0 == self.length - 1
+        if name == "length":
+            return self.length
+        if name == "depth":
+            return self.depth
+        if name == "previtem":
+            return self.items[index0 - 1] if index0 > 0 else UNDEFINED
+        if name == "nextitem":
+            if index0 + 1 < self.length:
+                return self.items[index0 + 1]
+            return UNDEFINED
+        return UNDEFINED
+
+
+class _Macro:
+    __slots__ = ("body", "defaults", "name", "params")
+
+    def __init__(self, name, params, defaults, body):
+        self.name = name
+        self.params = params
+        self.defaults = defaults
+        self.body = body
+
+    def invoke(self, args, kwargs, parent):
+        frame = dict(parent)
+        for index, param in enumerate(self.params):
+            if index < len(args):
+                frame[param] = args[index]
+            elif param in kwargs:
+                frame[param] = kwargs[param]
+            elif index < len(self.defaults) and self.defaults[index] is not None:
+                frame[param] = self.defaults[index](frame)
+            else:
+                frame[param] = UNDEFINED
+        frame["varargs"] = list(args[len(self.params) :])
+        frame["kwargs"] = dict(kwargs)
+        out = []
+        _run_block(self.body, frame, out)
+        return "".join(out)
+
+    def __call__(self, *args, **kwargs):
+        return self.invoke(args, kwargs, {})
+
+
+class _BoundMethod:
+    __slots__ = ("name", "obj")
+
+    def __init__(self, obj, name):
+        self.obj = obj
+        self.name = name
+
+    def __call__(self, *args, **kwargs):
+        return getattr(self.obj, self.name)(*args, **kwargs)
+
+
+_STRING_METHODS = frozenset(
+    {
+        "strip",
+        "lstrip",
+        "rstrip",
+        "startswith",
+        "endswith",
+        "split",
+        "rsplit",
+        "replace",
+        "lower",
+        "upper",
+        "title",
+        "capitalize",
+        "join",
+        "find",
+        "count",
+        "format",
+    }
+)
+_MAPPING_METHODS = frozenset({"items", "keys", "values", "get"})
+_SEQUENCE_METHODS = frozenset({"index", "count"})
+
+
+def _to_text(value):
+    if value is UNDEFINED:
+        return ""
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
+def _truthy(value):
+    if value is UNDEFINED:
+        return False
+    return bool(value)
+
+
+def _get_attr(obj, name):
+    if obj is UNDEFINED:
+        return UNDEFINED
+    if isinstance(obj, _Loop):
+        return obj.get(name)
+    if isinstance(obj, dict):
+        if name in obj:
+            return obj[name]
+        if name in _MAPPING_METHODS:
+            return _BoundMethod(obj, name)
+        return UNDEFINED
+    if isinstance(obj, str):
+        if name in _STRING_METHODS:
+            return _BoundMethod(obj, name)
+        return UNDEFINED
+    if isinstance(obj, (list, tuple)):
+        if name in _SEQUENCE_METHODS:
+            return _BoundMethod(obj, name)
+        return UNDEFINED
+    return UNDEFINED
+
+
+def _get_item(obj, key):
+    if obj is UNDEFINED:
+        return UNDEFINED
+    try:
+        return obj[key]
+    except (KeyError, IndexError, TypeError):
+        return UNDEFINED
+
+
+_OPS = (
+    "==",
+    "!=",
+    "<=",
+    ">=",
+    "//",
+    "**",
+    "=",
+    "<",
+    ">",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "~",
+    "|",
+    ".",
+    ",",
+    ":",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+)
+
+
+def _lex(source):
+    source = source.removesuffix("\n")
+    tokens = []
+    pos = 0
+    size = len(source)
+    strip_next = False
+    while pos < size:
+        start = pos
+        while pos < size:
+            if source[pos] == "{" and pos + 1 < size and source[pos + 1] in "{%#":
+                break
+            pos += 1
+        end = pos
+        block_tag = pos + 1 < size and source[pos + 1] in "%#"
+        minus_before = pos + 2 < size and source[pos + 2] == "-"
+        if strip_next:
+            while start < end and source[start].isspace():
+                start += 1
+            strip_next = False
+        if minus_before:
+            while end > start and source[end - 1].isspace():
+                end -= 1
+        elif block_tag:
+            scan = end
+            while scan > start and source[scan - 1] in " \t":
+                scan -= 1
+            if scan == start or source[scan - 1] == "\n":
+                end = scan
+        if end > start:
+            tokens.append(("text", source[start:end]))
+        if pos >= size:
+            break
+        kind = source[pos + 1]
+        if kind == "#":
+            close = source.find("#}", pos + 2)
+            if close < 0:
+                raise Unsupported("unterminated comment")
+            pos = close + 2
+            if pos < size and source[pos] == "-":
+                pos += 1
+                strip_next = True
+            elif source.startswith("\r\n", pos):
+                pos += 2
+            elif source.startswith("\n", pos):
+                pos += 1
+            continue
+        pos += 2
+        if pos < size and source[pos] == "-":
+            pos += 1
+        tokens.append(("vopen",) if kind == "{" else ("bopen",))
+        depth = 0
+        while True:
+            while pos < size and source[pos].isspace():
+                pos += 1
+            if pos >= size:
+                raise Unsupported("unterminated tag")
+            if depth == 0 and source.startswith("-}}", pos):
+                tokens.append(("vclose",))
+                pos += 3
+                strip_next = True
+                break
+            if depth == 0 and source.startswith("-%}", pos):
+                tokens.append(("bclose",))
+                pos += 3
+                strip_next = True
+                break
+            if depth == 0 and source.startswith("}}", pos):
+                tokens.append(("vclose",))
+                pos += 2
+                break
+            if depth == 0 and source.startswith("%}", pos):
+                tokens.append(("bclose",))
+                pos += 2
+                if source.startswith("\r\n", pos):
+                    pos += 2
+                elif source.startswith("\n", pos):
+                    pos += 1
+                break
+            char = source[pos]
+            if char in "'\"":
+                quote = char
+                pos += 1
+                buffer = []
+                closed = False
+                while pos < size:
+                    c = source[pos]
+                    if c == "\\" and pos + 1 < size:
+                        nxt = source[pos + 1]
+                        buffer.append(
+                            {
+                                "n": "\n",
+                                "t": "\t",
+                                "r": "\r",
+                                "\\": "\\",
+                                "'": "'",
+                                '"': '"',
+                            }.get(nxt, "\\" + nxt)
+                        )
+                        pos += 2
+                        continue
+                    if c == quote:
+                        pos += 1
+                        closed = True
+                        break
+                    buffer.append(c)
+                    pos += 1
+                if not closed:
+                    raise Unsupported("unterminated string")
+                tokens.append(("str", "".join(buffer)))
+                continue
+            if char.isdigit():
+                begin = pos
+                while pos < size and source[pos].isdigit():
+                    pos += 1
+                is_float = (
+                    pos + 1 < size and source[pos] == "." and source[pos + 1].isdigit()
+                )
+                if is_float:
+                    pos += 1
+                    while pos < size and source[pos].isdigit():
+                        pos += 1
+                    tokens.append(("float", float(source[begin:pos])))
+                else:
+                    tokens.append(("int", int(source[begin:pos])))
+                continue
+            if char.isalpha() or char == "_":
+                begin = pos
+                while pos < size and (source[pos].isalnum() or source[pos] == "_"):
+                    pos += 1
+                tokens.append(("name", source[begin:pos]))
+                continue
+            matched = False
+            for op in _OPS:
+                if source.startswith(op, pos):
+                    tokens.append(("op", op))
+                    pos += len(op)
+                    if op == "{":
+                        depth += 1
+                    elif op == "}":
+                        depth -= 1
+                    matched = True
+                    break
+            if not matched:
+                raise Unsupported(f"unexpected character {char!r}")
+    tokens.append(("eof",))
+    return tokens
+
+
+_PREC = {
+    "or": 1,
+    "and": 2,
+    "==": 4,
+    "!=": 4,
+    "<": 4,
+    ">": 4,
+    "<=": 4,
+    ">=": 4,
+    "in": 4,
+    "not in": 4,
+    "is": 4,
+    "~": 5,
+    "+": 6,
+    "-": 6,
+    "*": 7,
+    "/": 7,
+    "//": 7,
+    "%": 7,
+    "**": 8,
+}
+
+_CONSTANTS = {"true": True, "True": True, "false": False, "False": False}
+
+
+class _Parser:
+    def __init__(self, tokens):
+        self.tokens = tokens
+        self.pos = 0
+        self.no_conditional = False
+
+    def peek(self, offset=0):
+        index = self.pos + offset
+        if index >= len(self.tokens):
+            index = len(self.tokens) - 1
+        return self.tokens[index]
+
+    def accept(self, kind, value=None):
+        token = self.peek()
+        if token[0] != kind:
+            return False
+        if value is not None and token[1] != value:
+            return False
+        self.pos += 1
+        return True
+
+    def expect(self, kind, value=None):
+        if not self.accept(kind, value):
+            raise Unsupported(f"expected {value or kind}, got {self.peek()!r}")
+
+    def expression(self):
+        node = self.binary(0)
+        if not self.no_conditional and self.accept("name", "if"):
+            condition = self.binary(0)
+            self.expect("name", "else")
+            return ("cond", condition, node, self.expression())
+        return node
+
+    def operator(self):
+        token = self.peek()
+        if token[0] == "op" and token[1] in _PREC:
+            return token[1]
+        if token[0] == "name":
+            if token[1] in ("or", "and", "in", "is"):
+                return token[1]
+            if token[1] == "not" and self.peek(1) == ("name", "in"):
+                return "not in"
+        return None
+
+    def binary(self, min_prec):
+        if self.peek() == ("name", "not"):
+            self.pos += 1
+            left = ("not", self.binary(3))
+        else:
+            left = self.unary()
+        while True:
+            op = self.operator()
+            if op is None:
+                break
+            prec = _PREC[op]
+            if prec < min_prec:
+                break
+            self.pos += 2 if op == "not in" else 1
+            if op == "is":
+                negated = self.accept("name", "not")
+                name = self.peek()
+                if name[0] != "name":
+                    raise Unsupported("expected test name after 'is'")
+                self.pos += 1
+                if name[1] not in _TESTS:
+                    raise Unsupported(f"unsupported test {name[1]!r}")
+                args = []
+                if self.peek() == ("op", "("):
+                    args, _ = self.arguments()
+                left = ("test", left, name[1], args, negated)
+                continue
+            right = self.binary(prec if op == "**" else prec + 1)
+            left = ("bin", op, left, right)
+        return left
+
+    def unary(self):
+        token = self.peek()
+        if token[0] == "op" and token[1] in ("-", "+"):
+            self.pos += 1
+            return ("un", token[1], self.unary())
+        return self.filtered()
+
+    def filtered(self):
+        node = self.postfix()
+        while self.accept("op", "|"):
+            token = self.peek()
+            if token[0] != "name":
+                raise Unsupported("expected filter name")
+            self.pos += 1
+            if token[1] not in _FILTERS:
+                raise Unsupported(f"unsupported filter {token[1]!r}")
+            args = []
+            kwargs = {}
+            if self.peek() == ("op", "("):
+                args, kwargs = self.arguments()
+            node = ("filter", node, token[1], args, kwargs)
+        return node
+
+    def postfix(self):
+        node = self.primary()
+        while True:
+            if self.accept("op", "."):
+                token = self.peek()
+                if token[0] != "name":
+                    raise Unsupported("expected attribute name")
+                self.pos += 1
+                node = ("attr", node, token[1])
+                continue
+            if self.accept("op", "["):
+                node = self.subscript(node)
+                continue
+            if self.peek() == ("op", "("):
+                args, kwargs = self.arguments()
+                node = ("call", node, args, kwargs)
+                continue
+            return node
+
+    def subscript(self, node):
+        first = None
+        if self.peek() != ("op", ":"):
+            first = self.expression()
+        if self.accept("op", "]"):
+            return ("item", node, first)
+        self.expect("op", ":")
+        stop = None
+        if self.peek() != ("op", ":") and self.peek() != ("op", "]"):
+            stop = self.expression()
+        step = None
+        if self.accept("op", ":") and self.peek() != ("op", "]"):
+            step = self.expression()
+        self.expect("op", "]")
+        return ("slice", node, first, stop, step)
+
+    def primary(self):
+        token = self.peek()
+        if token[0] == "name":
+            self.pos += 1
+            if token[1] in _CONSTANTS:
+                return ("const", _CONSTANTS[token[1]])
+            if token[1] in ("none", "None"):
+                return ("const", None)
+            return ("name", token[1])
+        if token[0] == "str":
+            self.pos += 1
+            return ("const", token[1])
+        if token[0] == "int":
+            self.pos += 1
+            return ("const", token[1])
+        if token[0] == "float":
+            self.pos += 1
+            return ("const", token[1])
+        if self.accept("op", "("):
+            first = self.expression()
+            if self.accept("op", ","):
+                items = [first]
+                if not self.accept("op", ")"):
+                    while True:
+                        items.append(self.expression())
+                        if self.accept("op", ","):
+                            if self.accept("op", ")"):
+                                break
+                            continue
+                        self.expect("op", ")")
+                        break
+                return ("list", items)
+            self.expect("op", ")")
+            return first
+        if self.accept("op", "["):
+            items = []
+            if not self.accept("op", "]"):
+                while True:
+                    items.append(self.expression())
+                    if self.accept("op", ","):
+                        if self.accept("op", "]"):
+                            break
+                        continue
+                    self.expect("op", "]")
+                    break
+            return ("list", items)
+        if self.accept("op", "{"):
+            pairs = []
+            if not self.accept("op", "}"):
+                while True:
+                    key = self.expression()
+                    self.expect("op", ":")
+                    pairs.append((key, self.expression()))
+                    if self.accept("op", ","):
+                        if self.accept("op", "}"):
+                            break
+                        continue
+                    self.expect("op", "}")
+                    break
+            return ("dict", pairs)
+        raise Unsupported(f"unexpected token {token!r}")
+
+    def arguments(self):
+        self.expect("op", "(")
+        args = []
+        kwargs = {}
+        if self.accept("op", ")"):
+            return args, kwargs
+        while True:
+            token = self.peek()
+            if (
+                token[0] == "name"
+                and self.peek(1)[0] == "op"
+                and self.peek(1)[1] == "="
+            ):
+                self.pos += 2
+                kwargs[token[1]] = self.expression()
+            else:
+                args.append(self.expression())
+            if self.accept("op", ","):
+                if self.accept("op", ")"):
+                    return args, kwargs
+                continue
+            self.expect("op", ")")
+            return args, kwargs
+
+    def block(self, stop):
+        nodes = []
+        while True:
+            token = self.peek()
+            if token[0] == "eof":
+                if stop:
+                    raise Unsupported(f"unexpected end of template, expected {stop}")
+                return nodes
+            if token[0] == "text":
+                self.pos += 1
+                nodes.append(("text", token[1]))
+                continue
+            if token[0] == "vopen":
+                self.pos += 1
+                value = self.expression()
+                self.expect("vclose")
+                nodes.append(("out", value))
+                continue
+            if token[0] == "bopen":
+                name = self.peek(1)
+                if name[0] != "name":
+                    raise Unsupported("expected block name")
+                if name[1] in stop:
+                    return nodes
+                self.pos += 2
+                nodes.append(self.statement(name[1]))
+                continue
+            raise Unsupported(f"unexpected token {token!r}")
+
+    def statement(self, name):
+        if name == "if":
+            return self.parse_if()
+        if name == "for":
+            return self.parse_for()
+        if name == "set":
+            return self.parse_set()
+        if name == "macro":
+            return self.parse_macro()
+        if name == "generation":
+            self.expect("bclose")
+            body = self.block({"endgeneration"})
+            self.expect("bopen")
+            self.expect("name", "endgeneration")
+            self.expect("bclose")
+            return ("gen", body)
+        if name == "break":
+            self.expect("bclose")
+            return ("break",)
+        if name == "continue":
+            self.expect("bclose")
+            return ("continue",)
+        raise Unsupported(f"unsupported tag {name!r}")
+
+    def parse_if(self):
+        condition = self.expression()
+        self.expect("bclose")
+        body = self.block({"elif", "else", "endif"})
+        otherwise = []
+        token = self.peek()
+        tag = self.peek(1) if token[0] == "bopen" else None
+        if tag is not None and tag[1] == "elif":
+            self.pos += 2
+            otherwise = [self.parse_if()]
+        elif tag is not None and tag[1] == "else":
+            self.pos += 2
+            self.expect("bclose")
+            otherwise = self.block({"endif"})
+            self.expect("bopen")
+            self.expect("name", "endif")
+            self.expect("bclose")
+        else:
+            self.expect("bopen")
+            self.expect("name", "endif")
+            self.expect("bclose")
+        return ("if", condition, body, otherwise)
+
+    def parse_for(self):
+        variables = []
+        while True:
+            token = self.peek()
+            if token[0] != "name":
+                raise Unsupported("expected loop variable")
+            self.pos += 1
+            variables.append(token[1])
+            if self.accept("op", ","):
+                continue
+            break
+        self.expect("name", "in")
+        saved = self.no_conditional
+        self.no_conditional = True
+        iterable = self.expression()
+        self.no_conditional = saved
+        filter_ = None
+        if self.accept("name", "if"):
+            filter_ = self.expression()
+        if self.accept("name", "recursive"):
+            raise Unsupported("recursive loops")
+        self.expect("bclose")
+        body = self.block({"else", "endfor"})
+        otherwise = []
+        token = self.peek()
+        tag = self.peek(1) if token[0] == "bopen" else None
+        if tag is not None and tag[1] == "else":
+            self.pos += 2
+            self.expect("bclose")
+            otherwise = self.block({"endfor"})
+        self.expect("bopen")
+        self.expect("name", "endfor")
+        self.expect("bclose")
+        return ("for", variables, iterable, filter_, body, otherwise)
+
+    def parse_set(self):
+        token = self.peek()
+        if token[0] != "name":
+            raise Unsupported("expected assignment target")
+        self.pos += 1
+        target = ("name", token[1])
+        while self.accept("op", "."):
+            name = self.peek()
+            if name[0] != "name":
+                raise Unsupported("expected attribute name")
+            self.pos += 1
+            target = ("attr", target, name[1])
+        self.expect("op", "=")
+        value = self.expression()
+        self.expect("bclose")
+        return ("set", target, value)
+
+    def parse_macro(self):
+        name = self.peek()
+        if name[0] != "name":
+            raise Unsupported("expected macro name")
+        self.pos += 1
+        self.expect("op", "(")
+        params = []
+        defaults = []
+        if not self.accept("op", ")"):
+            while True:
+                param = self.peek()
+                if param[0] != "name":
+                    raise Unsupported("expected parameter name")
+                self.pos += 1
+                params.append(param[1])
+                if self.accept("op", "="):
+                    defaults.append(self.expression())
+                else:
+                    defaults.append(None)
+                if self.accept("op", ","):
+                    if self.accept("op", ")"):
+                        break
+                    continue
+                self.expect("op", ")")
+                break
+        self.expect("bclose")
+        body = self.block({"endmacro"})
+        self.expect("bopen")
+        self.expect("name", "endmacro")
+        self.expect("bclose")
+        return ("macro", name[1], params, defaults, body)
+
+
+def _filter_tojson(value, indent=None, separators=None, sort_keys=False):
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        indent=indent,
+        separators=separators,
+        sort_keys=sort_keys,
+    )
+
+
+def _filter_default(value, default="", boolean=False):
+    if value is UNDEFINED or (boolean and not _truthy(value)):
+        return default
+    return value
+
+
+def _filter_int(value, default=0, base=10):
+    try:
+        return int(value, base) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _filter_float(value, default=0.0):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _filter_selectattr(value, attribute, test=None, *args):
+    result = []
+    for item in value:
+        candidate = _get_attr(item, attribute)
+        if test is None:
+            if _truthy(candidate):
+                result.append(item)
+            continue
+        function = _TESTS.get(test)
+        if function is None:
+            raise Unsupported(f"unsupported test {test!r}")
+        if function(candidate, *args):
+            result.append(item)
+    return result
+
+
+def _filter_rejectattr(value, attribute, test=None, *args):
+    kept = _filter_selectattr(value, attribute, test, *args)
+    return [item for item in value if item not in kept]
+
+
+def _filter_select(value, test=None, *args):
+    if test is None:
+        return [item for item in value if _truthy(item)]
+    function = _TESTS.get(test)
+    if function is None:
+        raise Unsupported(f"unsupported test {test!r}")
+    return [item for item in value if function(item, *args)]
+
+
+def _filter_reject(value, test=None, *args):
+    kept = _filter_select(value, test, *args)
+    return [item for item in value if item not in kept]
+
+
+def _filter_map(value, attribute=None, default=None):
+    if attribute is None:
+        return list(value)
+    function = _FILTERS.get(attribute)
+    if function is not None:
+        return [function(item) for item in value]
+    return [_get_attr(item, attribute) for item in value]
+
+
+_FILTERS = {
+    "tojson": _filter_tojson,
+    "default": _filter_default,
+    "d": _filter_default,
+    "trim": lambda value: _to_text(value).strip(),
+    "length": lambda value: 0 if value is UNDEFINED else len(value),
+    "count": lambda value: 0 if value is UNDEFINED else len(value),
+    "string": _to_text,
+    "safe": lambda value: value,
+    "e": lambda value: _to_text(value),
+    "escape": lambda value: _to_text(value),
+    "upper": lambda value: _to_text(value).upper(),
+    "lower": lambda value: _to_text(value).lower(),
+    "title": lambda value: _to_text(value).title(),
+    "capitalize": lambda value: _to_text(value).capitalize(),
+    "replace": lambda value, old, new, count=-1: _to_text(value).replace(
+        old, new, count
+    ),
+    "join": lambda value, separator="": separator.join(
+        _to_text(item) for item in value
+    ),
+    "first": lambda value: value[0] if value else UNDEFINED,
+    "last": lambda value: value[-1] if value else UNDEFINED,
+    "list": lambda value: list(value),
+    "int": _filter_int,
+    "float": _filter_float,
+    "abs": abs,
+    "round": round,
+    "sum": sum,
+    "min": min,
+    "max": max,
+    "reverse": lambda value: list(reversed(value)),
+    "sort": lambda value, reverse=False: sorted(value, reverse=reverse),
+    "unique": lambda value: list(dict.fromkeys(value)),
+    "items": lambda value: list(value.items()),
+    "dictsort": lambda value, by="key", reverse=False: sorted(
+        value.items(), key=lambda pair: pair[0 if by == "key" else 1], reverse=reverse
+    ),
+    "indent": lambda value, width=4, first=False, blank=False: _to_text(value).replace(
+        "\n", "\n" + " " * width
+    ),
+    "selectattr": _filter_selectattr,
+    "rejectattr": _filter_rejectattr,
+    "select": _filter_select,
+    "reject": _filter_reject,
+    "map": _filter_map,
+}
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+_TESTS = {
+    "defined": lambda value: value is not UNDEFINED,
+    "undefined": lambda value: value is UNDEFINED,
+    "none": lambda value: value is None,
+    "string": lambda value: isinstance(value, str),
+    "number": _is_number,
+    "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
+    "float": lambda value: isinstance(value, float),
+    "boolean": lambda value: isinstance(value, bool),
+    "mapping": lambda value: isinstance(value, dict),
+    "sequence": lambda value: isinstance(value, (list, tuple, str)),
+    "iterable": lambda value: hasattr(value, "__iter__"),
+    "callable": callable,
+    "true": lambda value: value is True,
+    "false": lambda value: value is False,
+    "divisibleby": lambda value, other: value % other == 0,
+    "sameas": lambda value, other: value is other,
+    "in": lambda value, sequence: value in sequence,
+    "eq": lambda value, other: value == other,
+    "equalto": lambda value, other: value == other,
+    "ne": lambda value, other: value != other,
+    "lt": lambda value, other: value < other,
+    "le": lambda value, other: value <= other,
+    "gt": lambda value, other: value > other,
+    "ge": lambda value, other: value >= other,
+    "lower": lambda value: isinstance(value, str) and value.islower(),
+    "upper": lambda value: isinstance(value, str) and value.isupper(),
+    "odd": lambda value: value % 2 == 1,
+    "even": lambda value: value % 2 == 0,
+}
+
+
+def _namespace(**fields):
+    return dict(fields)
+
+
+def _raise_exception(message=""):
+    raise TemplateError(message)
+
+
+def _strftime_now(fmt="%Y-%m-%d"):
+    return datetime.now().strftime(fmt)
+
+
+_BUILTINS = {
+    "namespace": _namespace,
+    "range": range,
+    "dict": dict,
+    "list": list,
+    "raise_exception": _raise_exception,
+    "strftime_now": _strftime_now,
+}
+
+_CALLABLE_BUILTINS = frozenset(_BUILTINS.values())
+
+
+def _template_data(value):
+    kind = type(value)
+    if value is None or kind in (str, bool, int, float):
+        return value
+    if kind in (list, tuple):
+        return [_template_data(item) for item in value]
+    if kind is dict and all(type(key) is str for key in value):
+        return {key: _template_data(item) for key, item in value.items()}
+    raise TypeError("Tokenicer chat templates accept only JSON-like data")
+
+
+def _run_block(steps, frame, out):
+    for step in steps:
+        step(frame, out)
+
+
+def _binary(op, left, right):
+    if op == "~":
+        return _to_text(left) + _to_text(right)
+    if op == "in":
+        try:
+            return left in right
+        except TypeError:
+            return False
+    if op == "not in":
+        try:
+            return left not in right
+        except TypeError:
+            return True
+    if left is UNDEFINED or right is UNDEFINED:
+        if op in ("==", "!=", "<", ">", "<=", ">="):
+            if op == "==":
+                return left is right
+            if op == "!=":
+                return left is not right
+            return False
+        raise TemplateError("undefined value used in an expression")
+    if op == "+":
+        if isinstance(left, str) and isinstance(right, str):
+            return left + right
+        if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+            return list(left) + list(right)
+        if _is_number(left) and _is_number(right):
+            return left + right
+        raise TemplateError("unsupported operands for '+'")
+    if op == "-":
+        return left - right
+    if op == "*":
+        return left * right
+    if op == "/":
+        return left / right
+    if op == "//":
+        return left // right
+    if op == "%":
+        return left % right
+    if op == "**":
+        return left**right
+    if op == "==":
+        return left == right
+    if op == "!=":
+        return left != right
+    if op == "<":
+        return left < right
+    if op == ">":
+        return left > right
+    if op == "<=":
+        return left <= right
+    if op == ">=":
+        return left >= right
+    raise Unsupported(f"unsupported operator {op!r}")
+
+
+def _invoke(target, args, kwargs, frame):
+    if isinstance(target, _Macro):
+        return target.invoke(args, kwargs, frame)
+    if isinstance(target, _BoundMethod):
+        return target(*args, **kwargs)
+    if target in _CALLABLE_BUILTINS or any(
+        target is candidate for candidate in _BUILTINS.values()
+    ):
+        return target(*args, **kwargs)
+    raise TemplateError("template called a value that is not callable")
+
+
+def _compile_expr(expr):
+    kind = expr[0]
+    if kind == "const":
+        value = expr[1]
+        return lambda frame: value
+    if kind == "name":
+        name = expr[1]
+        return lambda frame: frame.get(name, UNDEFINED)
+    if kind == "attr":
+        obj = _compile_expr(expr[1])
+        name = expr[2]
+        return lambda frame: _get_attr(obj(frame), name)
+    if kind == "item":
+        obj = _compile_expr(expr[1])
+        key = _compile_expr(expr[2])
+        return lambda frame: _get_item(obj(frame), key(frame))
+    if kind == "slice":
+        obj = _compile_expr(expr[1])
+        start = _compile_expr(expr[2]) if expr[2] is not None else None
+        stop = _compile_expr(expr[3]) if expr[3] is not None else None
+        step = _compile_expr(expr[4]) if expr[4] is not None else None
+
+        def run_slice(frame):
+            value = obj(frame)
+            if value is UNDEFINED:
+                return UNDEFINED
+            try:
+                return value[
+                    slice(
+                        start(frame) if start is not None else None,
+                        stop(frame) if stop is not None else None,
+                        step(frame) if step is not None else None,
+                    )
+                ]
+            except (TypeError, KeyError):
+                return UNDEFINED
+
+        return run_slice
+    if kind == "call":
+        function = _compile_expr(expr[1])
+        args = [_compile_expr(item) for item in expr[2]]
+        keywords = {key: _compile_expr(value) for key, value in expr[3].items()}
+
+        def run_call(frame):
+            target = function(frame)
+            values = [arg(frame) for arg in args]
+            named = {key: value(frame) for key, value in keywords.items()}
+            return _invoke(target, values, named, frame)
+
+        return run_call
+    if kind == "filter":
+        value = _compile_expr(expr[1])
+        function = _FILTERS[expr[2]]
+        args = [_compile_expr(item) for item in expr[3]]
+        keywords = {key: _compile_expr(item) for key, item in expr[4].items()}
+
+        def run_filter(frame):
+            return function(
+                value(frame),
+                *[arg(frame) for arg in args],
+                **{key: item(frame) for key, item in keywords.items()},
+            )
+
+        return run_filter
+    if kind == "test":
+        value = _compile_expr(expr[1])
+        function = _TESTS[expr[2]]
+        args = [_compile_expr(item) for item in expr[3]]
+        negated = expr[4]
+
+        def run_test(frame):
+            result = function(value(frame), *[arg(frame) for arg in args])
+            return (not result) if negated else result
+
+        return run_test
+    if kind == "bin":
+        op = expr[1]
+        left = _compile_expr(expr[2])
+        right = _compile_expr(expr[3])
+        if op == "and":
+            return lambda frame: right(frame) if _truthy(left(frame)) else left(frame)
+        if op == "or":
+            return lambda frame: left(frame) if _truthy(left(frame)) else right(frame)
+        return lambda frame: _binary(op, left(frame), right(frame))
+    if kind == "un":
+        operand = _compile_expr(expr[2])
+        if expr[1] == "-":
+            return lambda frame: -operand(frame)
+        return lambda frame: +operand(frame)
+    if kind == "not":
+        operand = _compile_expr(expr[1])
+        return lambda frame: not _truthy(operand(frame))
+    if kind == "list":
+        items = [_compile_expr(item) for item in expr[1]]
+        return lambda frame: [item(frame) for item in items]
+    if kind == "dict":
+        pairs = [(_compile_expr(key), _compile_expr(value)) for key, value in expr[1]]
+        return lambda frame: {key(frame): value(frame) for key, value in pairs}
+    if kind == "cond":
+        condition = _compile_expr(expr[1])
+        then = _compile_expr(expr[2])
+        otherwise = _compile_expr(expr[3])
+
+        def run_cond(frame):
+            if _truthy(condition(frame)):
+                return then(frame)
+            return otherwise(frame)
+
+        return run_cond
+    raise Unsupported(f"unsupported expression {kind!r}")
+
+
+def _bind(frame, variables, item):
+    if len(variables) == 1:
+        frame[variables[0]] = item
+        return
+    try:
+        values = list(item)
+    except TypeError:
+        values = [item]
+    for index, name in enumerate(variables):
+        frame[name] = values[index] if index < len(values) else UNDEFINED
+
+
+def _raise_break(frame, out):
+    raise _Break()
+
+
+def _raise_continue(frame, out):
+    raise _Continue()
+
+
+def _compile_set(node):
+    target = node[1]
+    value = _compile_expr(node[2])
+    if target[0] == "name":
+        name = target[1]
+
+        def run_set(frame, out, name=name, value=value):
+            frame[name] = value(frame)
+
+        return run_set
+    container = _compile_expr(target[1])
+    attribute = target[2]
+
+    def run_set_attr(frame, out, container=container, attribute=attribute, value=value):
+        mapping = container(frame)
+        if not isinstance(mapping, dict):
+            raise TemplateError("cannot assign to a non-mapping attribute")
+        mapping[attribute] = value(frame)
+
+    return run_set_attr
+
+
+def _compile_for(node):
+    variables = node[1]
+    iterable = _compile_expr(node[2])
+    filter_ = _compile_expr(node[3]) if node[3] is not None else None
+    body = _compile_block(node[4])
+    otherwise = _compile_block(node[5])
+
+    def run_for(frame, out):
+        items = iterable(frame)
+        if items is UNDEFINED or items is None:
+            items = []
+        elif not isinstance(items, (list, tuple)):
+            try:
+                items = list(items)
+            except TypeError:
+                items = []
+        if filter_ is not None:
+            kept = []
+            for item in items:
+                inner = dict(frame)
+                _bind(inner, variables, item)
+                if _truthy(filter_(inner)):
+                    kept.append(item)
+            items = kept
+        if not items:
+            _run_block(otherwise, frame, out)
+            return
+        loop = _Loop(items)
+        for index, item in enumerate(items):
+            loop.index0 = index
+            inner = dict(frame)
+            inner["loop"] = loop
+            _bind(inner, variables, item)
+            try:
+                _run_block(body, inner, out)
+            except _Continue:
+                continue
+            except _Break:
+                break
+
+    return run_for
+
+
+def _compile_block(nodes):
+    steps = []
+    for node in nodes:
+        kind = node[0]
+        if kind == "text":
+            text = node[1]
+            steps.append(lambda frame, out, text=text: out.append(text))
+        elif kind == "out":
+            value = _compile_expr(node[1])
+            steps.append(
+                lambda frame, out, value=value: out.append(_to_text(value(frame)))
+            )
+        elif kind == "if":
+            condition = _compile_expr(node[1])
+            body = _compile_block(node[2])
+            otherwise = _compile_block(node[3])
+
+            def run_if(frame, out, condition=condition, body=body, otherwise=otherwise):
+                if _truthy(condition(frame)):
+                    _run_block(body, frame, out)
+                else:
+                    _run_block(otherwise, frame, out)
+
+            steps.append(run_if)
+        elif kind == "for":
+            steps.append(_compile_for(node))
+        elif kind == "set":
+            steps.append(_compile_set(node))
+        elif kind == "macro":
+            name = node[1]
+            params = node[2]
+            defaults = [
+                _compile_expr(item) if item is not None else None for item in node[3]
+            ]
+            body = _compile_block(node[4])
+
+            def run_macro(
+                frame, out, name=name, params=params, defaults=defaults, body=body
+            ):
+                frame[name] = _Macro(name, params, defaults, body)
+
+            steps.append(run_macro)
+        elif kind == "gen":
+            body = _compile_block(node[1])
+            steps.append(lambda frame, out, body=body: _run_block(body, frame, out))
+        elif kind == "break":
+            steps.append(_raise_break)
+        elif kind == "continue":
+            steps.append(_raise_continue)
+        else:
+            raise Unsupported(f"unsupported node {kind!r}")
+    return steps
+
+
+class Template:
+    """A compiled chat template.  Immutable after construction."""
+
+    __slots__ = ("steps",)
+
+    def __init__(self, source):
+        if type(source) is not str:
+            raise TypeError("template source must be str")
+        parser = _Parser(_lex(source))
+        nodes = parser.block(set())
+        if parser.peek()[0] != "eof":
+            raise Unsupported("unexpected trailing tokens")
+        self.steps = _compile_block(nodes)
+
+    def render(self, context=None, **variables):
+        frame = dict(_BUILTINS)
+        if context:
+            frame.update(_template_data(context))
+        if variables:
+            frame.update(_template_data(variables))
+        out = []
+        _run_block(self.steps, frame, out)
+        return "".join(out)
+
+
+__all__ = ["Template", "TemplateError", "Unsupported"]

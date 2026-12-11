@@ -1,0 +1,83 @@
+# Chat-template engine
+
+`tokenicer.chat_template` renders the Jinja2-syntax chat templates that model
+checkpoints ship in `tokenizer_config.json`. It is not a general Jinja2
+implementation; it covers the subset the chat templates of gptqmodel's model
+families actually use, and raises `Unsupported` for anything else so the
+caller can fall back.
+
+## Why it exists
+
+Chat templates are untrusted input: they arrive inside a model repository and
+run before the model does. A full Jinja2 environment is a large dependency
+(~14k lines) that exposes a broad attribute surface. This engine is a small,
+auditable renderer with a hard boundary:
+
+- No `eval` or `exec`. The template compiles to closures over the parsed tree.
+- Attribute access is limited to mapping keys, the `loop` object, and a
+  whitelist of string and dict methods.
+- A call may only target an engine builtin (`namespace`, `range`, `dict`,
+  `list`, `raise_exception`, `strftime_now`), a bound whitelisted method, or a
+  template macro. A callable supplied in the context is never invoked.
+- The context must be JSON-like data; anything else raises `TypeError`.
+
+## Supported subset
+
+| Construct | Notes |
+| --- | --- |
+| `{{ expr }}` | names, attributes, items, slices, calls, literals |
+| `{% if %} / {% elif %} / {% else %}` | |
+| `{% for %}` | tuple targets, `{% else %}`, filtered form, `break`/`continue` |
+| `{% set %}` | plain names and `namespace` attributes |
+| `{% macro %}` | positional and keyword arguments, defaults |
+| `{% generation %}` | renders its body |
+| `{# comment #}` | |
+| whitespace control | `{%-`, `-%}`, `trim_blocks`, `lstrip_blocks` |
+
+Operators: `or`, `and`, `not`, comparisons, `in` / `not in`, `is` tests, `~`,
+`+ - * / // % **`, conditional expressions.
+
+Filters: `tojson`, `default`, `trim`, `length`, `string`, `safe`, `upper`,
+`lower`, `title`, `capitalize`, `replace`, `join`, `first`, `last`, `list`,
+`int`, `float`, `abs`, `round`, `sum`, `min`, `max`, `reverse`, `sort`,
+`unique`, `items`, `dictsort`, `indent`, `selectattr`, `rejectattr`, `select`,
+`reject`, `map`.
+
+Tests: `defined`, `undefined`, `none`, `string`, `number`, `integer`, `float`,
+`boolean`, `mapping`, `sequence`, `iterable`, `callable`, `true`, `false`,
+`divisibleby`, `sameas`, `in`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `lower`,
+`upper`, `odd`, `even`.
+
+## Accuracy
+
+The engine is validated against Jinja2 configured the way chat templates are
+rendered in production (`trim_blocks=True`, `lstrip_blocks=True`, the
+`generation` tag, `namespace()`, `raise_exception`, `tojson`).
+
+On a local corpus of 116 distinct chat templates covering 259 checkpoints, 115
+render byte-for-byte identically to Jinja2. The remaining template is a
+one-line `{% include 'chat_template.jinja' %}` stub that Jinja2 cannot render
+either without a loader.
+
+`tests/test_chat_template_corpus.py` runs that comparison when a model
+directory is present; `tests/test_chat_template_engine.py` pins one golden
+case per construct so CI covers the subset without the corpus.
+
+## Performance
+
+Compilation is roughly 10x faster than Jinja2 (the parser is a direct
+recursive-descent pass; Jinja2 builds a Python module and compiles it).
+Rendering is at parity: 0.5x to 1.3x of Jinja2 depending on the template,
+because Jinja2 renders compiled Python bytecode while this engine walks
+compiled closures.
+
+```bash
+python benchmarks/chat_template.py /path/to/model/dir
+```
+
+## Fallback
+
+`compile_chat_template` uses the native engine first. If the template uses a
+construct outside the subset and the `chat` extra is installed, it falls back
+to a sandboxed Jinja2 environment. Without the extra it raises `Unsupported`
+with an actionable message.
