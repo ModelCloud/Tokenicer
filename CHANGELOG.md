@@ -47,6 +47,7 @@
 - Keep segmented encoding parallel beyond 1 MiB with compact match metadata and one shared output buffer.
 - Shrink substantially oversized native batch result buffers after encoding. Accept NULL text pointers for zero-length C ABI batch items in every batch path.
 - Base native batch fan-out on nonempty rows and skip worker setup for all-empty batches.
+- Defer BPE worker discovery until a batch needs automatic parallelism.
 - Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.
 - Match checkpoint BPE splits, added-token options, unknown-token rules, whole-piece lookup, and decoder stages. Preserve WordPiece added-token rules and BERT Unicode normalization.
 - Preserve iterator contents and integer index objects when native decoding falls back for special tokens.

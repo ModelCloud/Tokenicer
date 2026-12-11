@@ -776,6 +776,38 @@ def test_default_threads_uses_physical_cores_with_cap():
     assert default <= backend.cpu_count()
 
 
+@pytest.mark.parametrize("jit", [False, True])
+def test_encoding_discovers_automatic_workers_only_when_needed(monkeypatch, jit):
+    from tokenicer.engines import tiktoken
+
+    queries = []
+
+    def discover_workers():
+        queries.append(True)
+        return 2
+
+    target = native(EngineConfig()) if jit else tiktoken
+    monkeypatch.setattr(target, "default_threads", discover_workers)
+    encoding = Encoding(
+        "inline",
+        pat_str=".",
+        mergeable_ranks={b"a": 97, b"b": 98},
+        special_tokens={},
+        runtime=RuntimeConfig(threads=1),
+        engine_config=EngineConfig(jit=jit),
+    )
+    assert encoding.encode_ordinary_batch(["a", "b"]) == [[97], [98]]
+    assert encoding.decode_batch([[97], [98]]) == ["a", "b"]
+    assert queries == []
+
+    monkeypatch.setattr(sys, "_is_gil_enabled", lambda: False, raising=False)
+    assert encoding.decode_batch([[97], [98]], threads=0) == ["a", "b"]
+    assert queries == []
+    for _ in range(2):
+        assert encoding.decode_batch([[97] * 4096] * 16, threads=0) == ["a" * 4096] * 16
+    assert queries == [True]
+
+
 def test_runtime_selects_batch_workers():
     ranks = {bytes([value]): value for value in range(256)}
     encoding = Encoding(
@@ -1006,18 +1038,18 @@ ranks = {bytes([value]): value for value in range(256)}
 ranks[b"token"] = 256
 direct = Encoding("direct", pat_str=".", mergeable_ranks=ranks, special_tokens={})
 assert direct._native_encoder is not None
-assert direct.encode_ordinary("a") == [97]
+assert direct._native_encoder.encode_ordinary("a") == [97]
 direct_reads = counter()
 
 segmented = Encoding("segmented", pat_str=r"\S+|\s+", mergeable_ranks=ranks, special_tokens={})
 native_encoder = segmented._native_encoder
 assert native_encoder is not None
 long_piece = b"0123456789abcdef" * 32_768
-assert segmented.encode_ordinary(long_piece.decode()) == list(long_piece)
+assert native_encoder.encode_ordinary(long_piece.decode()) == list(long_piece)
 long_document_reads = counter()
 assert native_encoder.encode_single_piece(long_piece) == list(long_piece)
 long_piece_reads = counter()
-assert segmented.encode_ordinary(long_piece.decode() + " token") == [*long_piece, 32, 256]
+assert native_encoder.encode_ordinary(long_piece.decode() + " token") == [*long_piece, 32, 256]
 mixed_reads = counter()
 assert native_encoder.encode_batch(["token " * 32_000], 4) == [[256, 32] * 32_000]
 print(direct_reads, long_document_reads, long_piece_reads, mixed_reads, counter())
