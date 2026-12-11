@@ -62,3 +62,33 @@ def test_linux_default_threads_stops_at_physical_core_cap(monkeypatch):
     monkeypatch.setattr(config.os, "sched_getaffinity", lambda _: {10, 11, 12})
     assert config.default_threads() == 2
     assert opened == [10, 11, 12]
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "jit"])
+@pytest.mark.parametrize(
+    ("dummy_prefix", "remove_extra", "expected"),
+    [
+        (False, False, "   a"),
+        (True, False, "  a"),
+        (False, True, "a"),
+        (True, True, "a"),
+    ],
+)
+def test_decode_preserves_leading_whitespace_rules(
+    jit, dummy_prefix, remove_extra, expected
+):
+    proto = ModelProto()
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    for piece in ("▁", "▁a"):
+        proto.pieces.add(piece=piece, type=NORMAL)
+    proto.normalizer_spec.add_dummy_prefix = dummy_prefix
+    proto.normalizer_spec.remove_extra_whitespaces = remove_extra
+    processor = SentencePieceProcessor(
+        model_proto=proto.SerializeToString(), engine_config=EngineConfig(jit=jit)
+    )
+
+    assert processor.decode([1, 1, 2]) == expected
+    assert processor.decode(["▁", "▁", "▁a"]) == expected
+    assert processor.decode([2, 1, 2]) == (
+        "a  a" if dummy_prefix or remove_extra else " a  a"
+    )

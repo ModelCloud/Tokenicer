@@ -914,7 +914,6 @@ def load(
         and model_file.is_file()
         and (
             not graph
-            or model_type == "Unigram"
             or (model_type == "BPE" and (pattern is None or model.get("byte_fallback")))
         )
     ):

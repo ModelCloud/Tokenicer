@@ -412,6 +412,7 @@ class _Vocab:
         decoded = self.decoded
         pieces = self.pieces
         strip_bos = self.strip_bos
+        remove_extra = self.proto.normalizer_spec.remove_extra_whitespaces
         while index < size:
             piece_id = ids[index]
             if cython.compiled and not is_bos_ws and PyLong_CheckExact(piece_id):
@@ -462,7 +463,7 @@ class _Vocab:
             if is_bos_ws and strip_bos and pieces[piece_id].piece.startswith(_SPACE_STR):
                 surface = surface[1:]
             out.append(surface)
-            is_bos_ws = False
+            is_bos_ws = is_bos_ws and remove_extra and not surface
             index += 1
         text = "".join(out)
         if denormalizer is not None:
