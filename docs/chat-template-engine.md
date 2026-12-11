@@ -32,7 +32,7 @@ auditable renderer with a hard boundary:
 | `{% if %} / {% elif %} / {% else %}` | |
 | `{% for %}` | tuple targets, `{% else %}`, filtered form, `break`/`continue`. An undefined source is empty. Defined noniterable values raise `TypeError`. Tuple targets require a value for each name. |
 | `{% set %}` | plain names and `namespace` attributes |
-| `{% macro %}` | positional and keyword arguments, defaults, lexical scope |
+| `{% macro %}` | positional and keyword arguments, defaults, lexical scope, and the implicit `caller` keyword |
 | `{% generation %}` | renders its body |
 | `{# comment #}` | |
 | whitespace control | opening `+` and `-`, closing `-`, closing `+` for blocks and comments, `trim_blocks`, `lstrip_blocks` |
@@ -41,7 +41,11 @@ Quoted strings support Jinja escape sequences, including hexadecimal, octal,
 and Unicode character escapes.
 
 Operators: `or`, `and`, `not`, comparisons, `in` / `not in`, `is` tests, `~`,
-`+ - * / // % **`, conditional expressions.
+`+ - * / // % **`, conditional expressions. A conditional without `else`
+returns undefined when its condition is false. Tuple literals preserve their
+type for rendering, comparison, and concatenation. Tests and filters bind
+before binary operators, and `~` binds between addition and multiplication.
+Boolean values work as integer operands in arithmetic and sequence repetition.
 
 Filters: `tojson`, `default`, `trim`, `length`, `string`, `safe`, `upper`,
 `lower`, `title`, `capitalize`, `replace`, `join`, `first`, `last`, `list`,

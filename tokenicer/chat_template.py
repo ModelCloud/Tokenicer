@@ -127,6 +127,8 @@ class _Macro:
         extra_kwargs = dict(kwargs)
         for param in self.params[len(args) :]:
             extra_kwargs.pop(param, None)
+        if "caller" in self.captures:
+            frame["caller"] = extra_kwargs.pop("caller", UNDEFINED)
         if extra_kwargs and "kwargs" not in self.captures:
             raise TypeError(
                 f"macro {self.name!r} received unexpected keyword arguments"
@@ -459,10 +461,9 @@ _PREC = {
     ">=": 4,
     "in": 4,
     "not in": 4,
-    "is": 4,
-    "~": 5,
-    "+": 6,
-    "-": 6,
+    "+": 5,
+    "-": 5,
+    "~": 6,
     "*": 7,
     "/": 7,
     "//": 7,
@@ -505,8 +506,12 @@ class _Parser:
         node = self.binary(0)
         if not self.no_conditional and self.accept("name", "if"):
             condition = self.binary(0)
-            self.expect("name", "else")
-            return ("cond", condition, node, self.expression())
+            otherwise = (
+                self.expression()
+                if self.accept("name", "else")
+                else ("const", UNDEFINED)
+            )
+            return ("cond", condition, node, otherwise)
         return node
 
     def operator(self):
@@ -514,7 +519,7 @@ class _Parser:
         if token[0] == "op" and token[1] in _PREC:
             return token[1]
         if token[0] == "name":
-            if token[1] in ("or", "and", "in", "is"):
+            if token[1] in ("or", "and", "in"):
                 return token[1]
             if token[1] == "not" and self.peek(1) == ("name", "in"):
                 return "not in"
@@ -534,19 +539,6 @@ class _Parser:
             if prec < min_prec:
                 break
             self.pos += 2 if op == "not in" else 1
-            if op == "is":
-                negated = self.accept("name", "not")
-                name = self.peek()
-                if name[0] != "name":
-                    raise Unsupported("expected test name after 'is'")
-                self.pos += 1
-                if name[1] not in _TESTS:
-                    raise Unsupported(f"unsupported test {name[1]!r}")
-                args = []
-                if self.peek() == ("op", "("):
-                    args, _ = self.arguments()
-                left = ("test", left, name[1], args, negated)
-                continue
             right = self.binary(prec + 1)
             if op in _COMPARISONS and self.operator() in _COMPARISONS:
                 comparisons = [(op, right)]
@@ -568,7 +560,22 @@ class _Parser:
         return self.filtered(node) if with_filters else node
 
     def filtered(self, node):
-        while self.accept("op", "|"):
+        while True:
+            if self.accept("name", "is"):
+                negated = self.accept("name", "not")
+                name = self.peek()
+                if name[0] != "name":
+                    raise Unsupported("expected test name after 'is'")
+                self.pos += 1
+                if name[1] not in _TESTS:
+                    raise Unsupported(f"unsupported test {name[1]!r}")
+                args = []
+                if self.peek() == ("op", "("):
+                    args, _ = self.arguments()
+                node = ("test", node, name[1], args, negated)
+                continue
+            if not self.accept("op", "|"):
+                return node
             token = self.peek()
             if token[0] != "name":
                 raise Unsupported("expected filter name")
@@ -580,7 +587,6 @@ class _Parser:
             if self.peek() == ("op", "("):
                 args, kwargs = self.arguments()
             node = ("filter", node, token[1], args, kwargs)
-        return node
 
     def postfix(self):
         node = self.primary()
@@ -636,6 +642,8 @@ class _Parser:
             self.pos += 1
             return ("const", token[1])
         if self.accept("op", "("):
+            if self.accept("op", ")"):
+                return ("tuple", [])
             first = self.expression()
             if self.accept("op", ","):
                 items = [first]
@@ -648,7 +656,7 @@ class _Parser:
                             continue
                         self.expect("op", ")")
                         break
-                return ("list", items)
+                return ("tuple", items)
             self.expect("op", ")")
             return first
         if self.accept("op", "["):
@@ -1025,6 +1033,20 @@ def _filter_unique(value, case_sensitive=False, attribute=None):
     return result
 
 
+def _filter_title(value):
+    text = _to_text(value)
+    pieces = []
+    start = 0
+    for index, char in enumerate(text):
+        if char.isspace() or char in "-({[<":
+            if start < index:
+                pieces.append(text[start].upper() + text[start + 1 : index].lower())
+            pieces.append(char)
+            start = index + 1
+    pieces.append(text[start : start + 1].upper() + text[start + 1 :].lower())
+    return "".join(pieces)
+
+
 def _filter_round(value, precision=0, method="common"):
     if method == "common":
         return round(value, precision)
@@ -1097,7 +1119,7 @@ _FILTERS = {
     "escape": _filter_escape,
     "upper": lambda value: _to_text(value).upper(),
     "lower": lambda value: _to_text(value).lower(),
-    "title": lambda value: _to_text(value).title(),
+    "title": _filter_title,
     "capitalize": lambda value: _to_text(value).capitalize(),
     "replace": lambda value, old, new, count=-1: _to_text(value).replace(
         old, new, count
@@ -1136,7 +1158,7 @@ _FILTERS = {
 
 
 def _is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float))
 
 
 def _is_sequence(value):
@@ -1148,7 +1170,7 @@ _TESTS = {
     "undefined": lambda value: value is UNDEFINED,
     "none": lambda value: value is None,
     "string": lambda value: isinstance(value, str),
-    "number": lambda value: isinstance(value, (int, float)),
+    "number": _is_number,
     "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
     "float": lambda value: isinstance(value, float),
     "boolean": lambda value: isinstance(value, bool),
@@ -1218,7 +1240,7 @@ def _template_data(value, copy=True):
         if copy:
             if kind is dict:
                 return {key: _template_data(item, True) for key, item in value.items()}
-            return [_template_data(item, True) for item in value]
+            return kind(_template_data(item, True) for item in value)
         return value
     raise TypeError("Tokenicer chat templates accept only JSON-like data")
 
@@ -1255,8 +1277,8 @@ def _binary(op, left, right):
     if op == "+":
         if isinstance(left, str) and isinstance(right, str):
             return left + right
-        if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
-            return list(left) + list(right)
+        if type(left) in (list, tuple) and type(left) is type(right):
+            return left + right
         if _is_number(left) and _is_number(right):
             return left + right
         raise TemplateError("unsupported operands for '+'")
@@ -1267,9 +1289,9 @@ def _binary(op, left, right):
     if op == "*":
         if _is_number(left) and _is_number(right):
             return left * right
-        if isinstance(left, (str, list, tuple)) and type(right) is int:
+        if isinstance(left, (str, list, tuple)) and isinstance(right, int):
             return left * right
-        if type(left) is int and isinstance(right, (str, list, tuple)):
+        if isinstance(left, int) and isinstance(right, (str, list, tuple)):
             return left * right
         raise TemplateError("unsupported operands for '*'")
     if op == "/":
@@ -1506,14 +1528,21 @@ def _compile_expr(expr):
                 parts = [_compile_expr(item) for item in operands]
 
                 def run_concat(frame, parts=parts):
-                    values = [part(frame) for part in parts]
-                    for value in values:
-                        if type(value) is not str:
-                            result = values[0]
-                            for item in values[1:]:
-                                result = _binary("+", result, item)
-                            return result
-                    return "".join(values)
+                    remaining = iter(parts)
+                    result = next(remaining)(frame)
+                    if type(result) is str:
+                        strings = [result]
+                        for part in remaining:
+                            value = part(frame)
+                            if type(value) is not str:
+                                result = _binary("+", "".join(strings), value)
+                                break
+                            strings.append(value)
+                        else:
+                            return "".join(strings)
+                    for part in remaining:
+                        result = _binary("+", result, part(frame))
+                    return result
 
                 return run_concat
 
@@ -1537,6 +1566,9 @@ def _compile_expr(expr):
     if kind == "list":
         items = [_compile_expr(item) for item in expr[1]]
         return lambda frame: [item(frame) for item in items]
+    if kind == "tuple":
+        items = [_compile_expr(item) for item in expr[1]]
+        return lambda frame: tuple(item(frame) for item in items)
     if kind == "dict":
         pairs = [(_compile_expr(key), _compile_expr(value)) for key, value in expr[1]]
         return lambda frame: {key(frame): value(frame) for key, value in pairs}
@@ -1636,7 +1668,7 @@ def _macro_captures(nodes, params):
     while pending:
         node = pending.pop()
         if type(node) is tuple and len(node) == 2 and node[0] == "name":
-            if node[1] in ("varargs", "kwargs"):
+            if node[1] in ("varargs", "kwargs", "caller"):
                 captures.add(node[1])
         elif type(node) is tuple and node and node[0] == "macro":
             continue
