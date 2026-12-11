@@ -837,10 +837,12 @@ def test_cached_id_results_outlive_the_encoder_after_concurrent_first_use():
     reason="requires free-threaded CPython",
 )
 def test_other_workers_do_not_share_the_owners_cached_python_id():
+    ranks = {index.to_bytes(2, "little"): index for index in range(1024)}
+    ranks.update({b"a": 3000, b"b": 19384})
     encoding = Encoding(
         "cached-id",
         pat_str=".",
-        mergeable_ranks={b"a": 3000, b"b": 4024},
+        mergeable_ranks=ranks,
         special_tokens={},
     )
     encoder = encoding._native_encoder
@@ -859,7 +861,12 @@ def test_other_workers_do_not_share_the_owners_cached_python_id():
     assert large == [owner * 4096, owner]
     assert large[0][0] is large[1][0]
     assert large[1][0] is not owner[0]
-    assert very_large == [[3000, 4024] * 16384, [3000, 3000]]
+    assert very_large == [[3000, 19384] * 16384, [3000, 3000]]
+    # Both IDs have the same low 14 bits. They can both be reused in the
+    # large per-batch cache, without sharing either with the owner thread.
+    assert very_large[0][0] is very_large[0][2]
+    assert very_large[0][1] is very_large[0][3]
+    assert very_large[0][0] is not owner[0]
     assert very_large[1][0] is very_large[1][1]
 
 

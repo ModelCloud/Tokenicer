@@ -245,7 +245,9 @@ to use the cache owns it for the encoder's lifetime. Other callers create
 their own integer objects to avoid contention on shared reference counts.
 For batches of at least 4,096 IDs those callers reuse repeated integers
 within the current batch through a 1,024-slot table on the stack. Batches
-of at least 32,768 IDs try a 16,384-slot temporary table first.
+of at least 32,768 IDs try a 16,384-slot temporary table first. The larger
+table gives colliding IDs a separate index. IDs from 0 through 256 use
+the encoder's cached CPython small integers when slots are available.
 
 On CPython 3.13 and newer, small serial decode batches can collect up to
 4,096 ordinary token IDs across up to 16 rows and decode them in one native
