@@ -66,6 +66,11 @@ APIs above.
 
 ### Render a local chat template
 
+Chat templates accept LF, CRLF, and CR source line endings. Filters such as
+`map`, `selectattr`, `rejectattr`, `join`, and `sort` can select nested
+attributes with a dotted path. Explicit `escape` and `e` filters HTML-escape
+text.
+
 Load the local `.jinja` file once, then render each conversation with the
 compiled template. Rendering uses Tokenicer's own engine
 (`tokenicer.chat_template`), which implements the Jinja2 subset that model
@@ -88,7 +93,8 @@ ids = tokenizer.encode(prompt, special_tokens=False)
 When calling `render_chat(..., compile=...)`, the custom compiler can handle
 simple single-line templates with `add_generation_prompt`. If you pass other
 options, `render_chat()` forwards them to the tokenizer's own
-`apply_chat_template()`.
+`apply_chat_template()`. Compilers can be any callable.
+An unhashable callable is invoked without a compiled-template cache.
 
 ### Load Dream's published BPE files
 

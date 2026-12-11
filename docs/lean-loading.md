@@ -48,6 +48,9 @@ a path to a `.jinja` file. Relative paths resolve from the checkpoint directory.
 `bos_token` and `eos_token` available to the template. Explicit keyword
 arguments override those values.
 
+A configured `.jinja` filename must resolve to a local file. A missing file
+raises `FileNotFoundError`.
+
 Tokenicer caches up to 16 compiled checkpoint templates across tokenizers.
 Inline templates longer than 65,536 characters bypass the cache. Inline source
 changes and file metadata changes trigger recompilation. Each render uses its

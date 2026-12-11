@@ -91,23 +91,23 @@ def _cached_checkpoint_template(source_or_path, file_version=None):
 
 
 def _checkpoint_template(source, directory):
-    if source.endswith(".jinja"):
+    if source.endswith(".jinja") and not any(
+        tag in source for tag in ("{{", "{%", "{#")
+    ):
         path = directory / source
-        if path.suffix == ".jinja":
-            try:
-                info = path.stat()
-            except (FileNotFoundError, NotADirectoryError):
-                pass
-            else:
-                if S_ISREG(info.st_mode):
-                    version = (
-                        info.st_dev,
-                        info.st_ino,
-                        info.st_size,
-                        info.st_mtime_ns,
-                        info.st_ctime_ns,
-                    )
-                    return _cached_checkpoint_template(path, version)
+        info = path.stat()
+        if not S_ISREG(info.st_mode):
+            raise ValueError(
+                f"Tokenicer: expected a regular chat template file: {path}"
+            )
+        version = (
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+        return _cached_checkpoint_template(path, version)
     if type(source) is not str or len(source) > _MAX_CACHED_INLINE_CHARS:
         return compile_chat_template(source)
     return _cached_checkpoint_template(source)

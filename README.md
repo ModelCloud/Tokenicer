@@ -12,6 +12,8 @@ TokeNicer is a standalone tokenizer for LLM training and inference. It reads a c
 
 ## Install
 
+Tokenicer requires CPython 3.10 or newer, including free-threaded builds. A compatible C compiler and development headers enable native acceleration. The Python implementation is available when the native extension cannot build or load.
+
 ```sh
 pip install tokenicer
 ```
