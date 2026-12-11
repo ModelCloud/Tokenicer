@@ -151,6 +151,8 @@ current messages, configuration, and keyword arguments.
   and `rstrip` in `added_tokens_decoder` or named token descriptors for pieces
   in the base vocabulary. The backend preserves the checkpoint's declared IDs.
   The processor builds its ID-to-token lookup once when it loads the vocabulary.
+  Pickling a vocabulary-only tokenizer shares its WordPiece processor with
+  the Unicode fallback. The restored tokenizer builds that fallback on demand.
   When a word needs the configured unknown token and that token is absent
   from the vocabulary, encoding raises an error.
 - SentencePiece BPE and unigram model files (Llama-2, Mistral, TinyLlama,

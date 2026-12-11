@@ -288,13 +288,15 @@ class _UnicodeContent:
             with _unicode_load_lock:
                 if self._backend is None:
                     if isinstance(self._content, WordPieceProcessor):
+                        # The facade already owns this processor and pickle can
+                        # reuse it to rebuild the derived Unicode backend.
                         backend = _load_wordpiece_backend(self._content)
                     else:
                         # Compatible lean pipelines need no legacy graph rewrite.
                         backend = _load_serialized_content({}, self._content)
                         backend._backend.post_processor = None
+                        self._content = None
                     self._backend = backend
-                    self._content = None
         try:
             return self._backend.encode(text, special_tokens=False)
         except (UnicodeEncodeError, TypeError):
