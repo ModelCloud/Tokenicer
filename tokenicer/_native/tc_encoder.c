@@ -19,6 +19,7 @@
 
 struct tc_encoder {
     tc_regex *regex;
+    tc_unicode_classifier *classifier;
     tc_bpe *bpe;
     /*
      * Token id -> bytes.  When the blob fits 24 bits and every token is
@@ -217,6 +218,12 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
         }
     }
     encoder->dec_blob = tc_bpe_blob(encoder->bpe);
+    if (encoder->fast_digits > 0) {
+        encoder->classifier = tc_unicode_create();
+        if (encoder->classifier == NULL) {
+            encoder->fast_digits = 0;
+        }
+    }
     return encoder;
 }
 
@@ -224,6 +231,7 @@ void tc_encoder_free(tc_encoder *encoder) {
     if (encoder == NULL) {
         return;
     }
+    tc_unicode_free(encoder->classifier);
     tc_bpe_free(encoder->bpe);
     free(encoder->dec32);
     free(encoder->dec64);
@@ -441,12 +449,13 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
     }
     if (encoder->fast_digits > 0) {
         size_t saved = out->length;
-        result = tc_scan_for_each(text, length, encoder->fast_digits,
+        result = tc_scan_for_each(encoder->classifier, text, length,
+                                  encoder->fast_digits,
                                   tc_encode_piece, &context);
         if (result == 0) {
             return context.error;
         }
-        /* Invalid UTF-8: discard partial work and let PCRE2 decide. */
+        /* The scanner could not finish. Restart with the original regex. */
         out->length = saved;
         context.error = 0;
     }
@@ -513,12 +522,13 @@ int tc_encode_segments(const tc_encoder *encoder, const uint8_t *text,
     context.count = 0;
     context.overflow = 0;
     if (encoder->fast_digits > 0) {
-        result = tc_fast_for_each(text, length, encoder->fast_digits,
+        result = tc_fast_for_each(encoder->classifier, text, length,
+                                  encoder->fast_digits,
                                   tc_split_piece, &context);
         if (result == 0) {
             goto finish;
         }
-        /* Invalid UTF-8: restart the split with PCRE2. */
+        /* The scanner could not finish. Restart with the original regex. */
         context.seen = 0;
         context.segment_start = 0;
         context.segment_end = 0;

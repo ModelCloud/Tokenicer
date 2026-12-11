@@ -8,8 +8,8 @@
  * per piece: a 64 KiB document is ~14k JIT entries.  This scanner walks the
  * UTF-8 subject once and applies the same alternation in the same order, so
  * the emitted pieces are identical while the per-piece cost drops to a few
- * instructions.  Anything it cannot prove (invalid UTF-8) returns -1 and the
- * caller falls back to PCRE2.
+ * instructions.  Invalid UTF-8 or classification failure returns -1 and the caller falls
+ * back to PCRE2.
  *
  * The scanner lives in a header so the encoder can instantiate it with its
  * piece handler inlined, avoiding an indirect call per piece.
@@ -104,12 +104,8 @@ static inline int tc_utf8(const uint8_t *text, size_t length, size_t index,
     return -1;
 }
 
-/*
- * Decode one code point and return its class flags, or -1 for invalid UTF-8.
- * Plain ASCII bytes take a single table read and never enter the UTF-8
- * decoder, which is the common case for real text.
- */
-static inline int tc_classify(const uint8_t *text, size_t length, size_t index,
+static inline int tc_classify(tc_unicode_classifier *classifier,
+                              const uint8_t *text, size_t length, size_t index,
                               uint32_t *cp, size_t *next) {
     uint8_t byte = text[index];
 
@@ -118,35 +114,15 @@ static inline int tc_classify(const uint8_t *text, size_t length, size_t index,
         *next = index + 1;
         return tc_ascii_class[byte];
     }
-    if ((byte & 0xe0) == 0xc0) {
-        uint32_t value;
-        uint8_t low;
-
-        if (index + 1 >= length) {
-            return -1;
-        }
-        low = text[index + 1];
-        if ((low & 0xc0) != 0x80) {
-            return -1;
-        }
-        value = ((uint32_t)(byte & 0x1f) << 6) | (low & 0x3f);
-        if (value < 0x80) {
-            return -1;
-        }
-        *cp = value;
-        *next = index + 2;
-        return tc_class2[value - 0x80];
-    }
     if (tc_utf8(text, length, index, cp, next) != 0) {
         return -1;
     }
-    return tc_unicode_class_fast(*cp);
+    return tc_unicode_class(classifier, *cp, text + index, *next - index);
 }
 
-/* Case-insensitive contraction letter, including U+017F (long s). */
-static uint32_t tc_fold(uint32_t cp) {
-    if (cp == 0x017f) {
-        return 's';
+static uint32_t tc_fold(uint32_t cp, int cls) {
+    if (cp >= 0x80) {
+        return (unsigned)cls >> TC_CLASS_FOLD_SHIFT;
     }
     if (cp >= 'A' && cp <= 'Z') {
         return cp + ('a' - 'A');
@@ -154,11 +130,12 @@ static uint32_t tc_fold(uint32_t cp) {
     return cp;
 }
 
-static size_t tc_letter_run(const uint8_t *text, size_t length, size_t index) {
+static size_t tc_letter_run(tc_unicode_classifier *classifier,
+                            const uint8_t *text, size_t length, size_t index) {
     while (index < length) {
         uint32_t cp;
         size_t next;
-        int cls = tc_classify(text, length, index, &cp, &next);
+        int cls = tc_classify(classifier, text, length, index, &cp, &next);
         if (cls < 0) {
             return (size_t)-1;
         }
@@ -170,7 +147,8 @@ static size_t tc_letter_run(const uint8_t *text, size_t length, size_t index) {
     return index;
 }
 
-static inline int tc_scan_for_each(const uint8_t *text, size_t length,
+static inline int tc_scan_for_each(tc_unicode_classifier *classifier,
+                                   const uint8_t *text, size_t length,
                                    int max_digits, tc_fast_match_fn callback,
                                    void *context) {
     size_t index = 0;
@@ -178,14 +156,13 @@ static inline int tc_scan_for_each(const uint8_t *text, size_t length,
     if (max_digits < 1) {
         max_digits = 1;
     }
-    tc_unicode_prepare();
     while (index < length) {
         uint32_t cp;
         size_t next;
         size_t end = 0;
         int cls;
 
-        cls = tc_classify(text, length, index, &cp, &next);
+        cls = tc_classify(classifier, text, length, index, &cp, &next);
         if (cls < 0) {
             return -1; /* fall back to PCRE2 */
         }
@@ -194,17 +171,23 @@ static inline int tc_scan_for_each(const uint8_t *text, size_t length,
         if (cp == '\'') {
             uint32_t c1;
             size_t n1;
-            if (next < length &&
-                tc_classify(text, length, next, &c1, &n1) >= 0) {
-                uint32_t f1 = tc_fold(c1);
+            if (next < length) {
+                int c1class = tc_classify(classifier, text, length, next, &c1, &n1);
+                if (c1class < 0) {
+                    return -1;
+                }
+                uint32_t f1 = tc_fold(c1, c1class);
                 if (f1 == 's' || f1 == 't' || f1 == 'm' || f1 == 'd') {
                     end = n1;
                 } else if (f1 == 'r' || f1 == 'v' || f1 == 'l') {
                     uint32_t c2;
                     size_t n2;
-                    if (n1 < length &&
-                        tc_classify(text, length, n1, &c2, &n2) >= 0) {
-                        uint32_t f2 = tc_fold(c2);
+                    if (n1 < length) {
+                        int c2class = tc_classify(classifier, text, length, n1, &c2, &n2);
+                        if (c2class < 0) {
+                            return -1;
+                        }
+                        uint32_t f2 = tc_fold(c2, c2class);
                         if ((f1 == 'r' && f2 == 'e') ||
                             (f1 == 'v' && f2 == 'e') ||
                             (f1 == 'l' && f2 == 'l')) {
@@ -217,7 +200,7 @@ static inline int tc_scan_for_each(const uint8_t *text, size_t length,
 
         /* Branch 2: [^\r\n\p{L}\p{N}]?\p{L}+ */
         if (end == 0 && (cls & TC_CLASS_LETTER)) {
-            end = tc_letter_run(text, length, next);
+            end = tc_letter_run(classifier, text, length, next);
             if (end == (size_t)-1) {
                 return -1;
             }
@@ -226,12 +209,16 @@ static inline int tc_scan_for_each(const uint8_t *text, size_t length,
             !(cls & (TC_CLASS_LETTER | TC_CLASS_NUMBER))) {
             uint32_t d;
             size_t dn;
-            if (next < length &&
-                tc_classify(text, length, next, &d, &dn) >= 0 &&
-                (tc_unicode_class_fast(d) & TC_CLASS_LETTER)) {
-                end = tc_letter_run(text, length, dn);
-                if (end == (size_t)-1) {
+            if (next < length) {
+                int dcls = tc_classify(classifier, text, length, next, &d, &dn);
+                if (dcls < 0) {
                     return -1;
+                }
+                if (dcls & TC_CLASS_LETTER) {
+                    end = tc_letter_run(classifier, text, length, dn);
+                    if (end == (size_t)-1) {
+                        return -1;
+                    }
                 }
             }
         }
@@ -243,7 +230,7 @@ static inline int tc_scan_for_each(const uint8_t *text, size_t length,
             while (count < max_digits && j < length) {
                 uint32_t d;
                 size_t dn;
-                int dcls = tc_classify(text, length, j, &d, &dn);
+                int dcls = tc_classify(classifier, text, length, j, &d, &dn);
                 if (dcls < 0) {
                     return -1;
                 }
@@ -262,11 +249,14 @@ static inline int tc_scan_for_each(const uint8_t *text, size_t length,
             if (cp == ' ') {
                 uint32_t d;
                 size_t dn;
-                if (next < length &&
-                    tc_classify(text, length, next, &d, &dn) >= 0 &&
-                    !(tc_unicode_class_fast(d) &
-                      (TC_CLASS_SPACE | TC_CLASS_LETTER | TC_CLASS_NUMBER))) {
-                    start = next;
+                if (next < length) {
+                    int dcls = tc_classify(classifier, text, length, next, &d, &dn);
+                    if (dcls < 0) {
+                        return -1;
+                    }
+                    if (!(dcls & (TC_CLASS_SPACE | TC_CLASS_LETTER | TC_CLASS_NUMBER))) {
+                        start = next;
+                    }
                 }
             } else if (!(cls & (TC_CLASS_SPACE | TC_CLASS_LETTER |
                                 TC_CLASS_NUMBER))) {
@@ -281,7 +271,7 @@ static inline int tc_scan_for_each(const uint8_t *text, size_t length,
                     if (j >= length) {
                         break;
                     }
-                    dcls = tc_classify(text, length, j, &d, &dn);
+                    dcls = tc_classify(classifier, text, length, j, &d, &dn);
                     if (dcls < 0) {
                         return -1;
                     }
@@ -312,7 +302,7 @@ static inline int tc_scan_for_each(const uint8_t *text, size_t length,
                 if (j >= length) {
                     break;
                 }
-                dcls = tc_classify(text, length, j, &d, &dn);
+                dcls = tc_classify(classifier, text, length, j, &d, &dn);
                 if (dcls < 0) {
                     return -1;
                 }

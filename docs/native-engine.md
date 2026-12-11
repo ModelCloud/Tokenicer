@@ -117,7 +117,7 @@ the default is capped instead of using every logical CPU.
 PCRE2 is excellent at finding one match, but a tokenizer needs one match per
 piece: a 64 KiB document is about 14k JIT entries, and the per-entry overhead
 dominates. For the two pattern spellings used by the GPT-2/Qwen family and the
-Llama-3 family, the engine walks the UTF-8 subject once with a hand-written
+Llama-3 family, the engine walks UTF-8 input with a hand-written
 scanner that applies the same alternation in the same order:
 
 ```
@@ -130,18 +130,13 @@ scanner that applies the same alternation in the same order:
 |\s+
 ```
 
-`max_digits` is 1 for Qwen/GPT-2 and 3 for Llama-3. Unicode `\p{L}` and
-`\p{N}` come from a compact BMP bitmap plus a binary search for supplementary
-planes; the ranges are generated from the Unicode Character Database and
-verified against PCRE2 over every code point. The scanner reproduces PCRE2's
-backtracking for `\s+(?!\S)` (it leaves the final whitespace character for the
-next branch) and its Unicode case folding for `'s` (including U+017F).
-
-Any other pattern, and any subject that is not valid UTF-8, falls back to
-PCRE2. The fast path is selected by an exact pattern match, so it cannot
-change token ids for a pattern it was not written for. Tests compare the
-scanner with PCRE2 on the corpus and on 25k randomized Unicode documents for
-both pattern families.
+`max_digits` is 1 for Qwen/GPT-2 and 3 for Llama-3. ASCII properties come
+from a read-only lookup table. For non-ASCII characters, a fixed PyPcre
+pattern supplies letter, number, whitespace, and contraction case-folding
+properties from the linked PCRE2 library. Other patterns, invalid UTF-8, and
+classification errors use the original whole-pattern PyPcre path. Tests
+compare both paths on characters whose categories differ across Unicode
+versions.
 
 ### Shared token-id objects
 
@@ -170,11 +165,13 @@ without touching the cache at all.
 
 ### Class tables and fused scan
 
-The scanner classifies ASCII bytes and the two-byte UTF-8 range
-U+0080..U+07FF from two small tables that stay in L1; only three- and
-four-byte sequences reach the 64 KiB BMP bitmap. The scanner itself lives in
-`tc_scan.h`, so the encoder instantiates it with its piece handler inlined
-and pays no indirect call per piece.
+Each encoder using the fast scanner caches non-ASCII properties in 8,192
+direct-mapped 32-bit entries. A cache miss queries one UTF-8 scalar and a
+fixed ASCII suffix. Concurrent workers publish the code point and its
+properties together in one atomic word, so a collision can only require
+another lookup. The encoder owns this cache and the compiled property
+pattern. The scanner lives in `tc_scan.h` so the encoder can inline its piece
+handler and avoid an indirect call per piece.
 
 Decode packs each token's byte offset and length into one 32-bit word when
 the blob fits 24 bits and every token is shorter than 256 bytes (the common
@@ -416,9 +413,8 @@ informed the design.
 The current engine is the correctness and concurrency foundation. The
 following are the highest-value next steps, each with an independent oracle:
 
-1. Extend the table-driven pre-tokenizer (already exact for the GPT-2/Qwen and
-   Llama-3 families) to cl100k and o200k, and add optional SIMD kernels for
-   UTF-8 classification, always with PyPcre as the exact fallback.
+1. Extend the scanner to cl100k and o200k and profile optional SIMD kernels
+   for UTF-8 classification.
 2. A wider shared cache with clock eviction, plus zero-copy `bytes` and buffer
    inputs to remove the Python `str` conversion.
 3. A whole-corpus batch path that splits on document separators and encodes

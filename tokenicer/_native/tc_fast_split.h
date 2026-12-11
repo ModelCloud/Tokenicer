@@ -9,6 +9,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "tc_unicode.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -27,10 +29,11 @@ typedef int (*tc_fast_match_fn)(void *context, size_t start, size_t end);
  *   |\s+
  *
  * `max_digits` is 1 for the Qwen/GPT-2 variant and 3 for the Llama-3 variant.
- * Returns 0 after emitting every piece, or -1 when the subject is not valid
- * UTF-8 (the caller must then use PCRE2).
+ * Returns 0 after emitting every piece, or -1 on UTF-8/classification failure.
+ * After -1, discard any emitted prefix and restart with PCRE2.
  */
-int tc_fast_for_each(const uint8_t *text, size_t length, int max_digits,
+int tc_fast_for_each(tc_unicode_classifier *classifier, const uint8_t *text,
+                     size_t length, int max_digits,
                      tc_fast_match_fn callback, void *context);
 
 #ifdef __cplusplus

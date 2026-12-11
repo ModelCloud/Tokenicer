@@ -10,7 +10,8 @@
 
 #include "tc_scan.h"
 
-int tc_fast_for_each(const uint8_t *text, size_t length, int max_digits,
+int tc_fast_for_each(tc_unicode_classifier *classifier, const uint8_t *text,
+                     size_t length, int max_digits,
                      tc_fast_match_fn callback, void *context) {
-    return tc_scan_for_each(text, length, max_digits, callback, context);
+    return tc_scan_for_each(classifier, text, length, max_digits, callback, context);
 }
