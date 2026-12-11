@@ -319,6 +319,30 @@ def test_jit_cache_tracks_compiler_selected_by_wrapper(tmp_path, monkeypatch, bu
     assert cache_dirs[0] == cache_dirs[1] != cache_dirs[2]
 
 
+@pytest.mark.parametrize(
+    ("build", "module"),
+    [("_build_native", "_toknicer"), ("_native", "_tokenicer_native")],
+)
+def test_unreadable_jit_cache_gets_one_rebuild(tmp_path, monkeypatch, build, module):
+    from tokenicer.engines import _jit
+
+    attempts = []
+    suffix = _jit.sysconfig.get_config_var("EXT_SUFFIX")
+
+    def produce_unreadable_binary(command, *, cwd, **kwargs):
+        output = Path(cwd) / (module + suffix)
+        output.write_bytes(b"not a dynamic library")
+        attempts.append(output)
+        return subprocess.CompletedProcess(command, 0, stdout="")
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(_jit.subprocess, "run", produce_unreadable_binary)
+    for expected in (1, 2):
+        with pytest.raises(ImportError):
+            getattr(_jit, build)()
+        assert len(attempts) == expected
+
+
 def test_cython_jit_cache_separates_linker_overrides(tmp_path, monkeypatch):
     from tokenicer.engines import _jit
 

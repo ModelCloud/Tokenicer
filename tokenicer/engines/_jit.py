@@ -232,6 +232,23 @@ def _cython_build_tool_identity(name):
     return _toolchain_identity(arguments) if arguments else ("", "", "")
 
 
+def _load_extension(name, target):
+    spec = importlib.util.spec_from_file_location(name, target)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _reuse_extension(name, target):
+    if target.is_file():
+        try:
+            return _load_extension(name, target)
+        except (ImportError, OSError):
+            # Keep the old file until the builder can replace it atomically.
+            pass
+    return None
+
+
 def _native():
     root = Path(__file__).parent
     builder = root / "_build.py"
@@ -260,26 +277,26 @@ def _native():
     cache = Path.home() / ".cache" / "tokenicer" / "jit" / digest.hexdigest()
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = cache / ("_tokenicer_native" + suffix)
+    module_name = f"{__package__}._tokenicer_native"
     with _build_lock(cache / "build.lock"):
-        if not target.is_file():
-            with tempfile.TemporaryDirectory(dir=cache) as build:
-                result = subprocess.run(
-                    _builder_command(builder, dependencies=("Cython", "setuptools")),
-                    cwd=build,
-                    env=env,
-                    check=False,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    errors="replace",
-                )
-                if result.returncode:
-                    raise RuntimeError(result.stdout[-4000:])
-                os.replace(Path(build) / target.name, target)
-    spec = importlib.util.spec_from_file_location(f"{__package__}._tokenicer_native", target)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+        loaded = _reuse_extension(module_name, target)
+        if loaded is not None:
+            return loaded
+        with tempfile.TemporaryDirectory(dir=cache) as build:
+            result = subprocess.run(
+                _builder_command(builder, dependencies=("Cython", "setuptools")),
+                cwd=build,
+                env=env,
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            if result.returncode:
+                raise RuntimeError(result.stdout[-4000:])
+            os.replace(Path(build) / target.name, target)
+        return _load_extension(module_name, target)
 
 
 def kernels(config: EngineConfig):
@@ -342,27 +359,27 @@ def _build_native():
     cache = Path.home() / ".cache" / "tokenicer" / "native" / _native_digest(env)
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = cache / ("_toknicer" + suffix)
+    module_name = "tokenicer._toknicer"
     with _build_lock(cache / "build.lock"):
-        if not target.is_file():
-            with tempfile.TemporaryDirectory(dir=cache) as build:
-                output = Path(build) / target.name
-                result = subprocess.run(
-                    _builder_command(builder, "--output", str(output), dependencies=("pcre",)),
-                    cwd=build,
-                    env=env,
-                    check=False,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    errors="replace",
-                )
-                if result.returncode:
-                    raise RuntimeError(result.stdout[-4000:])
-                os.replace(output, target)
-    spec = importlib.util.spec_from_file_location("tokenicer._toknicer", target)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+        loaded = _reuse_extension(module_name, target)
+        if loaded is not None:
+            return loaded
+        with tempfile.TemporaryDirectory(dir=cache) as build:
+            output = Path(build) / target.name
+            result = subprocess.run(
+                _builder_command(builder, "--output", str(output), dependencies=("pcre",)),
+                cwd=build,
+                env=env,
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            if result.returncode:
+                raise RuntimeError(result.stdout[-4000:])
+            os.replace(output, target)
+        return _load_extension(module_name, target)
 
 
 def native(config: EngineConfig):

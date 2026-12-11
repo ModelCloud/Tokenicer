@@ -20,6 +20,8 @@ gh workflow run release.yml --ref main -f "source_commit=$(git rev-parse HEAD)" 
 
 GitHub Release events build their event commit. Potential PyPI uploads queue
 together across refs, and build-only runs proceed independently.
+Pull requests that change packaged source or archive inputs run this preflight
+without publishing. The installed smoke covers native and JIT-disabled encoding.
 
 The engine is used by the tiktoken-compatible `Encoding` class. It reproduces
 the reference token ids exactly (validated against `tiktoken` and the
@@ -60,6 +62,8 @@ the module fails to load, Tokenicer logs a warning and tries the usual JIT
 build. On POSIX, a forked child gets its own JIT initialization lock and
 uses the same on-disk cache. It can wait for a parent build to publish the
 extension and then load it.
+If a cached extension fails to load, the builder attempts one rebuild under the
+same cache lock before using the fallback.
 
 The isolated JIT builders resolve build dependencies from their installed
 locations, including pip target directories on the application's import

@@ -6,6 +6,7 @@
 
 - Validate the installed source and release version before PyPI publication. Document compiler requirements for a clean PyPcre install.
 - Pin Release preflights to a verified commit, serialize PyPI upload runs, and document the dependencies installed with Tokenicer.
+- Run the source-distribution preflight for changes to packaged files and exercise JIT-disabled encoding in the installed smoke test.
 
 - Preserve saved BPE decoder and added-token behavior, including ByteLevel special tokens and decoder-free graphs.
 - Preserve BPE vocabulary and added-token identities when IDs or decoded bytes coincide, and skip unmapped IDs in versioned checkpoint decode.
@@ -36,6 +37,7 @@
 - Resolve GCC-compatible compiler search paths before JIT builds and include them in cache keys.
 - Preserve literal double quotes in Windows JIT compiler options.
 - Include compilers launched through explicit wrapper commands in JIT cache keys.
+- Rebuild unreadable cached JIT extensions under the cache lock before falling back.
 
 - Ship the changelog, documentation linked by the README, and native-engine diagrams in the source distribution.
 - Fix the benchmark guide link in source archives.

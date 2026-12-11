@@ -82,7 +82,14 @@ def main():
         ranks = path / "vocab.tiktoken"
         raw = b"YQ== 0\nYg== 1\nYWI= 2\n"
         ranks.write_bytes(raw)
-        bpe = assets.load_tiktoken(ranks, pattern=r"\p{L}+", special_tokens={"<eos>": 3}, expected_hash=sha256(raw).hexdigest())
+        options = {"pattern": r"\p{L}+", "special_tokens": {"<eos>": 3}, "expected_hash": sha256(raw).hexdigest()}
+        pure = assets.load_tiktoken(ranks, engine_config=config(jit=False), **options)
+        assert pure._native_encoder is None
+        assert pure._backend.__name__ == f"{package}.engines._kernels"
+        assert pure.encode_ordinary_batch(["ab", "a"]) == [[2], [0]]
+        assert pure.decode([2, 3]) == "ab<eos>"
+
+        bpe = assets.load_tiktoken(ranks, **options)
         assert bpe._native_encoder is not None
         assert bpe.encode_ordinary("a") == [0]
         assert bpe.encode_ordinary_batch(["ab", "a"]) == [[2], [0]]
