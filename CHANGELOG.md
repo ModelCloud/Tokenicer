@@ -135,6 +135,7 @@
 - `load()` now also accepts the legacy Qwen2/Dream `vocab.json` + `merges.txt` + `tokenizer_config.json` layout, so callers no longer need `load_qwen_bpe` for a normal checkpoint directory.
 - Accept legacy Qwen2 vocabularies without an empty added-token declaration map and reject empty saved tokenizer graphs even beside a usable SentencePiece model.
 - Discover `spm.model` in checkpoint directories and honor `extra_special_tokens` when skipping special tokens during decode.
+- Load the single available versioned tokenizer graph declared by a checkpoint when `tokenizer.json` is absent.
 - **Breaking:** rename `render_chat(..., compile_template=...)` to `render_chat(..., compile=...)`. The hook is an optional `source -> template` compiler for simple templates; it is not the template source.
 - **Breaking:** rename the `add_special_tokens` keyword on `tokenicer.load()` tokenizers to `special_tokens` (`encode(..., special_tokens=False)`), matching the rest of the lean API. The serialized fallback and WordPiece engine accept the same keyword.
 - Render the benchmark charts as SVG, one full-width x-aligned panel per chart, and add `benchmarks/plot_concurrency.py` with encode/decode throughput and speedup from 1 to 1024 concurrent requests.

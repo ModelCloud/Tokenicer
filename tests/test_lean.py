@@ -149,6 +149,49 @@ def test_nonlean_graph_with_explicit_basename(tmp_path):
     assert load(path).encode("a") == [1]
 
 
+@pytest.mark.parametrize("snapshot_links", [False, True])
+def test_checkpoint_directory_reads_sole_declared_versioned_graph(
+    tmp_path, snapshot_links
+):
+    root = tmp_path
+    if snapshot_links:
+        root = tmp_path / "snapshots" / ("1" * 40)
+        root.mkdir(parents=True)
+        blobs = tmp_path / "blobs"
+        blobs.mkdir()
+
+    reference = Tokenizer(models.WordLevel({"[UNK]": 0, "a": 1}, unk_token="[UNK]"))
+    graph_path = root / "tokenizer.4.33.2.json"
+    config_path = root / "tokenizer_config.json"
+    assets = {
+        graph_path: reference.to_str(),
+        config_path: json.dumps(
+            {"fast_tokenizer_files": [graph_path.name, "tokenizer.99.0.json"]}
+        ),
+    }
+    for index, (path, content) in enumerate(assets.items()):
+        if snapshot_links:
+            blob = blobs / f"blob-{index}"
+            blob.write_text(content, encoding="utf-8")
+            try:
+                path.symlink_to(f"../../blobs/{blob.name}")
+            except OSError as exc:
+                pytest.skip(f"Symlinks are unavailable: {exc}")
+        else:
+            path.write_text(content, encoding="utf-8")
+
+    ids = reference.encode("a").ids
+    assert load(graph_path).encode("a") == ids
+    assert load(root).encode("a") == ids
+
+    canonical = Tokenizer(
+        models.WordLevel({"[UNK]": 0, "x": 1, "a": 2}, unk_token="[UNK]")
+    )
+    canonical.save(str(root / "tokenizer.json"))
+    assert load(root).encode("a") == canonical.encode("a").ids
+    assert load(graph_path).encode("a") == ids
+
+
 @pytest.mark.parametrize("model_type", ["wordpiece", "wordlevel"])
 @pytest.mark.parametrize("extras", [["[USER]"], {"user_token": {"content": "[USER]"}}])
 @pytest.mark.parametrize("ordinary", [None, "graph", "config"])

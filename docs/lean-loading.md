@@ -63,6 +63,9 @@ ID iterators, including on model-only SentencePiece checkpoints.
 - `tokenizer.json`: the BPE, WordPiece, or Unigram model, merge list or
   vocabulary, pre-tokenizer, normalizer, decoder, post-processor, and added
   tokens.
+  If `tokenizer.json` is absent, a single available
+  `tokenizer.<version>.json` named in `fast_tokenizer_files` supplies the
+  saved graph. An explicit graph path selects that file.
 - `tokenizer.model`, `spiece.model`, `sentencepiece.bpe.model`,
   `sentencepiece.model`, or `spm.model`: SentencePiece BPE or unigram models.
   Pass the directory containing the model to `load()`. The model file alone is enough.
