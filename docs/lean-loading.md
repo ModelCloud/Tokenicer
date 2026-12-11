@@ -62,9 +62,9 @@ one-shot ID iterators.
 - `tokenizer.json`: the BPE, WordPiece, or Unigram model, merge list or
   vocabulary, pre-tokenizer, normalizer, decoder, post-processor, and added
   tokens.
-- `tokenizer.model`, `spiece.model`, `sentencepiece.bpe.model`, or
-  `sentencepiece.model`: SentencePiece BPE or unigram models. Pass the
-  directory containing the model to `load()`. The model file alone is enough.
+- `tokenizer.model`, `spiece.model`, `sentencepiece.bpe.model`,
+  `sentencepiece.model`, or `spm.model`: SentencePiece BPE or unigram models.
+  Pass the directory containing the model to `load()`. The model file alone is enough.
   When `add_bos_token` or `add_eos_token` is enabled, the loader uses the
   model's corresponding control piece unless the config specifies that role.
 - `vocab.txt`: WordPiece vocabularies for BERT-family checkpoints that do not
@@ -216,8 +216,11 @@ The serialized engine applies its saved boundary
 and composed post-processors once, after call-time content truncation.
 Truncation reserves room for each copy of the input in a repeated template.
 The input slots still apply when special-token insertion is disabled.
-Decoding with `skip_special_tokens=True` also skips configured additional
-special tokens that resolve to IDs in the loaded vocabulary.
+Decoding with `skip_special_tokens=True` also skips configured
+`additional_special_tokens` that resolve to IDs in the loaded vocabulary.
+Saved graphs also honor `extra_special_tokens` for vocabulary entries with no
+added-token declaration or one that marks them special. Explicit declarations
+in `tokenizer_config.json` supply the status for these entries when present.
 Serialized backends read unmarked UTF-8 graph bytes directly when the saved
 pipeline needs no legacy translation.
 
