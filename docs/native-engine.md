@@ -42,7 +42,9 @@ dependencies from that site.
 The native JIT compiler honors `CC` with shell-style quoting and arguments,
 such as `CC="cc -pipe"` or `CC="ccache clang"`. Both JIT builders resolve
 relative `PATH` entries and relative compiler or linker paths from the
-caller's working directory. The cache distinguishes macOS deployment target,
+caller's working directory. The builders also resolve and track GCC-compatible
+header, library, and subtool search paths set by `CPATH`, `C_INCLUDE_PATH`,
+`LIBRARY_PATH`, and `COMPILER_PATH`. The cache distinguishes macOS deployment target,
 SDK selection, and developer tool directory settings. It also tracks the
 selected compiler and linker files so an in-place tool upgrade invalidates
 the cached build. On Windows, the native C engine uses a GCC-compatible toolchain
