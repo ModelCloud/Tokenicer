@@ -31,6 +31,7 @@
 - Keep batching and chat on serialized and legacy Qwen loaders, apply composed post-processors, and read the model configuration padding ID.
 - Resolve configured special token IDs from explicit IDs or checkpoint token names. Honor `max_length` when the lean batch call uses `padding="max_length"`.
 - Honor checkpoint padding and truncation sides when batching, with truncation applied before boundary tokens are inserted.
+- Use checkpoint length and padding defaults, integer NumPy batches, and the configured worker count for eligible checkpoint batches. Remove configured padding and named special tokens when decoding with `skip_special_tokens=True`.
 - Keep short rows in native batches when another row needs generic fallback, and stop reading Linux CPU topology once the automatic worker cap is reached.
 - Honor the batch thread limit even after a wider batch warms the native pool. Automatic native BPE fan-out stays within the default physical-core budget of up to eight threads.
 - Run Windows native batches in the system thread pool and initialize their thread-local piece cache key once.
