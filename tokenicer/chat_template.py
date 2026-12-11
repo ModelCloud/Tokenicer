@@ -995,7 +995,10 @@ def _filter_map(value, *args, **kwargs):
     function = _FILTERS.get(name)
     if function is None:
         raise Unsupported(f"unsupported filter {name!r}")
-    yield from (function(item, *arguments, **kwargs) for item in value)
+    if arguments or kwargs:
+        yield from (function(item, *arguments, **kwargs) for item in value)
+    else:
+        yield from map(function, value)
 
 
 _JOIN_DELIMITER_UNSET = object()
