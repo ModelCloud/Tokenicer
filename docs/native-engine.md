@@ -35,7 +35,12 @@ relative `PATH` entries and relative compiler or linker paths from the
 caller's working directory. The cache distinguishes macOS deployment target,
 SDK selection, and developer tool directory settings. It also tracks the
 selected compiler and linker files so an in-place tool upgrade invalidates
-the cached build. For sanitizer testing, `TOKENICER_NATIVE_MODULE` can point to a
+the cached build. On Windows, the native C engine uses a GCC-compatible toolchain
+and accepts backslashes in `CC` paths. Quote paths containing spaces. The builders
+log failed compilation diagnostics and continue through the available fallbacks,
+even if compiler messages use a different encoding from Python.
+On Windows the Cython cache also tracks MSVC compiler, linker, and SDK
+environment settings. For sanitizer testing, `TOKENICER_NATIVE_MODULE` can point to a
 prebuilt `_toknicer` extension. If the extension filename is unsupported or
 the module fails to load, Tokenicer logs a warning and tries the usual JIT
 build. On POSIX, a forked child gets its own JIT initialization lock and

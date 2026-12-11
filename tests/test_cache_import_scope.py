@@ -182,6 +182,67 @@ def test_jit_cache_separates_tools_updated_in_place(tmp_path, monkeypatch, build
     assert len(cache_dirs) == 2
 
 
+@pytest.mark.parametrize("backend", ["native", "kernels"])
+def test_jit_falls_back_after_non_utf8_compiler_error(tmp_path, monkeypatch, caplog, backend):
+    from tokenicer.engines import _jit
+
+    run = subprocess.run
+
+    def run_utf8(command, **kwargs):
+        return run(command, encoding="utf-8", **kwargs)
+
+    failing_builder = [sys.executable, "-c", "import os; os.write(2, b'compiler failed: \\xe9'); raise SystemExit(1)"]
+    monkeypatch.setattr(_jit, "_builder_command", lambda *args, **kwargs: failing_builder)
+    monkeypatch.setattr(_jit.subprocess, "run", run_utf8)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(_jit, "_native_backend", None)
+    monkeypatch.setattr(_jit, "_native_failed", False)
+    monkeypatch.setattr(_jit, "_backend", None)
+    config = _jit.EngineConfig()
+
+    expected = None if backend == "native" else _jit._kernels
+    assert getattr(_jit, backend)(config) is expected
+    assert "compiler failed:" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (r"C:\mingw64\bin\gcc.exe -pipe", r"C:\mingw64\bin\gcc.exe"),
+        (r".\tools\gcc.exe -pipe", r".\tools\gcc.exe"),
+        (r'"C:\Program Files\toolchain\gcc.exe" -pipe', r"C:\Program Files\toolchain\gcc.exe"),
+    ],
+)
+def test_windows_jit_keeps_backslashes_in_compiler_paths(monkeypatch, command, expected):
+    from tokenicer.engines import _native_build
+
+    monkeypatch.setattr(_native_build.sys, "platform", "win32")
+    monkeypatch.setenv("CC", command)
+    assert _native_build._compiler() == [expected, "-pipe"]
+
+
+@pytest.mark.parametrize("name", ["CL", "_CL_", "LINK", "_LINK_", "DISTUTILS_USE_SDK", "WindowsSDKVersion"])
+def test_windows_cython_cache_separates_msvc_settings(tmp_path, monkeypatch, name):
+    from tokenicer.engines import _jit
+
+    cache_dirs = set()
+
+    def stop_before_compile(command, *, cwd, env, **kwargs):
+        assert env[name] == os.environ[name]
+        cache_dirs.add(Path(cwd).parent)
+        return subprocess.CompletedProcess(command, 1, stdout="stop before compile")
+
+    monkeypatch.setattr(_jit.sys, "platform", "win32")
+    monkeypatch.setattr(_jit.sysconfig, "get_config_var", {"EXT_SUFFIX": ".pyd"}.get)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(_jit.subprocess, "run", stop_before_compile)
+    for value in ("first", "second"):
+        monkeypatch.setenv(name, value)
+        with pytest.raises(RuntimeError, match="stop before compile"):
+            _jit._native()
+    assert len(cache_dirs) == 2
+
+
 def test_cython_jit_cache_separates_linker_overrides(tmp_path, monkeypatch):
     from tokenicer.engines import _jit
 
