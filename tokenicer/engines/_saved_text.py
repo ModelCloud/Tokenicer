@@ -1,0 +1,689 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Text stages from a saved tokenizer graph."""
+
+import base64
+import unicodedata
+from bisect import bisect_right
+from functools import cache, partial
+from itertools import groupby, pairwise
+
+import pcre
+
+from ._kernels import _Normalizer
+from ._saved_unicode9 import (
+    ASSIGNED,
+    CONTROL,
+    NONSPACING,
+    PUNCTUATION,
+    SCRIPT_STARTS,
+    SCRIPT_VALUES,
+)
+from .sentencepiece_model_pb2 import NormalizerSpec, TrainerSpec
+from .tiktoken import _flatten_nested_classes, _translate_rust_class_intersection
+from .wordpiece import _tokenize_chinese_chars
+
+BYTE_PATTERN = (
+    r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"
+)
+SPACE = (
+    " \t\n\r\v\f\x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def byte_alphabet():
+    direct = set(range(33, 127)) | set(range(161, 173)) | set(range(174, 256))
+    next_char = 256
+    alphabet = {}
+    for byte in range(256):
+        if byte in direct:
+            alphabet[byte] = chr(byte)
+        else:
+            alphabet[byte] = chr(next_char)
+            next_char += 1
+    return alphabet
+
+
+BYTE_ENCODER = tuple(byte_alphabet().values())
+BYTE_DECODER = {character: byte for byte, character in enumerate(BYTE_ENCODER)}
+_BYTE_TRANSLATION = str.maketrans(
+    {byte: char for byte, char in enumerate(BYTE_ENCODER) if byte != ord(char)}
+)
+
+
+def byte_encode(text):
+    return text.encode().decode("latin-1").translate(_BYTE_TRANSLATION)
+
+
+def byte_decode(tokens):
+    raw = bytearray()
+    for token in tokens:
+        if all(character in BYTE_DECODER for character in token):
+            raw.extend(BYTE_DECODER[character] for character in token)
+        else:
+            raw.extend(token.encode())
+    return [raw.decode(errors="replace")]
+
+
+@cache
+def _host_has_saved_categories():
+    letter = pcre.compile(r"\p{L}")
+    return bool(letter.fullmatch("\U000105c9")) and not letter.fullmatch("\U00016ea0")
+
+
+@cache
+def _category_contents(category, complement):
+    from ._saved_unicode16 import CATEGORY_RANGES
+
+    if category in CATEGORY_RANGES:
+        keys = (category,)
+    elif category in {"L", "M", "N", "P", "S", "Z", "C"}:
+        keys = tuple(key for key in CATEGORY_RANGES if key.startswith(category))
+    else:
+        return None
+    ranges = sorted(
+        (start, stop)
+        for key in keys
+        for start, stop in zip(CATEGORY_RANGES[key][::2], CATEGORY_RANGES[key][1::2])
+    )
+    if complement:
+        ranges = [(0, 0), *ranges, (0x110000, 0x110000)]
+        ranges = [
+            (left[1], right[0])
+            for left, right in pairwise(ranges)
+            if left[1] < right[0]
+        ]
+    merged = []
+    for start, stop in ranges:
+        if merged and merged[-1][1] == start:
+            merged[-1] = merged[-1][0], stop
+        else:
+            merged.append((start, stop))
+    # PCRE UTF patterns cannot mention surrogate code units.
+    scalar_ranges = [
+        (max(start, low), min(stop, high))
+        for start, stop in merged
+        for low, high in ((0, 0xD800), (0xE000, 0x110000))
+        if max(start, low) < min(stop, high)
+    ]
+    return "".join(
+        f"\\x{{{start:x}}}"
+        if stop == start + 1
+        else f"\\x{{{start:x}}}-\\x{{{stop - 1:x}}}"
+        for start, stop in scalar_ranges
+    )
+
+
+def _saved_categories(pattern):
+    # A wheel can use the system PCRE2, with a Unicode version different
+    # from the saved graph dialect. Only that case needs explicit ranges.
+    if "\\p{" not in pattern and "\\P{" not in pattern:
+        return pattern
+    if _host_has_saved_categories():
+        return pattern
+    output = []
+    in_class = False
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\" and index + 1 < len(pattern):
+            mode = pattern[index + 1 : index + 3]
+            if mode in ("p{", "P{"):
+                stop = pattern.find("}", index + 3)
+                if stop >= 0:
+                    category = pattern[index + 3 : stop]
+                    explicit = _category_contents(category, in_class and mode == "P{")
+                    if explicit:
+                        prefix = "" if in_class else "[^" if mode == "P{" else "["
+                        suffix = "" if in_class else "]"
+                        output.append(prefix + explicit + suffix)
+                        index = stop + 1
+                        continue
+            output.append(pattern[index : index + 2])
+            index += 2
+            continue
+        if char == "[":
+            in_class = True
+        elif char == "]":
+            in_class = False
+        output.append(char)
+        index += 1
+    return "".join(output)
+
+
+def _saved_regex(pattern):
+    # The saved graph dialect uses line anchors and m for dot-all.
+    pattern = _translate_rust_class_intersection(_flatten_nested_classes(pattern))
+    pattern = pcre.sub(
+        r"\(\?([imsx-]+)(?=[:)])",
+        lambda match: "(?" + match[1].translate(str.maketrans("ms", "sm")),
+        pattern,
+    )
+    escapes = {"h": r"\p{AHex}", "H": r"\P{AHex}", "v": r"\x0b", "V": "V"}
+    pattern = pcre.sub(
+        r"\\([\\hHvV])", lambda match: escapes.get(match[1], match[0]), pattern
+    )
+    return pcre.compile(_saved_categories(pattern), pcre.MULTILINE)
+
+
+@cache
+def _byte_split_pattern():
+    return _saved_regex(BYTE_PATTERN)
+
+
+@cache
+def _whitespace_pattern():
+    word = r"\p{L}\p{M}\p{Nl}\p{Nd}\p{Pc}\x{200C}\x{200D}"
+    return _saved_regex(f"[{word}]+|[^{word}\\s]+")
+
+
+def _literal_fold(pattern):
+    match = pcre.fullmatch(r"\(\?i\)([\p{L}]+)|\(\?i:([\p{L}]+)\)", pattern)
+    return (match[1] or match[2]).casefold() if match else None
+
+
+def _fold_spans(text, needle):
+    # Map full Unicode folds back to source boundaries, so a match cannot
+    # consume half of a character that folds to several code points.
+    parts = []
+    offsets = {0: 0}
+    size = 0
+    for end, character in enumerate(text, 1):
+        folded = character.casefold()
+        parts.append(folded)
+        size += len(folded)
+        offsets[size] = end
+    haystack = "".join(parts)
+    start = 0
+    while (found := haystack.find(needle, start)) >= 0:
+        end = found + len(needle)
+        if found in offsets and end in offsets:
+            yield offsets[found], offsets[end]
+            start = end
+        else:
+            start = found + 1
+
+
+def _match_spans(regex, text):
+    # Oniguruma advances by one character after an empty match, and ignores
+    # an empty match at the end of the preceding nonempty match.
+    position = 0
+    last_end = -1
+    while position <= len(text):
+        for match in regex.finditer(text, position):
+            start, end = match.span()
+            if start != end:
+                yield start, end
+                last_end = end
+                continue
+            if start != last_end:
+                yield start, end
+            last_end = end
+            # Restart at the next character. The PCRE iterator would first
+            # retry a nonempty match at the same position.
+            position = end + 1
+            break
+        else:
+            return
+
+
+def _spans(pattern):
+    if "String" in pattern:
+        regex = pcre.compile(pcre.escape(pattern["String"]))
+    elif "Regex" in pattern:
+        source = pattern["Regex"]
+        if needle := _literal_fold(source):
+            return lambda text: _fold_spans(text, needle)
+        regex = _saved_regex(source)
+    else:
+        raise ValueError("Tokenicer: invalid saved text pattern")
+    return lambda text: _match_spans(regex, text)
+
+
+def _replace(spans, replacement, text):
+    if not text:
+        return text
+    output = []
+    cursor = 0
+    for start, end in spans(text):
+        output.extend((text[cursor:start], replacement))
+        cursor = end
+    output.append(text[cursor:])
+    return "".join(output)
+
+
+_NMT_REPLACEMENTS = dict.fromkeys(
+    map(ord, "\t\n\f\r\u1680\u200b\u200c\u200d\u200e\u200f\u2028\u2029▁\ufeff\ufffd"),
+    " ",
+)
+_NMT_REPLACEMENTS.update(
+    dict.fromkeys(
+        (*range(1, 9), 11, *range(14, 32), 0x7F, 0x8F, 0x9F),
+        None,
+    )
+)
+
+
+def _in_ranges(ranges, char):
+    return bool(bisect_right(ranges, ord(char)) % 2)
+
+
+def _normalize_unicode(form, text):
+    if text.isascii():
+        return text
+    # Newer characters were inert, with combining class zero, in Unicode 9.
+    # Python's normalization is stable for text already assigned in Unicode 9.
+    output = []
+    start = 0
+    for end, character in enumerate(text):
+        if not _in_ranges(ASSIGNED, character):
+            output.extend((unicodedata.normalize(form, text[start:end]), character))
+            start = end + 1
+    output.append(unicodedata.normalize(form, text[start:]))
+    return "".join(output)
+
+
+def _remove_accents(text):
+    return "".join(char for char in text if not _in_ranges(NONSPACING, char))
+
+
+def _bert(node, text):
+    lower = node.get("lowercase", True)
+    strip = node.get("strip_accents")
+    if node.get("clean_text", True):
+        text = "".join(
+            " " if char in SPACE else char
+            for char in text
+            if char in "\t\n\r" or (char != "\ufffd" and not _in_ranges(CONTROL, char))
+        )
+    if node.get("handle_chinese_chars", True):
+        text = _tokenize_chinese_chars(text)
+    if lower if strip is None else strip:
+        text = _remove_accents(_normalize_unicode("NFD", text))
+    if lower:
+        text = "".join(character.lower() for character in text)
+    return text
+
+
+def normalizer(node):
+    if node is None:
+        return str
+    kind = node["type"]
+    if kind == "Sequence":
+        stages = tuple(map(normalizer, node["normalizers"]))
+
+        def normalize(text):
+            for stage in stages:
+                text = stage(text)
+            return text
+
+        return normalize
+    if kind in ("NFC", "NFD", "NFKC", "NFKD"):
+        return partial(_normalize_unicode, kind)
+    if kind == "Lowercase":
+        return lambda text: "".join(character.lower() for character in text)
+    if kind == "StripAccents":
+        return lambda text: "".join(
+            char for char in text if unicodedata.category(char) != "Mn"
+        )
+    if kind == "Nmt":
+        return lambda text: text.translate(_NMT_REPLACEMENTS)
+    if kind == "BertNormalizer":
+        return partial(_bert, node)
+    if kind == "ByteLevel":
+        return byte_encode
+    if kind == "Strip":
+        left, right = node.get("strip_left", True), node.get("strip_right", True)
+        if left and right:
+            return lambda text: text.strip(SPACE)
+        if left:
+            return lambda text: text.lstrip(SPACE)
+        if right:
+            return lambda text: text.rstrip(SPACE)
+        return str
+    if kind == "Prepend":
+        return lambda text: node["prepend"] + text if text else text
+    if kind == "Replace":
+        if node["pattern"].get("String") == "":
+            replacement = node["content"]
+            return lambda text: (
+                replacement * 2 + replacement.join(text) + replacement if text else text
+            )
+        return partial(_replace, _spans(node["pattern"]), node["content"])
+    if kind == "Precompiled":
+        blob = base64.b64decode(node["precompiled_charsmap"], validate=True)
+        spec = NormalizerSpec()
+        spec.precompiled_charsmap = blob
+        spec.add_dummy_prefix = spec.remove_extra_whitespaces = (
+            spec.escape_whitespaces
+        ) = False
+        compiled = _Normalizer(spec, TrainerSpec())
+        return lambda text: compiled.normalize(text).decode()
+    raise ValueError(f"Tokenicer: unsupported saved normalizer {kind!r}")
+
+
+def _split(spans, behavior, invert, text):
+    runs = []
+    cursor = 0
+    for start, end in spans(text):
+        if start > cursor:
+            runs.append((text[cursor:start], invert))
+        if end > start:
+            runs.append((text[start:end], not invert))
+        cursor = end
+    if cursor < len(text):
+        runs.append((text[cursor:], invert))
+    if behavior == "Isolated":
+        return [part for part, _ in runs]
+    if behavior == "Removed":
+        return [part for part, selected in runs if not selected]
+    if behavior == "MergedWithNext":
+        reversed_runs = [(part[::-1], selected) for part, selected in reversed(runs)]
+        return [
+            part[::-1]
+            for part in reversed(_merge_runs(reversed_runs, "MergedWithPrevious"))
+        ]
+    return _merge_runs(runs, behavior)
+
+
+def _merge_runs(runs, behavior):
+    output = []
+    previous = None
+    for part, selected in runs:
+        merge = (
+            selected and previous is False
+            if behavior == "MergedWithPrevious"
+            else previous is selected
+        )
+        if merge:
+            output[-1].append(part)
+        else:
+            output.append([part])
+        previous = selected
+    return ["".join(parts) for parts in output]
+
+
+def _byte_level(prefix_space, use_regex, text, _first):
+    if prefix_space and not text.startswith(" "):
+        text = " " + text
+    parts = _byte_split_pattern().findall(text) if use_regex else (text,)
+    return [byte_encode(part) for part in parts]
+
+
+def _metaspace(replacement, scheme, split, text, first):
+    value = text.replace(" ", replacement)
+    if (scheme == "always" or (scheme == "first" and first)) and not value.startswith(
+        replacement
+    ):
+        value = replacement + value
+    if not split:
+        return [value]
+    return [value[start:end] for start, end in _split_at_delimiter(value, replacement)]
+
+
+def _split_at_delimiter(text, delimiter):
+    start = 0
+    pos = text.find(delimiter, 1)
+    while pos >= 0:
+        yield start, pos
+        start = pos
+        pos = text.find(delimiter, pos + len(delimiter))
+    if start < len(text):
+        yield start, len(text)
+
+
+def _bert_pretokenize(text, _first):
+    output = []
+    start = 0
+    for index, char in enumerate(text):
+        whitespace = char in SPACE
+        punctuation = (
+            33 <= ord(char) <= 47
+            or 58 <= ord(char) <= 64
+            or 91 <= ord(char) <= 96
+            or 123 <= ord(char) <= 126
+            or _in_ranges(PUNCTUATION, char)
+        )
+        if whitespace or punctuation:
+            if index > start:
+                output.append(text[start:index])
+            if punctuation:
+                output.append(char)
+            start = index + 1
+    if start < len(text):
+        output.append(text[start:])
+    return output
+
+
+def _unicode_scripts(text, _first):
+    pieces = []
+    script = None
+    start = None
+    for index, char in enumerate(text):
+        current = (
+            0
+            if char == " "
+            else 1
+            if char == "ー"
+            else SCRIPT_VALUES[bisect_right(SCRIPT_STARTS, ord(char)) - 1]
+        )
+        if current and script != current:
+            if start is not None:
+                pieces.append(text[start:index])
+            start = index
+            script = current
+    if start is not None:
+        pieces.append(text[start:])
+    return pieces
+
+
+def pretokenizer(node):
+    if node is None:
+        return lambda text, _first: [text]
+    kind = node["type"]
+    if kind == "Sequence":
+        stages = tuple(map(pretokenizer, node["pretokenizers"]))
+
+        def tokenize(text, first):
+            parts = [text]
+            for stage in stages:
+                parts = [
+                    piece
+                    for index, part in enumerate(parts)
+                    for piece in stage(part, first and index == 0)
+                ]
+            return parts
+
+        return tokenize
+    if kind == "ByteLevel":
+        return partial(
+            _byte_level, node.get("add_prefix_space", True), node.get("use_regex", True)
+        )
+    if kind == "Metaspace":
+        return partial(
+            _metaspace,
+            node.get("replacement", "▁"),
+            node.get("prepend_scheme", "always"),
+            node.get("split", True),
+        )
+    if kind == "FixedLength":
+        length = node.get("length", 5)
+        if type(length) is not int or length <= 0:
+            raise ValueError("Tokenicer: fixed pre-tokenizer length must be positive")
+        return lambda text, _first: [
+            text[i : i + length] for i in range(0, len(text), length)
+        ]
+    if kind == "UnicodeScripts":
+        return _unicode_scripts
+    if kind == "Whitespace":
+        regex = _whitespace_pattern()
+        return lambda text, _first: regex.findall(text)
+    if kind == "WhitespaceSplit":
+        return lambda text, _first: pcre.findall(r"\S+", text)
+    if kind == "BertPreTokenizer":
+        return _bert_pretokenize
+    if kind == "Digits":
+        regex = _saved_regex(r"\p{N}" if node.get("individual_digits") else r"\p{N}+")
+        return lambda text, _first: _split(
+            partial(_match_spans, regex), "Isolated", False, text
+        )
+    if kind == "Split":
+        spans = _spans(node["pattern"])
+    elif kind == "Punctuation":
+        spans = partial(_match_spans, _saved_regex(r"[!-/:-@\[-`{-~]|\p{P}"))
+    elif kind == "CharDelimiterSplit":
+        spans = _spans({"String": node["delimiter"]})
+    else:
+        raise ValueError(f"Tokenicer: unsupported saved pre-tokenizer {kind!r}")
+    behavior = node.get(
+        "behavior", "Removed" if kind == "CharDelimiterSplit" else "Isolated"
+    )
+    if behavior not in {
+        "Isolated",
+        "Removed",
+        "MergedWithPrevious",
+        "MergedWithNext",
+        "Contiguous",
+    }:
+        raise ValueError(f"Tokenicer: unsupported saved split behavior {behavior!r}")
+    return lambda text, _first: _split(spans, behavior, node.get("invert", False), text)
+
+
+def _byte_fallback(tokens):
+    output = []
+    raw = bytearray()
+    for token in tokens:
+        if len(token) == 6 and token.startswith("<0x") and token.endswith(">"):
+            try:
+                raw.append(int(token[3:5], 16))
+                continue
+            except ValueError:
+                pass
+        if raw:
+            output.extend(_decode_bytes(raw))
+            raw.clear()
+        output.append(token)
+    if raw:
+        output.extend(_decode_bytes(raw))
+    return output
+
+
+def _decode_bytes(raw):
+    try:
+        return [raw.decode()]
+    except UnicodeDecodeError:
+        return ["\ufffd"] * len(raw)
+
+
+_WORDPIECE_CLEANUP = (
+    (" .", "."),
+    (" ?", "?"),
+    (" !", "!"),
+    (" ,", ","),
+    (" ' ", "'"),
+    (" n't", "n't"),
+    (" 'm", "'m"),
+    (" do not", " don't"),
+    (" 's", "'s"),
+    (" 've", "'ve"),
+    (" 're", "'re"),
+)
+
+
+def _wordpiece_decode(prefix, cleanup, tokens):
+    output = []
+    for index, token in enumerate(tokens):
+        if index:
+            token = token[len(prefix) :] if token.startswith(prefix) else " " + token
+        if cleanup:
+            for source, replacement in _WORDPIECE_CLEANUP:
+                token = token.replace(source, replacement)
+        output.append(token)
+    return output
+
+
+def _ctc_decode(pad, delimiter, cleanup, tokens):
+    output = []
+    for token, _ in groupby(tokens):
+        token = token.replace(pad, "")
+        if cleanup:
+            for source, replacement in _WORDPIECE_CLEANUP:
+                token = token.replace(source, replacement)
+            token = token.replace(delimiter, " ")
+        if token:
+            output.append(token)
+    return output
+
+
+def decoder(node):
+    if node is None:
+        return " ".join
+    stages = _decoder_stage(node)
+    return lambda tokens: "".join(stages(tokens))
+
+
+def _decoder_stage(node):
+    kind = node["type"]
+    if kind == "Sequence":
+        stages = tuple(map(_decoder_stage, node["decoders"]))
+
+        def decode(tokens):
+            for stage in stages:
+                tokens = stage(tokens)
+            return tokens
+
+        return decode
+    if kind == "ByteLevel":
+        return byte_decode
+    if kind == "ByteFallback":
+        return _byte_fallback
+    if kind == "CTC":
+        return partial(
+            _ctc_decode,
+            node.get("pad_token", "<pad>"),
+            node.get("word_delimiter_token", "|"),
+            node.get("cleanup", True),
+        )
+    if kind == "Fuse":
+        return lambda tokens: ["".join(tokens)]
+    if kind == "WordPiece":
+        return partial(
+            _wordpiece_decode, node.get("prefix", "##"), node.get("cleanup", True)
+        )
+    if kind == "Metaspace":
+        replacement = node.get("replacement", "▁")
+        prepend = node.get("prepend_scheme", "always") != "never"
+        return lambda tokens: [
+            (
+                token.removeprefix(replacement) if prepend and index == 0 else token
+            ).replace(replacement, " ")
+            for index, token in enumerate(tokens)
+        ]
+    if kind == "BPEDecoder":
+        suffix = node.get("suffix", "</w>")
+        return lambda tokens: [
+            token.replace(suffix, " " if index + 1 < len(tokens) else "")
+            for index, token in enumerate(tokens)
+        ]
+    if kind == "Replace":
+        replace = partial(_replace, _spans(node["pattern"]), node["content"])
+        return lambda tokens: list(map(replace, tokens))
+    if kind == "Strip":
+        char, start, stop = node["content"], node["start"], node["stop"]
+
+        def strip(tokens):
+            output = []
+            for token in tokens:
+                left, right = 0, len(token)
+                while left < min(start, right) and token[left] == char:
+                    left += 1
+                while right > max(left, len(token) - stop) and token[right - 1] == char:
+                    right -= 1
+                output.append(token[left:right])
+            return output
+
+        return strip
+    raise ValueError(f"Tokenicer: unsupported saved decoder {kind!r}")

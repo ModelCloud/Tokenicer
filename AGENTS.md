@@ -79,9 +79,8 @@ state in review.
    change.
 8. **Consume Hugging Face files, never its API.** Tokenicer reads
    `tokenizer.json`, `tokenizer.model`, `vocab.txt`, and `tokenizer_config.json`
-   directly. `lean.py` must not import `transformers` or `tokenizers`; the
-   serialized fallback in `local_asset.py` is the only place a framework
-   runtime may appear, and it is not part of the public lean API.
+   directly. Runtime code must not import `transformers` or `tokenizers`.
+   Use the serialized graph engine for features outside the lean fast paths.
 
 ## Invariants that override convenience
 

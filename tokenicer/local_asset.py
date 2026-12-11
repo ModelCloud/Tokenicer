@@ -3,14 +3,12 @@
 
 """Load explicitly selected local tokenizer assets."""
 
-import codecs
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 from .chat_asset import load_chat_template
 from .engines._batch import map_batch
-
 
 __all__ = ["load_chat_template", "load_qwen_bpe", "load_sentencepiece", "load_serialized", "load_tiktoken"]
 
@@ -46,11 +44,6 @@ def normalize_legacy_metaspace(metadata):
     return pre or decoder
 
 
-# Small batches are faster without handing them off to Rust's worker pool.
-_SERIALIZED_BATCH_MIN_ROWS = 64
-_SERIALIZED_BATCH_CHUNK_ROWS = 256
-
-
 class _SerializedTokenizer:
     _input_copies = 1
     _input_template = None
@@ -63,21 +56,7 @@ class _SerializedTokenizer:
         self._input_template = input_template
 
     def _register_special_tokens(self, entries):
-        from tokenizers import AddedToken
-
-        self._backend.add_special_tokens(
-            [
-                AddedToken(
-                    token,
-                    single_word=entry.get("single_word", False),
-                    lstrip=entry.get("lstrip", False),
-                    rstrip=entry.get("rstrip", False),
-                    normalized=entry.get("normalized", False),
-                    special=True,
-                )
-                for token, entry in entries.items()
-            ]
-        )
+        self._backend.register_special_tokens(entries)
 
     def _detach_post_processor(self):
         self._detached_post_processor = self._backend.post_processor
@@ -114,38 +93,13 @@ class _SerializedTokenizer:
         def encode_row(text):
             return self.encode(text, special_tokens=special_tokens)
 
-        if (
-            threads != 0
-            or len(texts) < _SERIALIZED_BATCH_MIN_ROWS
-            or not all(isinstance(text, str) for text in texts)
-        ):
-            # The third-party batch API does not accept a worker limit. Keep
-            # explicit worker counts on Tokenicer's ordered scheduler.
-            return map_batch(encode_row, texts, threads, auto_parallel=False)
+        # Automatic parallelism amortizes thread setup on free-threaded Python.
+        return map_batch(
+            encode_row, texts, threads,
+            auto_parallel=all(isinstance(text, str) for text in texts),
+        )
 
-        result = []
-        for start in range(0, len(texts), _SERIALIZED_BATCH_CHUNK_ROWS):
-            chunk = texts[start : start + _SERIALIZED_BATCH_CHUNK_ROWS]
-            try:
-                rows = self._backend.encode_batch_fast(
-                    chunk, add_special_tokens=special_tokens
-                )
-            except MemoryError:
-                raise
-            except Exception:
-                # Rust may encounter a later error before an earlier row fails.
-                # Replay this chunk to preserve scalar input-order diagnostics.
-                result.extend(map(encode_row, chunk))
-            else:
-                result.extend(self._row_ids(row, special_tokens) for row in rows)
-                del rows
-        return result
-
-    def decode(
-        self, ids: Sequence[int] | Iterator[int], *, skip_special_tokens: bool = False
-    ) -> str:
-        if isinstance(ids, Iterator):
-            ids = tuple(ids)
+    def decode(self, ids: Sequence[int], *, skip_special_tokens: bool = False) -> str:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 
     def _truncation_limit(self, max_length: int) -> int:
@@ -211,20 +165,12 @@ class _SerializedTokenizer:
 
 
 def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
-    from tokenizers import Tokenizer, models
+    from .engines._saved_graph import EncodingRow, SavedGraph
 
-    if normalize_legacy_metaspace(graph) or content is None:
-        content = json.dumps(graph, ensure_ascii=False).encode("utf-8")
-    elif content.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
-        content = content.decode("utf-32").encode("utf-8")
-    elif content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        content = content.decode("utf-16").encode("utf-8")
-    else:
-        content = content.removeprefix(codecs.BOM_UTF8)
-    backend = Tokenizer.from_buffer(content)
-    if not apply_batch_defaults:
-        backend.no_padding()
-        backend.no_truncation()
+    if not graph and content is not None:
+        graph = json.loads(content)
+    normalize_legacy_metaspace(graph)
+    backend = SavedGraph(graph, apply_batch_defaults=apply_batch_defaults)
     copies = 1
     input_template = None
     processor = graph.get("post_processor") or {}
@@ -234,8 +180,7 @@ def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
     ):
         # An outer stage can reset the special-token mask or repeat earlier
         # boundary tokens. Changing the probe ID identifies only input slots.
-        probes = Tokenizer(models.WordLevel({"_": 0, "!": 1}, unk_token="_"))
-        first, second = probes.encode("_"), probes.encode("!")
+        first, second = EncodingRow([-1]), EncodingRow([-2])
         copies = len(backend.post_process(first, add_special_tokens=False))
         input_template = tuple(
             left if left == right else None
@@ -437,7 +382,7 @@ def load_serialized(tokenizer_file):
     content = path.read_bytes()
     graph = json.loads(content)
     if not isinstance(graph, dict):
-        raise ValueError("Tokenicer: serialized tokenizer must be an object")
+        raise ValueError("Tokenicer: serialized tokenizer must be an object")  # noqa: TRY004
     return _load_serialized_graph(graph, content)
 
 
@@ -456,9 +401,6 @@ def _named_special_tokens(config):
 
 def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
     """Load explicit Qwen2-compatible BPE assets used by the original Dream releases."""
-    from tokenizers import AddedToken, Regex, Tokenizer, decoders, normalizers, pre_tokenizers
-    from tokenizers.models import BPE
-
     vocab = _local_file(vocab_file)
     merges = _local_file(merges_file)
     config_path = _local_file(tokenizer_config_file)
@@ -491,33 +433,46 @@ def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
     ):
         raise ValueError("Tokenicer: unsupported Qwen2-compatible BPE tokenizer settings")
 
-    backend = Tokenizer(BPE.from_file(str(vocab), str(merges)))
-    backend.normalizer = normalizers.NFC()
-    backend.pre_tokenizer = pre_tokenizers.Sequence([
-        pre_tokenizers.Split(Regex(_QWEN_PRETOKENIZE), behavior="isolated"),
-        pre_tokenizers.ByteLevel(add_prefix_space=prefix, use_regex=False),
-    ])
-    backend.decoder = decoders.ByteLevel()
-
+    vocabulary = json.loads(vocab.read_bytes())
+    pairs = [
+        line.split(" ")
+        for line in merges.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#version:")
+    ]
     named_specials = _named_special_tokens(config)
-    # The Dream reference omits only named specials during decode. Its other
-    # marked tokens still round trip literally while remaining single tokens.
-    for token_id, fields in sorted(
-        declarations.items(), key=lambda entry: int(entry[0])
-    ):
+    # Dream omits only named specials during decode. Other marked tokens
+    # still match as a single token and round trip literally.
+    descriptors = []
+    next_id = max(vocabulary.values(), default=-1) + 1
+    for token_id, fields in sorted(declarations.items(), key=lambda entry: int(entry[0])):
         token = fields["content"]
-        special = token in named_specials or (not dream and fields.get("special", False))
-        entry = AddedToken(**(fields | {"special": special}))
-        add = backend.add_special_tokens if special else backend.add_tokens
-        add([entry])
-        if backend.token_to_id(token) != int(token_id):
+        if token in vocabulary:
+            actual_id = vocabulary[token]
+        else:
+            actual_id = next_id
+            next_id += 1
+        if actual_id != int(token_id):
             raise ValueError(f"Tokenicer: added token {token!r} does not occupy ID {token_id}")
-    declared_pieces = {fields["content"] for fields in declarations.values()}
-    for token in sorted(named_specials - declared_pieces):
-        if backend.token_to_id(token) is None:
+        special = token in named_specials or (not dream and fields.get("special", False))
+        descriptors.append({"normalized": not special, **fields, "special": special, "id": actual_id})
+    declared = {entry["content"] for entry in descriptors}
+    for token in sorted(named_specials - declared):
+        if token not in vocabulary:
             raise ValueError(f"Tokenicer: named special token {token!r} is missing from the BPE assets")
-        backend.add_special_tokens([AddedToken(token, normalized=False, special=True)])
-    return _SerializedTokenizer(backend)
+        descriptors.append({"content": token, "id": vocabulary[token], "normalized": False, "special": True})
+    return _load_serialized_graph({
+        "model": {"type": "BPE", "vocab": vocabulary, "merges": pairs},
+        "added_tokens": descriptors,
+        "normalizer": {"type": "NFC"},
+        "pre_tokenizer": {
+            "type": "Sequence",
+            "pretokenizers": [
+                {"type": "Split", "pattern": {"Regex": _QWEN_PRETOKENIZE}, "behavior": "Isolated"},
+                {"type": "ByteLevel", "add_prefix_space": prefix, "use_regex": False},
+            ],
+        },
+        "decoder": {"type": "ByteLevel"},
+    })
 
 
 def load_sentencepiece(model_file, *, add_bos=False, add_eos=False, engine_config=None):

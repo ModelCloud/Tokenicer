@@ -1,0 +1,619 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tokenicer's interpreter for checkpoint graphs outside the lean fast paths."""
+
+import json
+import operator
+import random
+import unicodedata
+from collections.abc import Iterable
+from dataclasses import dataclass
+from heapq import heappop, heappush
+
+import pcre
+
+from ._saved_text import SPACE, decoder, normalizer, pretokenizer
+from .wordpiece import WordPieceProcessor
+
+_PIECE_CACHE_LIMIT = 4096
+_PIECE_CACHE_MAX_LENGTH = 64
+
+
+def _id(value):
+    number = operator.index(value)
+    if not 0 <= number <= 0xFFFFFFFF:
+        raise OverflowError("token ID does not fit in an unsigned 32-bit integer")
+    return number
+
+
+def _limit(ids, limit, side):
+    if not limit:
+        return []
+    return ids[-limit:] if side.lower() == "left" else ids[:limit]
+
+
+@dataclass
+class EncodingRow:
+    ids: list[int]
+
+    def __len__(self):
+        return len(self.ids)
+
+    def truncate(self, limit, *, direction):
+        self.ids = _limit(self.ids, limit, direction)
+
+
+class _PostProcessor:
+    def __init__(self, node, vocab):
+        kind = node.get("type")
+        self.stages = ()
+        self.boundary_tokens = None
+        self.single = (0,)
+        self.pair = (0, 1)
+        if kind in (None, "ByteLevel"):
+            self.count = 0
+            return
+        if kind == "Sequence":
+            self.stages = tuple(
+                _PostProcessor(child, vocab) for child in node["processors"]
+            )
+            self.count = sum(child.count for child in self.stages)
+            return
+        if kind in ("BertProcessing", "RobertaProcessing"):
+            self.boundary_tokens = (
+                node["cls"][1],
+                node["sep"][1],
+                kind == "RobertaProcessing",
+            )
+            self.count = 2
+            return
+        elif kind == "TemplateProcessing":
+            self.single = self._template(node["single"], node, vocab)
+            self.pair = self._template(node.get("pair", ()), node, vocab)
+        else:
+            raise ValueError(f"Tokenicer: unsupported saved post-processor {kind!r}")
+        self.count = sum(len(slot) for slot in self.single if isinstance(slot, tuple))
+
+    @staticmethod
+    def _template(steps, node, vocab):
+        slots = []
+        for step in steps:
+            if "Sequence" in step:
+                slots.append(0 if step["Sequence"].get("id", "A") == "A" else 1)
+            else:
+                token = step["SpecialToken"]["id"]
+                saved = node.get("special_tokens", {}).get(token)
+                if saved is not None:
+                    ids = saved["ids"]
+                else:
+                    ids = [token if isinstance(token, int) else vocab[token]]
+                slots.append(tuple(_id(token_id) for token_id in ids))
+        return tuple(slots)
+
+    def num_special_tokens_to_add(self, _pair):
+        return self.count
+
+    def _process(self, blocks, add_special_tokens):
+        if self.stages:
+            for stage in self.stages:
+                blocks = stage._process(blocks, add_special_tokens)
+            return blocks
+        if self.boundary_tokens is not None:
+            if not add_special_tokens:
+                return blocks
+            cls, sep, roberta = self.boundary_tokens
+            output = []
+            for index, block in enumerate(blocks):
+                if index == 0:
+                    output.append([cls, *block, sep])
+                elif roberta:
+                    output.append([sep, *block, sep])
+                else:
+                    output.append([*block, sep])
+            return output
+        if len(blocks) > 2:
+            if self.single == (0,) and self.pair == (0, 1):
+                return blocks
+            raise ValueError(
+                "Tokenicer: saved post-processor received more than two sequences"
+            )
+        slots = self.pair if len(blocks) == 2 else self.single
+        output = []
+        for slot in slots:
+            if isinstance(slot, int):
+                if slot < len(blocks):
+                    output.append(blocks[slot])
+            elif add_special_tokens:
+                output.append(slot)
+        return output
+
+    def process(self, row, *, add_special_tokens=True):
+        if not self.stages and self.boundary_tokens is None and self.single == (0,):
+            return row
+        return EncodingRow(
+            [
+                token
+                for block in self._process([row.ids], add_special_tokens)
+                for token in block
+            ]
+        )
+
+
+class _BPE:
+    def __init__(self, model, vocab):
+        self.vocab = vocab
+        self.unk = model.get("unk_token")
+        self.fuse_unk = model.get("fuse_unk", False)
+        self.ignore_merges = model.get("ignore_merges", False)
+        self.byte_fallback = model.get("byte_fallback", False)
+        self.dropout = model.get("dropout") or 0.0
+        self.prefix = model.get("continuing_subword_prefix") or ""
+        self.suffix = model.get("end_of_word_suffix") or ""
+        self.merges = {}
+        for rank, pair in enumerate(model.get("merges", ())):
+            left, right = pair.split(" ") if isinstance(pair, str) else pair
+            merged = left + right[len(self.prefix) :]
+            try:
+                self.merges[vocab[left], vocab[right]] = rank, vocab[merged]
+            except KeyError as error:
+                raise ValueError(
+                    f"Tokenicer: BPE merge token missing from vocabulary: {error}"
+                ) from error
+
+    def __call__(self, text):
+        vocab = self.vocab
+        if not text:
+            return []
+        if self.ignore_merges and text in vocab:
+            return [vocab[text]]
+        ids = []
+        last_unknown = False
+        for index, character in enumerate(text):
+            piece = (self.prefix + character) if index else character
+            if index + 1 == len(text):
+                piece += self.suffix
+            token = vocab.get(piece)
+            if token is not None:
+                ids.append(token)
+                last_unknown = False
+                continue
+            if self.byte_fallback:
+                encoded = [vocab.get(f"<0x{byte:02X}>") for byte in piece.encode()]
+                if None not in encoded:
+                    ids.extend(encoded)
+                    last_unknown = False
+                    continue
+            if self.unk is not None:
+                if not self.fuse_unk or not last_unknown:
+                    try:
+                        ids.append(vocab[self.unk])
+                    except KeyError as error:
+                        raise ValueError(
+                            "Tokenicer: BPE unknown token missing from the vocabulary"
+                        ) from error
+                last_unknown = True
+        if len(ids) < 2 or not self.merges or self.dropout == 1:
+            return ids
+        return self._merge(ids)
+
+    def _merge(self, ids):
+        # Heap entries include both original neighbors so stale entries
+        # cannot merge a pair after either neighbor was replaced.
+        previous = [index - 1 for index in range(len(ids))]
+        following = [index + 1 for index in range(len(ids))]
+        following[-1] = -1
+        heap = []
+        skipped = []
+
+        def schedule(left, right):
+            merge = self.merges.get((ids[left], ids[right]))
+            if merge is not None:
+                heappush(heap, (merge[0], left, right, ids[left], ids[right], merge[1]))
+
+        for index in range(len(ids) - 1):
+            schedule(index, index + 1)
+        while heap:
+            entry = heappop(heap)
+            _, left, right, old_left, old_right, merged = entry
+            if (
+                following[left] != right
+                or ids[left] != old_left
+                or ids[right] != old_right
+            ):
+                continue
+            if self.dropout and random.random() < self.dropout:
+                skipped.append(entry)
+                continue
+            for candidate in skipped:
+                heappush(heap, candidate)
+            skipped.clear()
+            ids[left] = merged
+            next_index = following[right]
+            following[left] = next_index
+            following[right] = -1
+            if next_index != -1:
+                previous[next_index] = left
+                schedule(left, next_index)
+            if previous[left] != -1:
+                schedule(previous[left], left)
+        merged_ids = []
+        index = 0
+        while index != -1:
+            merged_ids.append(ids[index])
+            index = following[index]
+        return merged_ids
+
+
+class _PieceTrie:
+    def __init__(self, entries):
+        self.root = {}
+        for piece, value in entries:
+            if piece:
+                node = self.root
+                for char in piece:
+                    node = node.setdefault(char, {})
+                node.setdefault(None, value)
+
+    def prefix_matches(self, text, start):
+        node = self.root
+        for index in range(start, len(text)):
+            node = node.get(text[index])
+            if node is None:
+                break
+            if None in node:
+                yield index + 1, node[None]
+
+
+class _AddedTokens:
+    def __init__(self, entries, normalize):
+        self.trie = _PieceTrie(
+            (
+                normalize(entry["content"])
+                if entry.get("normalized")
+                else entry["content"],
+                entry,
+            )
+            for entry in entries
+        )
+
+        self.start_chars = (
+            pcre.compile("[" + "".join(map(pcre.escape, self.trie.root)) + "]")
+            if 0 < len(self.trie.root) <= 64
+            else None
+        )
+
+    def split(self, text):
+        if not self.trie.root:
+            return [(text, None)] if text else []
+        output = []
+        cursor = position = 0
+        candidates = (
+            (match.start() for match in self.start_chars.finditer(text))
+            if self.start_chars is not None
+            else range(len(text))
+        )
+        for left in candidates:
+            if left < position or text[left] not in self.trie.root:
+                continue
+            match = None
+            for match in self.trie.prefix_matches(text, left):
+                pass
+            if match is None:
+                continue
+            right, entry = match
+            position = right
+            if entry.get("single_word") and (
+                (left and _word_character(text[left - 1]))
+                or (right < len(text) and _word_character(text[right]))
+            ):
+                continue
+            if entry.get("lstrip"):
+                while left > cursor and text[left - 1] in SPACE:
+                    left -= 1
+            if entry.get("rstrip"):
+                while right < len(text) and text[right] in SPACE:
+                    right += 1
+                position = right
+            if left > cursor:
+                output.append((text[cursor:left], None))
+            output.append((text[left:right], entry["id"]))
+            cursor = right
+        if cursor < len(text):
+            output.append((text[cursor:], None))
+        return output
+
+
+class _SavedUnigram:
+    def __init__(self, model, vocabulary):
+        rows = model["vocab"]
+        self.trie = _PieceTrie(
+            (piece, (vocabulary[piece], rows[vocabulary[piece]][1]))
+            for piece in vocabulary
+        )
+        self.vocabulary = vocabulary
+        self.unknown = model.get("unk_id")
+        if self.unknown is not None and _id(self.unknown) >= len(rows):
+            raise ValueError(
+                "Tokenicer: Unigram unknown token ID is outside the vocabulary"
+            )
+        self.unknown_score = min((score for _, score in rows), default=0) - 10
+        self.byte_ids = (
+            tuple(vocabulary.get(f"<0x{byte:02X}>") for byte in range(256))
+            if model.get("byte_fallback")
+            else ()
+        )
+
+    def __call__(self, text):
+        # Saved graph scores are double precision. SentencePiece model files
+        # store float scores, which can choose a different path near a tie.
+        length = len(text)
+        starts = [-1] * (length + 1)
+        scores = [0.0] * (length + 1)
+        ids = [None] * (length + 1)
+        for start in range(length):
+            single = False
+            for end, (token, score) in self.trie.prefix_matches(text, start):
+                candidate = scores[start] + score
+                if starts[end] < 0 or candidate > scores[end]:
+                    starts[end], scores[end], ids[end] = start, candidate, token
+                single |= end == start + 1
+            if not single:
+                end = start + 1
+                candidate = scores[start] + self.unknown_score
+                if starts[end] < 0 or candidate > scores[end]:
+                    if self.unknown is None:
+                        raise ValueError(
+                            "Tokenicer: Unigram unknown token missing from the vocabulary"
+                        )
+                    starts[end], scores[end], ids[end] = start, candidate, self.unknown
+        output = []
+        end = length
+        while end:
+            start = starts[end]
+            token = ids[end]
+            if token == self.unknown:
+                while start > 0 and ids[start] == self.unknown:
+                    start = starts[start]
+                piece = text[start:end]
+                if piece in self.vocabulary:
+                    output.append(self.vocabulary[piece])
+                elif self.byte_ids:
+                    byte_ids = [self.byte_ids[byte] for byte in piece.encode()]
+                    output.extend(
+                        reversed(byte_ids) if None not in byte_ids else (token,)
+                    )
+                else:
+                    output.append(token)
+            else:
+                output.append(token)
+            end = start
+        output.reverse()
+        return output
+
+
+def _word_character(character):
+    category = unicodedata.category(character)
+    return category[0] in "LMN" or category == "Pc" or character in "\u200c\u200d"
+
+
+class SavedGraph:
+    def __init__(self, graph, *, apply_batch_defaults):
+        self.graph = graph
+        model = graph.get("model") or {}
+        kind = model.get("type")
+        if kind is None:
+            if isinstance(model.get("vocab"), list):
+                kind = "Unigram"
+            elif "merges" in model:
+                kind = "BPE"
+            elif "continuing_subword_prefix" in model:
+                kind = "WordPiece"
+            elif "unk_token" in model:
+                kind = "WordLevel"
+        if kind not in ("BPE", "WordPiece", "WordLevel", "Unigram"):
+            raise ValueError(f"Tokenicer: unsupported saved model type {kind!r}")
+        if kind == "Unigram":
+            self.vocab = {entry[0]: index for index, entry in enumerate(model["vocab"])}
+            self.encode_piece = _SavedUnigram(model, self.vocab)
+        else:
+            self.vocab = {
+                piece: _id(token_id) for piece, token_id in model["vocab"].items()
+            }
+            if kind == "BPE":
+                self.encode_piece = _BPE(model, self.vocab)
+            elif kind == "WordLevel":
+                self.encode_piece = self._wordlevel(model.get("unk_token", "<unk>"))
+            elif kind == "WordPiece":
+                wordpiece = WordPieceProcessor(
+                    self.vocab,
+                    unk_token=model.get("unk_token", "[UNK]"),
+                    continuing_subword_prefix=model.get(
+                        "continuing_subword_prefix", "##"
+                    ),
+                    max_input_chars_per_word=model.get("max_input_chars_per_word", 100),
+                )
+                self.encode_piece = self._wordpiece(wordpiece)
+        self.cache_pieces = not bool(model.get("dropout"))
+        self.normalize = normalizer(graph.get("normalizer"))
+        self.pre_tokenize = pretokenizer(graph.get("pre_tokenizer"))
+        self.decode_pieces = decoder(graph.get("decoder"))
+        self.entries = [
+            dict(entry, id=_id(entry["id"])) for entry in graph.get("added_tokens", ())
+        ]
+        self._compile_added_tokens()
+        self.post_processor = _PostProcessor(
+            graph.get("post_processor") or {}, self.vocab
+        )
+        self.padding = graph.get("padding") if apply_batch_defaults else None
+        self.truncation = graph.get("truncation") if apply_batch_defaults else None
+        self.apply_batch_defaults = apply_batch_defaults
+
+    def __getstate__(self):
+        return self._export_graph(), self.apply_batch_defaults, self.post_processor
+
+    def __setstate__(self, state):
+        graph, apply_batch_defaults, processor = state
+        self.__init__(graph, apply_batch_defaults=apply_batch_defaults)
+        self.post_processor = processor
+
+    def _export_graph(self):
+        return dict(self.graph, added_tokens=self.entries)
+
+    def to_str(self):
+        graph = self._export_graph()
+        if self.post_processor is None:
+            graph["post_processor"] = None
+        return json.dumps(graph, ensure_ascii=False)
+
+    def _wordlevel(self, unk):
+        def encode(text):
+            number = self.vocab.get(text, self.vocab.get(unk))
+            if number is None:
+                raise ValueError(
+                    "WordLevel error: Missing unknown token from the vocabulary"
+                )
+            return [number]
+
+        return encode
+
+    def _wordpiece(self, wordpiece):
+        def encode(text):
+            output = []
+            for piece in wordpiece._wordpiece(text):
+                if piece not in self.vocab:
+                    raise ValueError(
+                        f"WordPiece error: Missing {wordpiece.unk_token} token from the vocabulary"
+                    )
+                output.append(self.vocab[piece])
+            return output
+
+        return encode
+
+    def _compile_added_tokens(self):
+        self.added_ids = {entry["content"]: entry["id"] for entry in self.entries}
+        self.id_to_piece = {value: piece for piece, value in self.vocab.items()}
+        self.id_to_piece.update(
+            (
+                entry["id"],
+                self.normalize(entry["content"])
+                if entry.get("normalized")
+                else entry["content"],
+            )
+            for entry in self.entries
+        )
+        special = {
+            entry["content"] for entry in self.entries if entry.get("special", False)
+        }
+        self.special_ids = {
+            index for index, token in self.id_to_piece.items() if token in special
+        }
+        self.raw_tokens = _AddedTokens(
+            (entry for entry in self.entries if not entry.get("normalized")),
+            self.normalize,
+        )
+        self.normalized_tokens = _AddedTokens(
+            (entry for entry in self.entries if entry.get("normalized")), self.normalize
+        )
+
+    def register_special_tokens(self, entries):
+        for piece, entry in entries.items():
+            token_id = self.token_to_id(piece)
+            if token_id is None:
+                raise ValueError(
+                    f"Tokenicer: special token {piece!r} is missing from the vocabulary"
+                )
+            self.entries = [
+                existing for existing in self.entries if existing["content"] != piece
+            ]
+            self.entries.append(dict(entry, content=piece, id=token_id, special=True))
+        self._compile_added_tokens()
+
+    def token_to_id(self, token):
+        return self.added_ids.get(token, self.vocab.get(token))
+
+    def num_special_tokens_to_add(self, pair):
+        return (
+            self.post_processor.num_special_tokens_to_add(pair)
+            if self.post_processor
+            else 0
+        )
+
+    def _content(self, text):
+        if not isinstance(text, str):
+            raise TypeError("Tokenicer: text must be a string")
+        if not text.isascii():
+            text.encode()  # Reject lone surrogates before running graph stages.
+        ids = []
+        first = True
+        # Keep warm repeated pieces within this request and retain no text
+        # or token lists after the request completes.
+        cache = {} if self.cache_pieces else None
+        for raw, raw_id in self.raw_tokens.split(text):
+            if raw_id is not None:
+                ids.append(raw_id)
+                first = False
+                continue
+            for part, token_id in self.normalized_tokens.split(self.normalize(raw)):
+                if token_id is not None:
+                    ids.append(token_id)
+                else:
+                    for piece in self.pre_tokenize(part, first):
+                        if not piece:
+                            continue
+                        if cache is None or len(piece) > _PIECE_CACHE_MAX_LENGTH:
+                            ids.extend(self.encode_piece(piece))
+                            continue
+                        encoded = cache.get(piece)
+                        if encoded is None:
+                            encoded = self.encode_piece(piece)
+                            if len(cache) < _PIECE_CACHE_LIMIT:
+                                cache[piece] = encoded
+                        ids.extend(encoded)
+                first = False
+        return ids
+
+    def post_process(self, row, *, add_special_tokens=True):
+        if self.post_processor is None:
+            return row
+        return self.post_processor.process(row, add_special_tokens=add_special_tokens)
+
+    def encode(self, text, *, add_special_tokens=True):
+        ids = self._content(text)
+        if self.truncation:
+            options = self.truncation
+            length = options["max_length"]
+            if add_special_tokens:
+                length -= self.num_special_tokens_to_add(False)
+            if length < 0:
+                raise ValueError("max_length must fit the tokenizer's special tokens")
+            if len(ids) > length:
+                if options.get("strategy") == "OnlySecond" and length:
+                    raise ValueError("Truncation error: Second sequence not provided")
+                ids = _limit(ids, length, options.get("direction", "Right"))
+        ids = self.post_process(
+            EncodingRow(ids), add_special_tokens=add_special_tokens
+        ).ids
+        if self.padding:
+            options = self.padding
+            strategy = options.get("strategy")
+            size = (
+                strategy.get("Fixed", len(ids))
+                if isinstance(strategy, dict)
+                else len(ids)
+            )
+            if multiple := options.get("pad_to_multiple_of"):
+                size = (size + multiple - 1) // multiple * multiple
+            pad = [options["pad_id"]] * (size - len(ids))
+            ids = pad + ids if options.get("direction") == "Left" else ids + pad
+        return EncodingRow(ids)
+
+    def decode(self, ids: Iterable[int], *, skip_special_tokens):
+        tokens = []
+        for value in ids:
+            index = _id(value)
+            if skip_special_tokens and index in self.special_ids:
+                continue
+            if (piece := self.id_to_piece.get(index)) is not None:
+                tokens.append(piece)
+        return self.decode_pieces(tokens)

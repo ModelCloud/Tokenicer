@@ -72,7 +72,7 @@ def test_serialized_graph_takes_precedence_over_vocab_txt(tmp_path):
         assert load(path).encode("x") == reference.encode("x").ids
 
 
-@pytest.mark.parametrize("pattern", [r"a$", r"\h+", r"\v", r"(?m:a.b)"])
+@pytest.mark.parametrize("pattern", [r"a$", r"\h+", r"[\h]+", r"\v", r"\V", r"(?m:a.b)"])
 def test_saved_split_preserves_regex_dialect(tmp_path, pattern):
     vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
     reference = Tokenizer(models.BPE(vocab, []))

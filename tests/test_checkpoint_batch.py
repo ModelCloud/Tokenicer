@@ -476,33 +476,20 @@ def test_serialized_checkpoint_batches_respect_workers_and_saved_processing(
 
     tokenizer = load(tmp_path, runtime=RuntimeConfig(threads=threads))
     backend = tokenizer._backend
-    calls = []
     workers = []
-    original = Tokenizer.encode_batch_fast
-
-    def spy(self, texts, **kwargs):
-        calls.append((len(texts), kwargs["add_special_tokens"]))
-        return original(self, texts, **kwargs)
 
     def record_executor(max_workers):
         workers.append(max_workers)
         return ThreadPoolExecutor(max_workers=max_workers)
 
-    monkeypatch.setattr(Tokenizer, "encode_batch_fast", spy)
     monkeypatch.setattr(_batch, "ThreadPoolExecutor", record_executor)
 
     assert tokenizer(["a"])["input_ids"] == [reference.encode("a").ids]
-    assert not calls and not workers
+    assert not workers
     texts = ["a", "b a a b", "界 a b 界", "", "a b", " a b "] * 12
     expected = [row.ids for row in reference.encode_batch(texts)]
     assert tokenizer(texts)["input_ids"] == expected
-    assert calls == ([(len(texts), saved_processor)] if threads == 0 else [])
     assert workers == ([3] if threads == 3 else [])
-    if threads == 0:
-        calls.clear()
-        assert tokenizer(texts * 5)["input_ids"] == expected * 5
-        assert calls == [(256, saved_processor), (104, saved_processor)]
-    calls.clear()
     workers.clear()
 
     reference.enable_truncation(max_length=4)
@@ -512,9 +499,6 @@ def test_serialized_checkpoint_batches_respect_workers_and_saved_processing(
         "input_ids": [row.ids for row in expected],
         "attention_mask": [row.attention_mask for row in expected],
     }
-    assert calls == (
-        [(len(texts), False)] if threads == 0 and not saved_processor else []
-    )
     assert workers == ([3] if threads == 3 else [])
     assert tokenizer([]) == {"input_ids": [], "attention_mask": []}
     assert backend._backend.truncation is None
@@ -535,14 +519,13 @@ def test_serialized_batch_can_share_a_checkpoint_across_threads(tmp_path):
     assert [result["input_ids"] for result in results] == [expected] * 8
 
 
-def test_serialized_batch_retries_in_order_after_reference_failure(tmp_path):
+def test_serialized_batch_reports_the_first_input_failure(tmp_path):
     reference = Tokenizer(models.WordPiece({"a": 0}, unk_token="[UNK]"))
     reference.pre_tokenizer = pre_tokenizers.Whitespace()
     reference.save(str(tmp_path / "tokenizer.json"))
     tokenizer = load(tmp_path)
 
-    # The batch's UTF-8 extraction can report the second row before Rust
-    # processes the first. Preserve the error that scalar encoding reports.
+    # Preserve scalar input order even if later rows also fail.
     with pytest.raises(Exception, match="Missing.*token from the vocabulary"):
         tokenizer(["unknown", "\ud800"] + ["a"] * 62)
     with pytest.raises(TypeError):

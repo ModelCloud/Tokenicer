@@ -8,6 +8,7 @@ import sys
 from argparse import ArgumentParser
 from hashlib import sha256
 from importlib import import_module
+from importlib.metadata import requires
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,11 +19,13 @@ def main():
     parser.add_argument("import_path", nargs="?")
     options = parser.parse_args()
     package = "tokenicer"
-    forbidden = {"gptqmodel", "torch", "transformers", "sentencepiece", "tiktoken"}
+    forbidden = {"gptqmodel", "torch", "transformers", "sentencepiece", "tiktoken", "tokenizers"}
     if options.import_path:
         sys.path.insert(0, options.import_path)
     else:
         assert all(find_spec(name) is None for name in forbidden)
+        assert all(not requirement.lower().startswith("tokenizers")
+                   for requirement in requires("TokeNicer") or ())
 
     class BlockModelDependencies:
         def find_spec(self, fullname, path=None, target=None):
@@ -30,8 +33,6 @@ def main():
                 raise AssertionError(fullname)
 
     sys.meta_path.insert(0, BlockModelDependencies())
-    from tokenizers import Tokenizer
-    from tokenizers.models import WordLevel
 
     runtime = import_module(package)
     assets = import_module("tokenicer.local_asset")
@@ -42,10 +43,21 @@ def main():
     with TemporaryDirectory() as directory:
         path = Path(directory)
         graph = path / "tokenizer.json"
-        Tokenizer(WordLevel({"<unk>": 0, "hello": 1}, unk_token="<unk>")).save(str(graph))
-        serialized = runtime.load(graph)
-        assert serialized.encode("hello") == [1]
-        assert serialized.decode([1]) == "hello"
+        for model in (
+            {"type": "WordLevel", "vocab": {"<unk>": 0, "hello": 1}, "unk_token": "<unk>"},
+            {"type": "Unigram", "vocab": [["<unk>", 0], ["hello", -1]], "unk_id": 0},
+            {"type": "WordPiece", "vocab": {"<unk>": 0, "hello": 1}, "unk_token": "<unk>"},
+            {"type": "BPE", "vocab": {"<unk>": 0, "hello": 1}, "merges": [], "ignore_merges": True},
+        ):
+            graph.write_text(json.dumps({
+                "version": "1.0",
+                "model": model,
+                "normalizer": {"type": "Lowercase"},
+                "pre_tokenizer": {"type": "Whitespace"},
+            }), encoding="utf-8")
+            serialized = runtime.load(graph)
+            assert serialized.encode("HELLO") == [1]
+            assert serialized.decode([1]) == "hello"
 
         vocab_file = path / "vocab.json"
         merges_file = path / "merges.txt"
