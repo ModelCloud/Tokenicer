@@ -52,7 +52,11 @@ WordPiece decoding accepts integer IDs and integer-like objects that
 implement `__index__`.
 
 Eligible BPE and SentencePiece batches use their engine's batch path with the
-thread count from `RuntimeConfig`. Native BPE can also batch a single long
+thread count from `RuntimeConfig`. Serialized checkpoints can send larger
+automatic batches to the saved tokenizer in chunks. An explicit worker
+count uses Tokenicer's ordered scheduler. The facade still applies
+call-time padding and truncation, including when it finishes a saved
+post-processor one row at a time. Native BPE can also batch a single long
 input. The threshold is 65,536 characters when requesting multiple workers
 and 524,288 characters for automatic scheduling. With
 `skip_special_tokens=True`, decoding omits special IDs resolved from checkpoint

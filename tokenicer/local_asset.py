@@ -9,6 +9,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from .chat_asset import load_chat_template
+from .engines._batch import map_batch
 
 
 __all__ = ["load_chat_template", "load_qwen_bpe", "load_sentencepiece", "load_serialized", "load_tiktoken"]
@@ -45,6 +46,11 @@ def normalize_legacy_metaspace(metadata):
     return pre or decoder
 
 
+# Small batches are faster without handing them off to Rust's worker pool.
+_SERIALIZED_BATCH_MIN_ROWS = 64
+_SERIALIZED_BATCH_CHUNK_ROWS = 256
+
+
 class _SerializedTokenizer:
     _input_copies = 1
     _input_template = None
@@ -73,6 +79,9 @@ class _SerializedTokenizer:
 
     def encode(self, text: str, *, special_tokens: bool = True) -> list[int]:
         row = self._backend.encode(text, add_special_tokens=special_tokens)
+        return self._row_ids(row, special_tokens)
+
+    def _row_ids(self, row, special_tokens: bool) -> list[int]:
         if self._detached_post_processor is not None:
             return self._detached_post_processor.process(
                 row, add_special_tokens=special_tokens
@@ -81,6 +90,39 @@ class _SerializedTokenizer:
         if self._fixed_special_count is not None:
             return list(self._input_template) if special_tokens else []
         return row.ids
+
+    def _encode_batch(
+        self, texts: list[str], *, special_tokens: bool, threads: int
+    ) -> list[list[int]]:
+        def encode_row(text):
+            return self.encode(text, special_tokens=special_tokens)
+
+        if (
+            threads != 0
+            or len(texts) < _SERIALIZED_BATCH_MIN_ROWS
+            or not all(isinstance(text, str) for text in texts)
+        ):
+            # The third-party batch API does not accept a worker limit. Keep
+            # explicit worker counts on Tokenicer's ordered scheduler.
+            return map_batch(encode_row, texts, threads, auto_parallel=False)
+
+        result = []
+        for start in range(0, len(texts), _SERIALIZED_BATCH_CHUNK_ROWS):
+            chunk = texts[start : start + _SERIALIZED_BATCH_CHUNK_ROWS]
+            try:
+                rows = self._backend.encode_batch_fast(
+                    chunk, add_special_tokens=special_tokens
+                )
+            except MemoryError:
+                raise
+            except Exception:
+                # Rust may encounter a later error before an earlier row fails.
+                # Replay this chunk to preserve scalar input-order diagnostics.
+                result.extend(map(encode_row, chunk))
+            else:
+                result.extend(self._row_ids(row, special_tokens) for row in rows)
+                del rows
+        return result
 
     def decode(
         self, ids: Sequence[int] | Iterator[int], *, skip_special_tokens: bool = False
@@ -129,6 +171,23 @@ class _SerializedTokenizer:
                 result.extend(content if token is None else (token,))
             return result
         return self._backend.post_process(row).ids
+
+    def _encode_truncated_batch(
+        self,
+        texts: list[str],
+        content_limit: int,
+        side: str,
+        *,
+        only_second: bool,
+        threads: int,
+    ) -> list[list[int]]:
+        def encode_row(text):
+            return self._encode_truncated(
+                text, content_limit, side, only_second=only_second
+            )
+
+        # Finish each truncated encoding before keeping another full row.
+        return map_batch(encode_row, texts, threads, auto_parallel=False)
 
     def _token_to_id(self, token: str) -> int | None:
         return self._backend.token_to_id(token)

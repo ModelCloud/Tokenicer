@@ -1198,6 +1198,12 @@ class LeanTokenizer:
         backend = self._backend
         threads = self.runtime.threads
         if (
+            isinstance(backend, _SerializedTokenizer)
+            and self._normalizer is None
+            and self._unicode_content is None
+        ):
+            return backend._encode_batch(texts, special_tokens=False, threads=threads)
+        if (
             isinstance(backend, Encoding)
             and not self._special
             and (
@@ -1346,12 +1352,13 @@ class LeanTokenizer:
             only_second = self._graph_truncate_second_only
             if self._serialized_post_processor:
                 limit = self._backend._truncation_limit(truncation_length)
-                rows = [
-                    self._backend._encode_truncated(
-                        text, limit, side, only_second=only_second
-                    )
-                    for text in batch
-                ]
+                rows = self._backend._encode_truncated_batch(
+                    batch,
+                    limit,
+                    side,
+                    only_second=only_second,
+                    threads=self.runtime.threads,
+                )
             else:
                 limit = self._content_limit(truncation_length)
                 keep = slice(-limit, None) if side == "left" and limit else slice(limit)
@@ -1360,7 +1367,9 @@ class LeanTokenizer:
                     raise ValueError("Truncation error: Second sequence not provided")
                 rows = [self._add_boundary_tokens(ids[keep]) for ids in content]
         elif self._serialized_post_processor:
-            rows = [self._backend.encode(text) for text in batch]
+            rows = self._backend._encode_batch(
+                batch, special_tokens=True, threads=self.runtime.threads
+            )
         else:
             rows = [
                 self._add_boundary_tokens(ids)
