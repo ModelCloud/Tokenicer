@@ -5,9 +5,8 @@
 Usage:
     python benchmarks/chat_template.py [/path/to/model/dir]
 
-Reports compile and render time for every distinct chat template found under
-the model directory.  Jinja2 is the reference; install it with the ``chat``
-extra.
+Reports compile and render time for each matching template found under the
+model directory. Install Jinja2 separately to run the reference comparison.
 """
 
 from __future__ import annotations
@@ -70,14 +69,21 @@ def main(argv: list[str]) -> int:
         f"{'compile us':>11s} {'render us':>10s} {'x compile':>10s} {'x render':>9s}  model"
     )
     totals = [0.0, 0.0, 0.0, 0.0]
+    measured = skipped = mismatched = 0
     for source, model in corpus.items():
         try:
             reference = environment.from_string(source)
             ours = Template(source)
-            reference.render(context)
-            ours.render(context)
-        except Exception:  # noqa: BLE001, S112 - skip templates needing more context
+            expected = reference.render(context)
+            actual = ours.render(context)
+        except Exception:  # noqa: BLE001 - skip templates needing more context
+            skipped += 1
             continue
+        if actual != expected:
+            mismatched += 1
+            print(f"output mismatch: {model}")
+            continue
+        measured += 1
         ours_compile = best_of(lambda source=source: Template(source), 5)
         ref_compile = best_of(lambda source=source: environment.from_string(source), 5)
         ours_render = best_of(lambda ours=ours: ours.render(context), 50)
@@ -90,6 +96,10 @@ def main(argv: list[str]) -> int:
             f"{ours_compile * 1e6:11.1f} {ours_render * 1e6:10.2f} "
             f"{ref_compile / ours_compile:10.1f} {ref_render / ours_render:9.2f}  {model}"
         )
+    print(f"{measured} measured, {skipped} skipped, {mismatched} mismatched")
+    if not measured:
+        print("no chat templates could be measured")
+        return 1
     print(
         f"{'TOTAL':>11s} {totals[0] * 1e6:11.1f} {totals[2] * 1e6:10.2f} "
         f"{totals[1] / totals[0]:10.1f} {totals[3] / totals[2]:9.2f}"

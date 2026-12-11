@@ -42,7 +42,8 @@ const uint8_t tc_ascii_class[0x80] = {
     ['y'] = TC_CLASS_LETTER, ['z'] = TC_CLASS_LETTER,
 };
 
-#define TC_CLASS_CACHE_BITS 13u
+/* A 128 KiB table keeps the full common Han block resident after warm-up. */
+#define TC_CLASS_CACHE_BITS 15u
 #define TC_CLASS_CACHE_SIZE (1u << TC_CLASS_CACHE_BITS)
 #define TC_CLASS_ENTRY_BITS 11u
 #define TC_CLASS_ENTRY_MASK ((1u << TC_CLASS_ENTRY_BITS) - 1u)

@@ -13,6 +13,9 @@ from any number of threads at once.
 PyPcre 0.8.0 or newer is required. It supplies the native matcher and
 supports interpreted matching on macOS builds of PCRE2 without JIT. If the
 native extension cannot build, Tokenicer falls back to the Cython kernels.
+When a generic pattern runs without PCRE2 JIT, the Python `Encoding` entry
+points use PyPcre's iterator and Cython BPE for spans of at least 4,096
+characters. The specialized Qwen and Llama scanners keep their native path.
 
 Both JIT builders run in isolated subprocesses. If the parent interpreter has
 its user site enabled and on its import path, the builders can also load build
@@ -33,7 +36,6 @@ Rank-based BPE emits the vocabulary ID of an exact pre-tokenized piece before
 considering merges, as tiktoken does. Serialized BPE graphs enter this engine
 only when the loader verifies that the flattened ranks preserve their declared
 merges. A graph that fails this check uses the serialized implementation.
-
 
 | Layer | File | Responsibility |
 | --- | --- | --- |
@@ -172,7 +174,7 @@ without touching the cache at all.
 
 ### Class tables and fused scan
 
-Each encoder using the fast scanner caches non-ASCII properties in 8,192
+Each encoder using the fast scanner caches non-ASCII properties in 32,768
 direct-mapped 32-bit entries. A cache miss queries one UTF-8 scalar and a
 fixed ASCII suffix. Concurrent workers publish the code point and its
 properties together in one atomic word, so a collision can only require
@@ -182,13 +184,17 @@ handler and avoid an indirect call per piece.
 
 Decode packs each token's byte offset and length into one 32-bit word when
 the blob fits 24 bits and every token is shorter than 256 bytes (the common
-case), halving the lookup table, and reuses a per-thread output buffer so a
-row decode does not allocate. Token ids are read from CPython's compact
+case), halving the lookup table, and reuses up to 1 MiB of scratch storage
+per thread for each of its byte and ID buffers. Larger buffers are released
+after the request. Token ids are read from CPython's compact
 integer digit when available, avoiding the general overflow-checked
 conversion for every id. Native decoding raises `OverflowError` for IDs
 outside the unsigned 32-bit range and identifies an unknown in-range ID in
 `KeyError`. The Python `Encoding` API still handles special and decode-only
-tokens through its Python decoder.
+tokens through its Python decoder. Construction rejects vocabularies with
+duplicate emitted IDs. Each parallel batch carries the failing worker's
+missing span back to the caller. Segmented batches compact runs inside the
+original output arena, and use per-document encoding above 1 MiB of input.
 
 ### Long-context benchmark
 

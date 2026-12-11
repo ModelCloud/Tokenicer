@@ -25,10 +25,10 @@
 #define TC_THREAD_LOCAL _Thread_local
 #endif
 
-static TC_THREAD_LOCAL uint8_t tc_missing_span[64];
+static TC_THREAD_LOCAL uint8_t tc_missing_span[TC_MAX_MISSING_SPAN];
 static TC_THREAD_LOCAL size_t tc_missing_length;
 
-static void tc_set_missing(const uint8_t *data, size_t length) {
+void tc_bpe_set_missing(const uint8_t *data, size_t length) {
     if (length > sizeof(tc_missing_span)) {
         length = sizeof(tc_missing_span);
     }
@@ -294,7 +294,7 @@ static int tc_bpe_encode_short(const tc_bpe *table, const uint8_t *piece,
         uint32_t index;
         if (!tc_rank_span(table, piece + starts[i],
                           (size_t)(ends[i] - starts[i]), &index)) {
-            tc_set_missing(piece + starts[i], (size_t)(ends[i] - starts[i]));
+            tc_bpe_set_missing(piece + starts[i], (size_t)(ends[i] - starts[i]));
             return -2;
         }
         out[i] = table->token_ids[index];
@@ -407,7 +407,7 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
     if (length == 1) {
         uint32_t index;
         if (!tc_rank_span(table, piece, 1, &index)) {
-            tc_set_missing(piece, 1);
+            tc_bpe_set_missing(piece, 1);
             return -2;
         }
         out[0] = table->token_ids[index];
@@ -521,7 +521,7 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
         while (cursor != TC_NO_NODE) {
             tc_node *node = &nodes[cursor];
             if (node->index == TC_NO_INDEX) {
-                tc_set_missing(piece + node->start,
+                tc_bpe_set_missing(piece + node->start,
                                (size_t)(node->end - node->start));
                 if (allocated) {
                     free(nodes);

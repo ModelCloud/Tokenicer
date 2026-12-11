@@ -1,8 +1,13 @@
 # Changelog
 
-## 0.0.31 (unreleased)
+## Unreleased
 
 - Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.
+- Match checkpoint BPE splits, added-token options, unknown-token rules, whole-piece lookup, and decoder stages. Preserve WordPiece added-token rules and BERT Unicode normalization.
+- Discover a checkpoint's standalone `chat_template.jinja` and accept custom filenames for serialized tokenizer graphs.
+- Match Jinja's unary-filter and exponentiation precedence, chained comparisons, loop `else` scope, and macro arguments. Report skipped and mismatched chat benchmark cases.
+- Preserve worker-thread error details, reject duplicate emitted IDs in C ABI vocabularies, and bound thread-local scratch and segmented batch storage.
+- Speed Han scanning and avoid quadratic generic matching when PCRE2 JIT is unavailable.
 - Let forked workers initialize native tokenizers while a parent thread is building the JIT extension.
 - Require PyPcre 0.8.0 so native BPE works on macOS with a PCRE2 build that lacks JIT support.
 

@@ -198,6 +198,9 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
             }
             memset(encoder->dec32, 0xff, id_count * sizeof(uint32_t));
             for (uint32_t i = 0; i < count; i++) {
+                if (encoder->dec32[token_ids[i]] != UINT32_MAX) {
+                    goto duplicate_token_id;
+                }
                 encoder->dec32[token_ids[i]] =
                     ((uint32_t)(offsets[i + 1] - offsets[i]) << 24) |
                     offsets[i];
@@ -211,6 +214,9 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
             }
             memset(encoder->dec64, 0xff, id_count * sizeof(uint64_t));
             for (uint32_t i = 0; i < count; i++) {
+                if (encoder->dec64[token_ids[i]] != UINT64_MAX) {
+                    goto duplicate_token_id;
+                }
                 encoder->dec64[token_ids[i]] =
                     ((uint64_t)offsets[i] << 32) |
                     (uint64_t)(offsets[i + 1] - offsets[i]);
@@ -225,6 +231,13 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
         }
     }
     return encoder;
+
+duplicate_token_id:
+    if (errbuf && errcap) {
+        snprintf(errbuf, errcap, "duplicate token id");
+    }
+    tc_encoder_free(encoder);
+    return NULL;
 }
 
 void tc_encoder_free(tc_encoder *encoder) {
@@ -597,6 +610,31 @@ int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
 /* Batch encode                                                        */
 /* ------------------------------------------------------------------ */
 
+typedef struct {
+    size_t length;
+    uint8_t missing[TC_MAX_MISSING_SPAN];
+} tc_batch_error;
+
+static void tc_batch_record_error(_Atomic int *status, tc_batch_error *error,
+                                  int result) {
+    int expected = 0;
+    if (atomic_compare_exchange_strong_explicit(status, &expected, result,
+                                                memory_order_relaxed,
+                                                memory_order_relaxed) && result == -2) {
+        const uint8_t *missing = tc_bpe_last_missing(&error->length);
+        memcpy(error->missing, missing, error->length);
+    }
+}
+
+static int tc_batch_result(const _Atomic int *status, const tc_batch_error *error) {
+    int result = atomic_load_explicit(status, memory_order_relaxed);
+    /* The worker pool has joined the job before reading its winner's bytes. */
+    if (result == -2) {
+        tc_bpe_set_missing(error->missing, error->length);
+    }
+    return result;
+}
+
 /*
  * The per-document and piece-run paths write each item at its worst-case
  * offset (its byte length).  Move the ids down so the public layout is
@@ -625,6 +663,7 @@ typedef struct {
     const size_t *lengths;
     tc_buffer *buffers;
     _Atomic int *status;
+    tc_batch_error *error;
 } tc_batch_context;
 
 static void tc_batch_worker(void *raw, size_t index) {
@@ -638,7 +677,7 @@ static void tc_batch_worker(void *raw, size_t index) {
                                 context->lengths[index],
                                 &context->buffers[index]);
     if (result != 0) {
-        atomic_store_explicit(context->status, result, memory_order_relaxed);
+        tc_batch_record_error(context->status, context->error, result);
     }
 }
 
@@ -657,6 +696,7 @@ typedef struct {
     const size_t *piece_offsets;
     const tc_run_task *tasks;
     _Atomic int *status;
+    tc_batch_error *error;
 } tc_run_context;
 
 typedef struct {
@@ -703,8 +743,7 @@ static void tc_run_worker(void *raw, size_t index) {
             context->encoder, context->texts[task->doc] + range->start,
             range->end - range->start, task->buffer);
         if (result != 0) {
-            atomic_store_explicit(context->status, result,
-                                  memory_order_relaxed);
+            tc_batch_record_error(context->status, context->error, result);
             return;
         }
     }
@@ -725,11 +764,9 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
     size_t *piece_counts = NULL;
     tc_run_task *tasks = NULL;
     tc_buffer *buffers = NULL;
-    uint32_t *run_arena = NULL;
     size_t max_pieces = 0;
     size_t total_pieces = 0;
     size_t total_runs = 0;
-    size_t arena_offset = 0;
     size_t pieces_per_run;
     size_t doc;
     size_t index;
@@ -801,9 +838,7 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
 
     tasks = (tc_run_task *)calloc(total_runs, sizeof(*tasks));
     buffers = (tc_buffer *)calloc(total_runs, sizeof(*buffers));
-    run_arena =
-        (uint32_t *)malloc((total_bytes ? total_bytes : 1) * sizeof(uint32_t));
-    if (tasks == NULL || buffers == NULL || run_arena == NULL) {
+    if (tasks == NULL || buffers == NULL) {
         status = -1;
         goto done;
     }
@@ -824,10 +859,9 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
             tasks[index].first_piece = first;
             tasks[index].last_piece = last;
             tasks[index].buffer = &buffers[index];
-            buffers[index].ids = run_arena + arena_offset;
+            buffers[index].ids = out->ids + out->offsets[doc] + pieces[offset + first].start;
             buffers[index].capacity = capacity;
             buffers[index].length = 0;
-            arena_offset += capacity;
             index++;
             first = last;
         }
@@ -835,6 +869,7 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
 
     {
         _Atomic int run_status;
+        tc_batch_error error = {0};
         tc_run_context context;
         atomic_init(&run_status, 0);
         context.encoder = encoder;
@@ -844,9 +879,10 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
         context.piece_offsets = piece_offsets;
         context.tasks = tasks;
         context.status = &run_status;
+        context.error = &error;
         (void)tc_parallel_for(total_runs, threads, tc_run_worker, &context,
                               &run_status);
-        status = atomic_load_explicit(&run_status, memory_order_relaxed);
+        status = tc_batch_result(&run_status, &error);
         if (status != 0) {
             goto done;
         }
@@ -854,7 +890,7 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
 
     /*
      * Each document's slice is already sized to its byte length, so the runs
-     * can be copied straight into the flat batch.
+     * can be compacted in place without allocating a second arena.
      */
     index = 0;
     for (doc = 0; doc < count; doc++) {
@@ -869,8 +905,8 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
                 status = -1;
                 goto done;
             }
-            memcpy(output.ids + output.length, run->ids,
-                   run->length * sizeof(uint32_t));
+            memmove(output.ids + output.length, run->ids,
+                    run->length * sizeof(uint32_t));
             output.length += run->length;
             first += pieces_per_run;
         }
@@ -884,7 +920,6 @@ done:
     free(piece_counts);
     free(tasks);
     free(buffers);
-    free(run_arena);
     return status;
 }
 
@@ -939,12 +974,18 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
         out->offsets = (size_t *)calloc(1, sizeof(*out->offsets));
         return out->offsets == NULL ? -1 : 0;
     }
+    if (count >= SIZE_MAX / sizeof(size_t) || count > SIZE_MAX / sizeof(*buffers)) {
+        return -1;
+    }
     for (index = 0; index < count; index++) {
         /* Leave room for the +2 the piece splitter adds per document. */
         if (lengths[index] > (size_t)-3 || lengths[index] > (size_t)-1 - total_bytes) {
             return -1;
         }
         total_bytes += lengths[index];
+    }
+    if (total_bytes > SIZE_MAX / sizeof(uint32_t)) {
+        return -1;
     }
 
     out->ids =
@@ -970,7 +1011,7 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
      * worker count to the item count.
      */
     if (threads >= 2 && count <= 8 && (size_t)threads > count &&
-        total_bytes / count >= 65536) {
+        total_bytes / count >= 65536 && total_bytes <= (1u << 20)) {
         status = tc_encode_batch_segmented(encoder, texts, lengths, count,
                                            total_bytes, threads, out);
         if (status == 0) {
@@ -1006,6 +1047,7 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
 
     {
         _Atomic int batch_status;
+        tc_batch_error error = {0};
         tc_batch_context context;
         atomic_init(&batch_status, 0);
         context.encoder = encoder;
@@ -1013,9 +1055,10 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
         context.lengths = lengths;
         context.buffers = buffers;
         context.status = &batch_status;
+        context.error = &error;
         (void)tc_parallel_for(count, threads, tc_batch_worker, &context,
                               &batch_status);
-        status = atomic_load_explicit(&batch_status, memory_order_relaxed);
+        status = tc_batch_result(&batch_status, &error);
     }
     if (status == 0) {
         for (index = 0; index < count; index++) {

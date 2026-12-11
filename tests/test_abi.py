@@ -579,6 +579,20 @@ def test_abi_maximum_rank_is_valid(probe, tokens, ranks, texts, expected):
     assert decoded == texts
 
 
+def test_abi_rejects_duplicate_token_ids(probe):
+    with pytest.raises(RuntimeError, match="duplicate token id"):
+        probe.roundtrip(
+            tokenicer.abi(),
+            ".",
+            b"ab",
+            array.array("I", [0, 1, 2]).tobytes(),
+            array.array("I", [0, 1]).tobytes(),
+            array.array("I", [0, 0]).tobytes(),
+            ["ab"],
+            1,
+        )
+
+
 def _vocabulary():
     ranks = {b"a": 0, b"b": 1, b"ab": 2, b" ": 3}
     blob = b"".join(ranks)

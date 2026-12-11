@@ -88,16 +88,25 @@ class _Loop:
 
 
 class _Macro:
-    __slots__ = ("body", "defaults", "name", "params")
+    __slots__ = ("body", "captures", "defaults", "name", "params")
 
-    def __init__(self, name, params, defaults, body):
+    def __init__(self, name, params, defaults, body, captures):
         self.name = name
         self.params = params
         self.defaults = defaults
         self.body = body
+        self.captures = captures
 
     def invoke(self, args, kwargs, parent):
         frame = dict(parent)
+        extra_args = tuple(args[len(self.params) :])
+        if extra_args and "varargs" not in self.captures:
+            raise TypeError(f"macro {self.name!r} takes no more than {len(self.params)} arguments")
+        extra_kwargs = dict(kwargs)
+        for param in self.params[len(args) :]:
+            extra_kwargs.pop(param, None)
+        if extra_kwargs and "kwargs" not in self.captures:
+            raise TypeError(f"macro {self.name!r} received unexpected keyword arguments")
         for index, param in enumerate(self.params):
             if index < len(args):
                 frame[param] = args[index]
@@ -107,8 +116,10 @@ class _Macro:
                 frame[param] = self.defaults[index](frame)
             else:
                 frame[param] = UNDEFINED
-        frame["varargs"] = list(args[len(self.params) :])
-        frame["kwargs"] = dict(kwargs)
+        if "varargs" in self.captures:
+            frame["varargs"] = extra_args
+        if "kwargs" in self.captures:
+            frame["kwargs"] = extra_kwargs
         out = []
         _run_block(self.body, frame, out)
         return "".join(out)
@@ -437,6 +448,9 @@ _PREC = {
 _CONSTANTS = {"true": True, "True": True, "false": False, "False": False}
 
 
+_COMPARISONS = frozenset(("==", "!=", "<", "<=", ">", ">=", "in", "not in"))
+
+
 class _Parser:
     def __init__(self, tokens):
         self.tokens = tokens
@@ -508,19 +522,27 @@ class _Parser:
                     args, _ = self.arguments()
                 left = ("test", left, name[1], args, negated)
                 continue
-            right = self.binary(prec if op == "**" else prec + 1)
-            left = ("bin", op, left, right)
+            right = self.binary(prec + 1)
+            if op in _COMPARISONS and self.operator() in _COMPARISONS:
+                comparisons = [(op, right)]
+                while (next_op := self.operator()) in _COMPARISONS:
+                    self.pos += 2 if next_op == "not in" else 1
+                    comparisons.append((next_op, self.binary(prec + 1)))
+                left = ("compare_chain", left, comparisons)
+            else:
+                left = ("bin", op, left, right)
         return left
 
-    def unary(self):
+    def unary(self, with_filters=True):
         token = self.peek()
         if token[0] == "op" and token[1] in ("-", "+"):
             self.pos += 1
-            return ("un", token[1], self.unary())
-        return self.filtered()
+            node = ("un", token[1], self.unary(with_filters=False))
+        else:
+            node = self.postfix()
+        return self.filtered(node) if with_filters else node
 
-    def filtered(self):
-        node = self.postfix()
+    def filtered(self, node):
         while self.accept("op", "|"):
             token = self.peek()
             if token[0] != "name":
@@ -1124,6 +1146,20 @@ def _compile_expr(expr):
     if kind == "name":
         name = expr[1]
         return lambda frame: frame.get(name, UNDEFINED)
+    if kind == "compare_chain":
+        first = _compile_expr(expr[1])
+        comparisons = [(op, _compile_expr(right)) for op, right in expr[2]]
+
+        def compare_chain(frame):
+            left = first(frame)
+            for op, right in comparisons:
+                value = right(frame)
+                if not _binary(op, left, value):
+                    return False
+                left = value
+            return True
+
+        return compare_chain
     if kind == "attr":
         if expr[1][0] == "name":
             base = expr[1][1]
@@ -1407,10 +1443,8 @@ def _compile_for(node):
                 if _truthy(filter_(inner)):
                     kept.append(item)
             items = kept
-        if not items:
-            _run_block(otherwise, frame, out)
-            return
         loop = _Loop(items)
+        completed_iteration = False
         for index, item in enumerate(items):
             loop.index0 = index
             inner = dict(frame)
@@ -1422,8 +1456,28 @@ def _compile_for(node):
                 continue
             except _Break:
                 break
+            completed_iteration = True
+        if otherwise and not completed_iteration:
+            _run_block(otherwise, dict(frame), out)
 
     return run_for
+
+
+def _macro_captures(nodes, params):
+    captures = set()
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
+        if type(node) is tuple and len(node) == 2 and node[0] == "name":
+            if node[1] in ("varargs", "kwargs"):
+                captures.add(node[1])
+        elif type(node) is tuple and node and node[0] == "macro":
+            continue
+        elif type(node) in (list, tuple):
+            pending.extend(node)
+        elif type(node) is dict:
+            pending.extend(node.values())
+    return captures.difference(params)
 
 
 def _mutates_context(nodes):
@@ -1498,11 +1552,13 @@ def _compile_block(nodes):
                 _compile_expr(item) if item is not None else None for item in node[3]
             ]
             body = _compile_block(node[4])
+            captures = _macro_captures(node[4], params)
 
             def run_macro(
-                frame, out, name=name, params=params, defaults=defaults, body=body
+                frame, out, name=name, params=params, defaults=defaults, body=body,
+                captures=captures,
             ):
-                frame[name] = _Macro(name, params, defaults, body)
+                frame[name] = _Macro(name, params, defaults, body, captures)
 
             steps.append(run_macro)
         elif kind == "gen":

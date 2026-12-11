@@ -76,6 +76,114 @@ def test_native_rejects_sparse_huge_token_id():
         )
 
 
+@pytest.mark.parametrize("split", [1, 256])
+def test_native_rejects_duplicate_emitted_ids(split):
+    from array import array
+
+    backend = native(EngineConfig())
+    with pytest.raises(ValueError) as error:
+        backend.Encoder(
+            r"\S+",
+            b"a" * split + b"b",
+            array("I", [0, split, split + 1]),
+            array("I", [0, 1]),
+            array("I", [0, 0]),
+        )
+    assert "duplicate token id" in str(error.value)
+
+
+def test_native_batch_error_keeps_worker_missing_span():
+    encoding = Encoding(
+        "missing-worker-byte",
+        pat_str=r"\S+",
+        mergeable_ranks={b"a": 0},
+        special_tokens={},
+    )
+    assert encoding._native_encoder is not None
+    with pytest.raises(KeyError):
+        encoding.encode_ordinary("z")
+    for texts, threads in ((["a" * 32768, "b"], 2), (["a " * 32768 + "b"], 4)):
+        # The segmented case uses a token for the separator, missing only b.
+        if len(texts) == 1:
+            encoding = Encoding(
+                "missing-worker-byte",
+                pat_str=r"\s+|\S+",
+                mergeable_ranks={b"a": 0, b" ": 1},
+                special_tokens={},
+            )
+        with pytest.raises(KeyError) as error:
+            encoding._native_encoder.encode_batch(texts, threads)
+        assert error.value.args == (b"b",)
+
+
+def test_allowed_special_prefix_survives_a_longer_excluded_match():
+    encoding = Encoding(
+        "overlapping-specials",
+        pat_str=r"(?s).",
+        mergeable_ranks={bytes([i]): i for i in range(256)},
+        special_tokens={"<x>": 256, "<x>y": 257},
+    )
+    assert encoding.encode("<x>y", allowed_special={"<x>"}, disallowed_special=()) == [
+        256,
+        121,
+    ]
+    assert encoding.encode("<x>y", allowed_special="all") == [257]
+
+
+def test_allow_all_reuses_the_registered_special_matcher():
+    class SpecialVocabulary(frozenset):
+        def intersection(self, other):
+            pytest.fail("allowing all special tokens must not copy the vocabulary")
+
+    encoding = Encoding(
+        "all-specials",
+        pat_str=r"(?s).",
+        mergeable_ranks={b"x": 120},
+        special_tokens={"<x>": 256},
+    )
+    encoding._all_special_tokens = SpecialVocabulary(encoding._all_special_tokens)
+
+    assert encoding.encode("<x>", allowed_special="all") == [256]
+
+
+def test_native_decode_supports_reentrant_error_handler():
+    import codecs
+
+    encoding = Encoding(
+        "reentrant-decode",
+        pat_str=".",
+        mergeable_ranks={b"\xff": 0, b"x": 1, b"y": 2},
+        special_tokens={},
+    )
+    assert encoding._native_encoder is not None
+
+    def replace(error):
+        assert encoding.decode([2] * 128) == "y" * 128
+        return "?", error.end
+
+    name = "tokenicer_test_reentrant_decode"
+    codecs.register_error(name, replace)
+    assert encoding.decode([0, 1, 0, 1], errors=name) == "?x?x"
+
+
+def test_decode_fallback_does_not_repeat_native_decode():
+    class Decoder:
+        def decode_str(self, ids, errors):
+            raise KeyError(ids[-1])
+
+        def decode_bytes(self, ids):
+            pytest.fail("decode() retried the native decoder")
+
+    encoding = Encoding(
+        "decode-only",
+        pat_str=".",
+        mergeable_ranks={b"a": 0},
+        special_tokens={"<eos>": 1},
+    )
+    encoding._native_encoder = Decoder()
+    assert encoding.decode([0, 1]) == "a<eos>"
+
+
 @pytest.mark.parametrize("jit", [False, True], ids=["python", "native"])
 def test_maximum_merge_rank_matches_across_piece_lengths(jit):
     encoding = Encoding(

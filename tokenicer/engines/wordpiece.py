@@ -20,13 +20,13 @@ import pcre
 def _is_control(char: str) -> bool:
     if char in ("\t", "\n", "\r"):
         return False
-    return unicodedata.category(char).startswith("C")
+    return unicodedata.category(char) in ("Cc", "Cf", "Co", "Cs")
 
 
 def _is_whitespace(char: str) -> bool:
     if char in (" ", "\t", "\n", "\r"):
         return True
-    return unicodedata.category(char) == "Zs"
+    return unicodedata.category(char) in ("Zs", "Zl", "Zp")
 
 
 def _is_punctuation(char: str) -> bool:
@@ -112,6 +112,14 @@ class WordPieceProcessor:
         self._post_processor = post_processor
         self.cleanup = cleanup
         self._max_token = max((len(token) for token in self.vocab), default=1)
+        self._max_continuation = max(
+            (
+                len(token) - len(self.prefix)
+                for token in self.vocab
+                if token.startswith(self.prefix)
+            ),
+            default=0,
+        )
 
     def _normalize(self, text: str) -> str:
         if self.clean_text:
@@ -121,14 +129,14 @@ class WordPieceProcessor:
         if self.strip_accents:
             text = _strip_accents(text)
         if self.lowercase:
-            text = text.lower()
+            text = "".join(char.lower() for char in text)
         return text
 
     def _pre_tokenize(self, text: str) -> list[str]:
         tokens: list[str] = []
         current: list[str] = []
         for char in text:
-            if _is_whitespace(char):
+            if _is_whitespace(char) or char in "\v\f\x85":
                 if current:
                     tokens.append("".join(current))
                     current = []
@@ -150,7 +158,8 @@ class WordPieceProcessor:
         start = 0
         length = len(word)
         while start < length:
-            end = length
+            limit = self._max_continuation if start else self._max_token
+            end = min(length, start + limit)
             found: str | None = None
             while start < end:
                 piece = word[start:end]
