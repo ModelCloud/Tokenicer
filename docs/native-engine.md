@@ -48,6 +48,11 @@ If the engine needs a new low-level regex operation, the operation is added to
 PyPcre and the ABI version is bumped; Tokenicer does not grow a second regex
 compiler.
 
+Special-token decoding can initialize the fallback backend on demand. An
+encoding publishes the backend only after its helpers are bound, so concurrent
+calls share the initialized fallback. If binding fails, a subsequent call can
+retry.
+
 ### Memory safety
 
 - Every allocation is checked and owned by one function; every error path

@@ -345,9 +345,9 @@ class Encoding:
         self._merge = None
         self._append_matches = None
         self._decode_bytes = None
+        self._cache_lock = Lock()
         if self._native_encoder is None:
             self._ensure_backend()
-        self._cache_lock = Lock()
         self.name = name
         self._pat_str = pat_str
         self._special_tokens = special_tokens
@@ -393,11 +393,17 @@ class Encoding:
         """Build the Cython fallback only when a non-native path needs it."""
         if self._backend is not None:
             return
-        backend = kernels(self._engine_config)
-        self._backend = backend
-        self._merge = backend.bind_byte_pair_encoder(self._mergeable_ranks)
-        self._append_matches = backend.append_matches
-        self._decode_bytes = backend.decode_token_bytes
+        with self._cache_lock:
+            if self._backend is not None:
+                return
+            backend = kernels(self._engine_config)
+            merge = backend.bind_byte_pair_encoder(self._mergeable_ranks)
+            append_matches = backend.append_matches
+            decode_bytes = backend.decode_token_bytes
+            self._merge = merge
+            self._append_matches = append_matches
+            self._decode_bytes = decode_bytes
+            self._backend = backend
 
     @property
     def n_vocab(self) -> int:
