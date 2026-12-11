@@ -461,6 +461,9 @@ def _bpe_encoding(
     token_ids: dict[bytes, int] = {}
     for token, token_id in vocab.items():
         token_ids.setdefault(_token_bytes(token), int(token_id))
+    if len(token_ids) != len(vocab):
+        # Distinct saved pieces with the same decoded bytes still have distinct IDs.
+        return _load_serialized_content(graph, content)
 
     merge_ranks: dict[bytes, int] = {}
     priority = 0
@@ -983,6 +986,7 @@ class LeanTokenizer:
     _graph_padding_length: int | None = None
     _graph_truncate_second_only = False
     _graph_truncation_length: int | None = None
+    _skip_unknown_bpe_ids = False
 
     def __init__(
         self,
@@ -1168,9 +1172,25 @@ class LeanTokenizer:
                 if value is not None
             )
             ids = [token for token in map(operator.index, ids) if token not in special]
-        if isinstance(self._backend, _SerializedTokenizer):
-            return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
-        return self._backend.decode(ids)
+        backend = self._backend
+        if isinstance(backend, _SerializedTokenizer):
+            return backend.decode(ids, skip_special_tokens=skip_special_tokens)
+        if not self._skip_unknown_bpe_ids:
+            return backend.decode(ids)
+        if type(ids) not in (list, tuple):
+            ids = tuple(ids)
+        try:
+            return backend.decode(ids)
+        except KeyError:
+            # The saved decoder skips unmapped IDs. Keep invalid IDs for the
+            # existing range validation and decode the retained bytes together.
+            known_ids = backend._decoder
+            retained_ids = [
+                token_id
+                for token_id in map(operator.index, ids)
+                if token_id in known_ids or not 0 <= token_id <= 0xFFFFFFFF
+            ]
+            return backend.decode(retained_ids)
 
     def __call__(
         self,
@@ -1553,6 +1573,7 @@ def load(
     )
     tokenizer._serialized_post_processor = serialized_post_processor
     if content is not None and "version" in graph:
+        tokenizer._skip_unknown_bpe_ids = isinstance(backend, Encoding)
         standalone_split = (
             isinstance(backend, Encoding)
             and (graph.get("pre_tokenizer") or {}).get("type") == "Split"

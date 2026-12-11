@@ -103,7 +103,9 @@ current messages, configuration, and keyword arguments.
   DeepSeek, GPT-2, and compatible checkpoints). A standalone ByteLevel
   pre-tokenizer honors its saved `add_prefix_space` setting. Lean byte-level
   BPE requires a declared merge to encode a multi-byte vocabulary entry.
-  All vocabulary entries remain available for decoding.
+  All vocabulary entries remain available for decoding. Versioned BPE
+  checkpoints skip unmapped IDs during decode. The loader uses the saved
+  graph when distinct vocabulary entries decode to identical byte strings.
   The loader verifies that its byte-rank representation preserves the exact
   declared merge pairs. Graphs that need pair-specific ranks use the
   serialized backend. BPE graphs with a `Digits` stage also use the serialized
