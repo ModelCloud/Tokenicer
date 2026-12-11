@@ -221,6 +221,24 @@ def test_windows_jit_keeps_backslashes_in_compiler_paths(monkeypatch, command, e
     assert _native_build._compiler() == [expected, "-pipe"]
 
 
+@pytest.mark.parametrize(
+    ("command", "arguments"),
+    [
+        (r'gcc -DNAME=\"ready\"', ["gcc", '-DNAME="ready"']),
+        (r'"C:\Program Files\gcc.exe" -DNAME=\"ready\"', [r"C:\Program Files\gcc.exe", '-DNAME="ready"']),
+        (r'\\host\tools\gcc.exe -I.\headers -DNAME=\"ready\"', [r"\\host\tools\gcc.exe", r"-I.\headers", '-DNAME="ready"']),
+        (r'gcc "-IC:\SDK\\" -pipe', ["gcc", "-IC:\\SDK\\", "-pipe"]),
+        (r"gcc '-DNAME=\"ready\"'", ["gcc", r'-DNAME=\"ready\"']),
+    ],
+)
+def test_windows_jit_preserves_literal_quotes_in_compiler_options(monkeypatch, command, arguments):
+    from tokenicer.engines import _native_build
+
+    monkeypatch.setattr(_native_build.sys, "platform", "win32")
+    monkeypatch.setenv("CC", command)
+    assert _native_build._compiler() == arguments
+
+
 @pytest.mark.parametrize("name", ["CL", "_CL_", "LINK", "_LINK_", "DISTUTILS_USE_SDK", "WindowsSDKVersion"])
 def test_windows_cython_cache_separates_msvc_settings(tmp_path, monkeypatch, name):
     from tokenicer.engines import _jit
@@ -269,6 +287,36 @@ def test_jit_cache_separates_compiler_search_paths(tmp_path, monkeypatch, build,
             getattr(_jit, build)()
     assert child_paths == expected
     assert len(cache_dirs) == 2
+
+
+@pytest.mark.parametrize(
+    ("build", "variable"),
+    [("_build_native", "CC"), ("_native", "CC"), ("_native", "LDSHARED")],
+)
+def test_jit_cache_tracks_compiler_selected_by_wrapper(tmp_path, monkeypatch, build, variable):
+    from tokenicer.engines import _jit
+
+    wrapper = tmp_path / "ccache"
+    wrapper.touch()
+    monkeypatch.setenv(variable, f"{shlex.quote(wrapper.as_posix())} audit-gcc")
+    cache_dirs = []
+
+    def stop_before_compile(command, *, cwd, **kwargs):
+        cache_dirs.append(Path(cwd).parent)
+        return subprocess.CompletedProcess(command, 1, stdout="stop before compile")
+
+    def which(name):
+        if name == "audit-gcc":
+            return str(Path(os.environ["PATH"].split(os.pathsep)[0]) / name)
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(_jit.subprocess, "run", stop_before_compile)
+    monkeypatch.setattr(shutil, "which", which)
+    for selected, unrelated in (("first", "extra-one"), ("first", "extra-two"), ("second", "extra-two")):
+        monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path / selected), str(tmp_path / unrelated))))
+        with pytest.raises(RuntimeError, match="stop before compile"):
+            getattr(_jit, build)()
+    assert cache_dirs[0] == cache_dirs[1] != cache_dirs[2]
 
 
 def test_cython_jit_cache_separates_linker_overrides(tmp_path, monkeypatch):

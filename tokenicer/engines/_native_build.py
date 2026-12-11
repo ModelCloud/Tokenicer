@@ -44,14 +44,35 @@ def _pypcre_include() -> Path:
     return include
 
 
+def _windows_tool_escapes(command: str) -> str:
+    """Translate Windows backslash rules for the shell-style lexer."""
+    escaped = []
+    quote = ""
+    backslashes = 0
+    for char in command:
+        if char == "\\" and quote != "'":
+            backslashes += 1
+            continue
+
+        # Before a double quote, leave paired and escaping backslashes for
+        # shlex to interpret. Elsewhere Windows treats them as literal.
+        escaped_quote = char == '"' and backslashes % 2 == 1
+        escaped.append("\\" * (backslashes if char == '"' else 2 * backslashes))
+        backslashes = 0
+        if not escaped_quote:
+            if char == quote:
+                quote = ""
+            elif not quote and char in ("'", '"'):
+                quote = char
+        escaped.append(char)
+    escaped.append("\\" * (2 * backslashes))
+    return "".join(escaped)
+
+
 def _split_tool_command(command: str) -> list[str]:
-    lexer = shlex.shlex(command, posix=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
     if sys.platform == "win32":
-        # A backslash normally separates components of Windows tool paths.
-        lexer.escape = ""
-    return list(lexer)
+        command = _windows_tool_escapes(command)
+    return shlex.split(command)
 
 
 def _compiler() -> list[str]:

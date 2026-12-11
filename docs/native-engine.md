@@ -47,8 +47,10 @@ header, library, and subtool search paths set by `CPATH`, `C_INCLUDE_PATH`,
 `LIBRARY_PATH`, and `COMPILER_PATH`. The cache distinguishes macOS deployment target,
 SDK selection, and developer tool directory settings. It also tracks the
 selected compiler and linker files so an in-place tool upgrade invalidates
-the cached build. On Windows, the native C engine uses a GCC-compatible toolchain
-and accepts backslashes in `CC` paths. Quote paths containing spaces. The builders
+the cached build. For a command such as `ccache clang`, the key tracks the
+explicit compiler after the wrapper as well. On Windows, the native C engine uses a GCC-compatible toolchain
+and accepts backslashes in `CC` paths. Quote paths containing spaces and use
+escaped double quotes for string-valued compiler options. The builders
 log failed compilation diagnostics and continue through the available fallbacks,
 even if compiler messages use a different encoding from Python.
 On Windows the Cython cache also tracks MSVC compiler, linker, and SDK
