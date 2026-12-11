@@ -478,3 +478,53 @@ def test_chat_loop_tuple_targets_require_matching_row_shape(items, error):
     source = "{% for a,b in " + items + " %}{{ a }}-{{ b }}{% endfor %}"
     with pytest.raises(error):
         Template(source).render()
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ 1 ~ 2 + 'x' }}", "12x"),
+        ("{{ 1 < 2 is odd }}", "False"),
+        ("{{ 2 is odd|string }}", "False"),
+        ("{{ 2|string is string }}", "True"),
+        ("{{ 1 + 2 is odd }}", "1"),
+        ("{{ 1 + true }} {{ 2 ** true }} {{ 'x' * true }}", "2 2 x"),
+        ("{{ (1,2) }} {{ () }} {{ (1,2) + (3,) }}", "(1, 2) () (1, 2, 3)"),
+        ("{{ [1,2] == (1,2) }}", "False"),
+        ("{{ 'label' if false }}", ""),
+        ("{{ ('label' if false)|default('fallback') }}", "fallback"),
+        ("{{ 'label' if true }}", "label"),
+        (
+            "{% macro body() %}inner{% endmacro %}"
+            "{% macro wrap() %}{{ caller() }}{% endmacro %}"
+            "{{ wrap(caller=body) }}",
+            "inner",
+        ),
+        (
+            "{% macro body() %}inner{% endmacro %}"
+            "{% macro wrap(a='default') %}{{ a }}:{{ caller() }}:{{ kwargs|length }}"
+            "{% endmacro %}{{ wrap(caller=body, x=1) }}",
+            "default:inner:1",
+        ),
+        (
+            "{% macro wrap() %}{{ caller|default('none') }}{% endmacro %}{{ wrap() }}",
+            "none",
+        ),
+        ('{{ "don\'t stop;réSUMÉ[ßword"|title }}', "Don't Stop;résumé[SSword"),
+    ],
+)
+def test_chat_expression_reference_parity(source, expected):
+    assert Template(source).render() == expected
+
+
+def test_chat_tuple_context_preserves_type_when_assignments_copy_data():
+    source = "{% set ns = namespace() %}{% set ns.name = 'hello' %}{{ pair }}"
+    assert Template(source).render(pair=("a", "b")) == "('a', 'b')"
+
+
+def test_chat_addition_evaluates_later_terms_only_after_earlier_additions():
+    with pytest.raises(TemplateError, match="unsupported operands"):
+        Template("{{ 'label' + 1 + raise_exception('late') }}").render()
+    with pytest.raises(TemplateError, match="unsupported operands"):
+        Template("{{ (1,2) + [3] }}").render()
+    assert Template("{{ 'a' + 'b' + 'c' + label }}").render(label="d") == "abcd"
