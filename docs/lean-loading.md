@@ -51,7 +51,7 @@ named by `pad_token`. The attention mask marks inserted padding with zeros.
 - `TemplateProcessing` and `RobertaProcessing` post-processors, including
   `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`.
 - NFC/NFKC/NFD/NFKD, lowercase, strip, prepend, and simple replace
-  normalizers.
+  normalizers. Strip honors the checkpoint’s left and right flags.
 - Added and special tokens, padding, truncation, and chat templates through
   `tokenicer.chat_asset`.
 

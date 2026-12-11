@@ -375,6 +375,22 @@ def test_sentencepiece_bpe_from_tokenizer_json(tmp_path):
     assert tokenizer.decode([4, 5]) == "a b"
 
 
+@pytest.mark.parametrize(
+    ("left", "right"), [(True, True), (True, False), (False, True), (False, False)]
+)
+def test_strip_normalizer_respects_checkpoint_flags(tmp_path, left, right):
+    reference = Tokenizer(models.BPE({"a": 0, "Ġ": 1}, []))
+    reference.normalizer = normalizers.Strip(left=left, right=right)
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    texts = ["  a  ", "a", "   ", ""]
+    expected = [reference.encode(text).ids for text in texts]
+    assert [tokenizer.encode(text) for text in texts] == expected
+    assert tokenizer(texts)["input_ids"] == expected
+
+
 def test_regex_replace_normalizer(tmp_path):
     graph = {
         "model": {
