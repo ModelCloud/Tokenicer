@@ -71,7 +71,7 @@ template = load_chat_template("checkpoint/chat_template.jinja")
 tokenizer = load("checkpoint/tokenizer.json")
 messages = [{"role": "user", "content": "Explain the result."}]
 prompt = template.render(messages, add_generation_prompt=True)
-ids = tokenizer.encode(prompt, add_special_tokens=False)
+ids = tokenizer.encode(prompt, special_tokens=False)
 ```
 
 ### Load Dream's published BPE files
@@ -88,7 +88,7 @@ tokenizer = load_qwen_bpe(
     merges_file=checkpoint / "merges.txt",
     tokenizer_config_file=checkpoint / "tokenizer_config.json",
 )
-ids = tokenizer.encode("Continue this text.", add_special_tokens=False)
+ids = tokenizer.encode("Continue this text.", special_tokens=False)
 ```
 
 ## Execution options

@@ -2,6 +2,7 @@
 
 ## 0.0.31 (unreleased)
 
+- **Breaking:** rename the `add_special_tokens` keyword on `tokenicer.load()` tokenizers to `special_tokens` (`encode(..., special_tokens=False)`), matching the rest of the lean API. The serialized fallback and WordPiece engine accept the same keyword.
 - Render the benchmark charts as SVG, one full-width x-aligned panel per chart, and add `benchmarks/plot_concurrency.py` with encode/decode throughput and speedup from 1 to 1024 concurrent requests.
 - Decode tokens of one to four bytes as a single padded 32-bit word instead of a length-dependent `memcpy`. The vocabulary blob is zero-padded so the read never crosses its allocation, and the write is guarded by the caller's capacity. 1M-token decode drops from ~14.1 ms to ~11.9 ms (0.326 GB/s), now 2.7x the Rust `tokenizers` 1.0rc decoder and 8.7x tiktoken.
 - Refresh the 1-1024 concurrent-request table with all eleven levels and note that above ~16 Python threads the benchmark's dispatch, not the engine, bounds wall time.

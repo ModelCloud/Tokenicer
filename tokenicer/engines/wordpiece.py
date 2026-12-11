@@ -179,7 +179,7 @@ class WordPieceProcessor:
         text: str,
         *,
         allowed_special: Iterable[str] | None = None,
-        add_special_tokens: bool = True,
+        special_tokens: bool = True,
     ) -> list[int]:
         allowed = (
             set(allowed_special)
@@ -205,7 +205,7 @@ class WordPieceProcessor:
                 ids.extend(self.encode_ordinary(text[position:]))
         else:
             ids = self.encode_ordinary(text)
-        if add_special_tokens and self._post_processor is not None:
+        if special_tokens and self._post_processor is not None:
             ids = self._post_processor(ids)
         return ids
 

@@ -34,10 +34,10 @@ def _write_checkpoint(root):
 def test_lean_load_reads_hf_format_without_hf_apis(tmp_path):
     _write_checkpoint(tmp_path)
     tokenizer = load(tmp_path)
-    assert tokenizer.encode("ab", add_special_tokens=False) == [2]
-    assert tokenizer.encode("a b", add_special_tokens=False) == [0, 3, 1]
+    assert tokenizer.encode("ab", special_tokens=False) == [2]
+    assert tokenizer.encode("a b", special_tokens=False) == [0, 3, 1]
     assert tokenizer.decode([2, 3, 0, 1]) == "ab ab"
-    assert tokenizer.encode("a<|end|>b", add_special_tokens=False) == [0, 5, 1]
+    assert tokenizer.encode("a<|end|>b", special_tokens=False) == [0, 5, 1]
     batch = tokenizer(["ab", "a b"], padding=True)
     assert batch["input_ids"] == [[2, 0, 0], [0, 3, 1]]
     assert batch["attention_mask"] == [[1, 0, 0], [1, 1, 1]]
@@ -107,7 +107,7 @@ def test_lean_load_wordpiece_checkpoint(tmp_path):
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({}))
     tokenizer = load(tmp_path)
     assert tokenizer.encode("Hello world!") == [2, 4, 5, 7, 3]
-    assert tokenizer.encode("Hello world!", add_special_tokens=False) == [4, 5, 7]
+    assert tokenizer.encode("Hello world!", special_tokens=False) == [4, 5, 7]
     assert tokenizer.encode("playing") == [2, 8, 6, 3]
     assert tokenizer.decode([2, 4, 5, 7, 3]) == "hello world!"
 
@@ -117,8 +117,8 @@ def test_lean_load_accepts_a_tokenizer_json_file(tmp_path):
     from_directory = load(tmp_path)
     from_file = load(tmp_path / "tokenizer.json")
     text = "ab a b"
-    assert from_file.encode(text, add_special_tokens=False) == from_directory.encode(
-        text, add_special_tokens=False
+    assert from_file.encode(text, special_tokens=False) == from_directory.encode(
+        text, special_tokens=False
     )
     assert from_file.decode([2, 3, 0, 1]) == "ab ab"
 
@@ -136,7 +136,7 @@ def test_lean_null_special_token_ids_do_not_crash(tmp_path):
         )
     )
     tokenizer = load(tmp_path)
-    assert tokenizer.encode("ab", add_special_tokens=False) == [2]
+    assert tokenizer.encode("ab", special_tokens=False) == [2]
 
 
 def test_lean_inline_chat_template(tmp_path):
@@ -167,7 +167,7 @@ def test_lean_ignores_merge_missing_from_vocabulary(tmp_path):
     (tmp_path / "tokenizer.json").write_text(json.dumps(graph))
     (tmp_path / "tokenizer_config.json").write_text("{}")
     tokenizer = load(tmp_path)
-    assert tokenizer.encode("ab", add_special_tokens=False) == [0, 1]
+    assert tokenizer.encode("ab", special_tokens=False) == [0, 1]
 
 
 def test_wordpiece_decode_matches_reference_cleanup():
@@ -251,7 +251,7 @@ def test_sentencepiece_bpe_from_tokenizer_json(tmp_path):
     (tmp_path / "tokenizer.json").write_text(json.dumps(graph))
     (tmp_path / "tokenizer_config.json").write_text("{}")
     tokenizer = load(tmp_path)
-    assert tokenizer.encode("a b", add_special_tokens=False) == [4, 5]
+    assert tokenizer.encode("a b", special_tokens=False) == [4, 5]
     assert tokenizer.decode([4, 5]) == "a b"
 
 
@@ -276,4 +276,4 @@ def test_regex_replace_normalizer(tmp_path):
     (tmp_path / "tokenizer.json").write_text(json.dumps(graph))
     (tmp_path / "tokenizer_config.json").write_text("{}")
     tokenizer = load(tmp_path)
-    assert tokenizer.encode("aaab", add_special_tokens=False) == [2, 1]
+    assert tokenizer.encode("aaab", special_tokens=False) == [2, 1]

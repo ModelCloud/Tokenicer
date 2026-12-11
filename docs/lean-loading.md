@@ -11,7 +11,7 @@ from tokenicer import load
 tokenizer = load("/path/to/checkpoint")            # directory
 tokenizer = load("/path/to/checkpoint/tokenizer.json")  # serialized graph
 
-ids = tokenizer.encode("Hello world", add_special_tokens=False)
+ids = tokenizer.encode("Hello world", special_tokens=False)
 text = tokenizer.decode(ids)
 batch = tokenizer(["Hello", "How are you?"], padding=True)
 ```

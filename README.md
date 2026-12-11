@@ -69,7 +69,7 @@ It does not call `from_pretrained` or any framework tokenizer API.
 from tokenicer import load
 
 tokenizer = load("/path/to/checkpoint")
-ids = tokenizer.encode("Hello world", add_special_tokens=False)
+ids = tokenizer.encode("Hello world", special_tokens=False)
 batch = tokenizer(["Hello", "How are you?"], padding=True)
 ```
 
@@ -96,7 +96,7 @@ an explicit local Jinja file.
 from tokenicer import load
 
 tokenizer = load("/path/to/checkpoint/tokenizer.json")
-ids = tokenizer.encode("Hello", add_special_tokens=True)
+ids = tokenizer.encode("Hello", special_tokens=True)
 text = tokenizer.decode(ids, skip_special_tokens=True)
 ```
 
