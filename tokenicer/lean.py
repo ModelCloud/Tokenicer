@@ -1378,6 +1378,14 @@ def load(
         normalizer = None
     elif content is None and vocab_file is not None and vocab_file.is_file():
         vocab_only_wordpiece = True
+        special_map = config_path.with_name("special_tokens_map.json")
+        if "added_tokens_decoder" not in config and special_map.is_file():
+            legacy_roles = _parse_json_object(special_map.read_bytes(), special_map)
+            config.update(
+                (field, legacy_roles[field])
+                for field in _SPECIAL_TOKEN_FIELDS
+                if field in legacy_roles
+            )
         backend, vocab_pad_id = _wordpiece_from_vocab(vocab_file, config)
         if isinstance(backend, WordPieceProcessor):
             special_ids = backend.special_tokens.values()

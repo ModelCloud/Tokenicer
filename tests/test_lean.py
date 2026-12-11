@@ -300,6 +300,40 @@ def test_vocab_only_wordpiece_keeps_bert_special_tokens(tmp_path, configured):
             )
 
 
+@pytest.mark.parametrize("modern_metadata", [False, True])
+def test_vocab_only_wordpiece_reads_legacy_named_special_tokens(
+    tmp_path, modern_metadata
+):
+    from tokenizers import BertWordPieceTokenizer
+
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_text(
+        "[UNK]\n[CLS]\n[SEP]\n[PAD]\n<start>\n<end>\n<zero>\na\n[MASK]\n",
+        encoding="utf-8",
+    )
+    roles = {"cls_token": "<start>", "sep_token": "<end>", "pad_token": "<zero>"}
+    legacy_map = {**roles, "pad_token": {"content": "<zero>", "lstrip": True}}
+    (tmp_path / "special_tokens_map.json").write_text(
+        json.dumps(legacy_map), encoding="utf-8"
+    )
+    config = {"tokenizer_class": "BertTokenizer", "cls_token": "[CLS]"}
+    if modern_metadata:
+        config["added_tokens_decoder"] = {}
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(config), encoding="utf-8"
+    )
+
+    reference = BertWordPieceTokenizer(
+        str(vocab_file), **({} if modern_metadata else roles)
+    )
+    reference.enable_padding(pad_id=3 if modern_metadata else 6)
+    tokenizer = load(tmp_path)
+    inputs = ["a", "a a"]
+    expected = [row.ids for row in reference.encode_batch(inputs)]
+    assert tokenizer(inputs, padding=True)["input_ids"] == expected
+    assert tokenizer.decode(expected[0], skip_special_tokens=True) == "a"
+
+
 @pytest.mark.parametrize("include_default_names", [False, True])
 def test_vocab_only_wordpiece_resolves_special_roles_by_id(
     tmp_path, include_default_names
