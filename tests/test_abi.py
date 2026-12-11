@@ -787,6 +787,43 @@ def test_abi_maximum_rank_is_valid(probe, tokens, ranks, texts, expected):
     assert decoded == texts
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_abi_duplicate_byte_spellings_use_lowest_rank_then_id(probe, reverse):
+    entries = [
+        (b"a", 20, 0),
+        (b"b", 21, 1),
+        (b"c", 22, 2),
+        (b"bc", 5, 3),
+        (b"ab", 1, 7),
+        (b"ab", 10, 8),
+        (b"aba", 1, 9),
+        (b"aba", 10, 10),
+        (b"x", 18, 11),
+        (b"x", 18, 12),
+    ]
+    if reverse:
+        entries.reverse()
+    offsets = [0]
+    for token, _, _ in entries:
+        offsets.append(offsets[-1] + len(token))
+    texts = ["x", "ab", "abc", "aba", "abax"]
+    expected = [[11], [7], [7, 2], [9], [9, 11]]
+
+    single, batch, decoded = probe.roundtrip(
+        tokenicer.abi(),
+        ".+",
+        b"".join(token for token, _, _ in entries),
+        array.array("I", offsets).tobytes(),
+        array.array("I", [rank for _, rank, _ in entries]).tobytes(),
+        array.array("I", [token_id for _, _, token_id in entries]).tobytes(),
+        texts,
+        4,
+    )
+
+    assert single == batch == expected
+    assert decoded == texts
+
+
 def test_abi_rejects_duplicate_token_ids(probe):
     with pytest.raises(RuntimeError, match="duplicate token id"):
         probe.roundtrip(

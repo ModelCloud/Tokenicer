@@ -71,6 +71,8 @@ typedef struct {
      * ``offsets``, ``ranks`` and ``token_ids`` are uint32 arrays.  Every
      * buffer is copied; the caller may free them immediately. Merge ranks
      * may use any uint32 value, including UINT32_MAX.
+     * When multiple IDs have the same bytes, encoding uses the lowest rank,
+     * then the lowest ID for ties. Each distinct ID remains decodable.
      *
      * Returns NULL on invalid input or allocation failure.  When ``errbuf``
      * is supplied it receives a NUL-terminated diagnostic.
