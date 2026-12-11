@@ -910,6 +910,7 @@ class LeanTokenizer:
 
     _graph_pad_multiple = 1
     _graph_truncate_second_only = False
+    _graph_truncation_length: int | None = None
 
     def __init__(
         self,
@@ -1111,6 +1112,8 @@ class LeanTokenizer:
             # Transformers uses very large sentinel values for unbounded models.
             if type(model_max_length) is int and 0 < model_max_length < 10**20:
                 max_length = model_max_length
+            elif truncation:
+                max_length = self._graph_truncation_length
         if truncation and max_length is not None:
             side = self.config.get("truncation_side") or self._graph_truncation_side
             only_second = self._graph_truncate_second_only
@@ -1474,6 +1477,9 @@ def load(
         if truncation.get("direction") == "Left":
             tokenizer._graph_truncation_side = "left"
         tokenizer._graph_truncate_second_only = truncation.get("strategy") == "OnlySecond"
+        truncation_length = truncation.get("max_length")
+        if type(truncation_length) is int and truncation_length >= 0:
+            tokenizer._graph_truncation_length = truncation_length
     return tokenizer
 
 

@@ -32,7 +32,8 @@ Both default to right when the checkpoint omits them. Enable padding or
 truncation on the batch call to use the corresponding setting. This also
 applies when a WordPiece or BPE graph uses the serialized backend.
 When omitted, `max_length` uses a finite checkpoint `model_max_length` for
-`padding="max_length"` and truncation. Padding honors a saved
+`padding="max_length"` and truncation. If there is no finite model limit,
+`truncation=True` uses the maximum saved in `tokenizer.json`. Padding honors a saved
 `pad_to_multiple_of`, and `padding="do_not_pad"` leaves rows untouched.
 `return_tensors="np"` produces integer NumPy arrays. The default returns lists.
 
