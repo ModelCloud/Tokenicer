@@ -397,8 +397,9 @@ _PROBE = textwrap.dedent(
         return Py_BuildValue("(iN)", rc, result);
     }
 
-    static PyObject *probe_encode_rollback(PyObject *self, PyObject *capsule) {
-        const TokenicerApi *api = get_api(capsule);
+    static PyObject *probe_encode_rollback(PyObject *self, PyObject *args) {
+        const TokenicerApi *api;
+        PyObject *capsule;
         tokenicer_encoder *encoder;
         tokenicer_buffer buffer = {0};
         tokenicer_buffer before;
@@ -408,12 +409,19 @@ _PROBE = textwrap.dedent(
         const uint32_t ids[] = {7};
         uint8_t text[128];
         int empty_ok, seeded, spare_ok, grow_ok, append_ok;
-        int result;
+        int result, single_piece;
 
         (void)self;
+        if (!PyArg_ParseTuple(args, "Op", &capsule, &single_piece)) {
+            return NULL;
+        }
+        api = get_api(capsule);
         if (api == NULL) {
             return NULL;
         }
+        int (*encode)(const tokenicer_encoder *, const uint8_t *, size_t,
+                      tokenicer_buffer *) =
+            single_piece ? api->encode_single_piece : api->encode;
         encoder = api->create(".", 1, blob, sizeof(blob), offsets,
                               1, ranks, ids, NULL, 0);
         if (encoder == NULL) {
@@ -426,21 +434,21 @@ _PROBE = textwrap.dedent(
         text[sizeof(text) - 1] = 'b';
 
         Py_BEGIN_ALLOW_THREADS
-        result = api->encode(encoder, text + sizeof(text) - 1, 1, &buffer);
+        result = encode(encoder, text + sizeof(text) - 1, 1, &buffer);
         empty_ok = result == -2 && buffer.ids == NULL &&
                    buffer.length == 0 && buffer.capacity == 0;
-        seeded = api->encode(encoder, text, 1, &buffer) == 0;
+        seeded = encode(encoder, text, 1, &buffer) == 0;
         before = buffer;
-        result = api->encode(encoder, text + sizeof(text) - 2, 2, &buffer);
+        result = encode(encoder, text + sizeof(text) - 2, 2, &buffer);
         spare_ok = seeded && result == -2 && buffer.ids == before.ids &&
                    buffer.length == before.length && buffer.capacity == before.capacity &&
                    buffer.ids[0] == 7;
-        result = api->encode(encoder, text, sizeof(text), &buffer);
+        result = encode(encoder, text, sizeof(text), &buffer);
         grow_ok = seeded && result == -2 && buffer.ids == before.ids &&
                   buffer.length == before.length && buffer.capacity == before.capacity &&
                   buffer.ids[0] == 7;
         text[sizeof(text) - 1] = 'a';
-        result = api->encode(encoder, text, sizeof(text), &buffer);
+        result = encode(encoder, text, sizeof(text), &buffer);
         append_ok = seeded && result == 0 && buffer.length == sizeof(text) + 1 &&
                     buffer.ids[0] == 7 && buffer.ids[sizeof(text)] == 7;
         api->buffer_free(&buffer);
@@ -625,6 +633,15 @@ _PROBE = textwrap.dedent(
             }
         }
 
+        if (valid && single_piece) {
+            tokenicer_buffer before = out;
+            status = api->encode_single_piece(
+                encoder, (const uint8_t *)document, (size_t)length, &out);
+            valid = status == 0 && out.ids == before.ids &&
+                out.capacity == before.capacity && out.length == 2 &&
+                out.ids[0] == ids[0] && out.ids[1] == ids[0];
+        }
+
         if (valid && !single_piece) {
             uint8_t *invalid = malloc((size_t)length);
             rollback = 0;
@@ -685,7 +702,7 @@ _PROBE = textwrap.dedent(
     static PyMethodDef methods[] = {
         {"roundtrip", probe_roundtrip, METH_VARARGS, "encode/decode via ABI"},
         {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
-        {"encode_rollback", probe_encode_rollback, METH_O, "buffer ownership on error"},
+        {"encode_rollback", probe_encode_rollback, METH_VARARGS, "buffer ownership on error"},
         {"table", probe_table, METH_NOARGS, "table completeness"},
         {"batch_storage", probe_batch_storage, METH_VARARGS, "batch output ownership"},
         {"batch_work", probe_batch_work, METH_VARARGS, "batch worker selection"},
@@ -964,6 +981,16 @@ def test_abi_scalar_output_does_not_reserve_one_id_per_input_byte(probe, single_
     assert capacity <= (64 if single_piece else 512)
 
 
+def test_abi_short_exact_pieces_need_only_small_output_storage(probe):
+    document = b"a" * 128
+    status, valid, rollback, capacity = probe.scalar_storage(
+        tokenicer.abi(), document, True
+    )
+    assert status == 0
+    assert valid and rollback
+    assert capacity <= 64
+
+
 def test_abi_encodes_pre_split_pieces(probe):
     encoder = probe.piece_encoder(tokenicer.abi())
     split, _, _ = probe.roundtrip(tokenicer.abi(), ".", *_vocabulary(), ["ab"], 1)
@@ -987,8 +1014,9 @@ def test_abi_pre_split_pieces_share_an_encoder_across_threads(probe):
         assert list(pool.map(encode, range(4))) == [[(0, [19] * 41)] * 25] * 4
 
 
-def test_abi_encode_failure_keeps_caller_buffer(probe):
-    assert probe.encode_rollback(tokenicer.abi()) == (1, 1, 1, 1)
+@pytest.mark.parametrize("single_piece", [False, True], ids=["ordinary", "pre-split"])
+def test_abi_encode_failure_keeps_caller_buffer(probe, single_piece):
+    assert probe.encode_rollback(tokenicer.abi(), single_piece) == (1, 1, 1, 1)
 
 
 def test_abi_rejects_invalid_arguments(probe):

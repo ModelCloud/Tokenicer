@@ -37,6 +37,32 @@ static void tc_abi_destroy(tokenicer_encoder *encoder) {
     tc_encoder_free((tc_encoder *)encoder);
 }
 
+#define TC_ABI_SHORT_PIECE_SIZE 256
+
+static int tc_abi_append_short_piece(const tc_encoder *encoder,
+                                     const uint8_t *piece, size_t length,
+                                     tokenicer_buffer *out) {
+    uint32_t staging[TC_ABI_SHORT_PIECE_SIZE];
+    tc_buffer pending = {staging, 0, TC_ABI_SHORT_PIECE_SIZE};
+
+    /* Each input byte can emit at most one ID, so pending cannot grow. */
+    int result = tc_encode_single_piece(encoder, piece, length, &pending);
+    if (result != 0) {
+        return result;
+    }
+    if (pending.length > out->capacity - out->length) {
+        tc_buffer destination = {out->ids, out->length, out->capacity};
+        if (tc_buffer_reserve(&destination, out->length + pending.length) != 0) {
+            return -1;
+        }
+        out->ids = destination.ids;
+        out->capacity = destination.capacity;
+    }
+    memcpy(out->ids + out->length, staging, pending.length * sizeof(*staging));
+    out->length += pending.length;
+    return 0;
+}
+
 static int tc_abi_append(const tokenicer_encoder *encoder, const uint8_t *text,
                          size_t length, tokenicer_buffer *out,
                          int single_piece) {
@@ -67,6 +93,10 @@ static int tc_abi_append(const tokenicer_encoder *encoder, const uint8_t *text,
             out->length = borrowed.length;
         }
         return result;
+    }
+
+    if (single_piece && length <= TC_ABI_SHORT_PIECE_SIZE) {
+        return tc_abi_append_short_piece(native, text, length, out);
     }
 
     /* Stage output until success so a failure preserves the caller's buffer. */
