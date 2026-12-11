@@ -473,6 +473,54 @@ def test_wordpiece_checkpoint_normalization_matches_serialized_graph(
     assert tokenizer.encode(text) == reference.encode(text).ids
 
 
+def test_saved_wordpiece_unicode_uses_checkpoint_tables(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    vocab = {"[UNK]": 0, "\U000105c9": 1, "\U000105d2": 2, "a": 3, "\u07fda": 4}
+    reference = Tokenizer(models.WordPiece(vocab))
+    reference.normalizer = normalizers.BertNormalizer()
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("A") == reference.encode("A").ids
+    texts = ["\U000105c9", "\u07fda"] * 4
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(tokenizer.encode, texts)) == [
+            entry.ids for entry in reference.encode_batch(texts)
+        ]
+
+
+def test_saved_bpe_unicode_split_uses_checkpoint_tables(tmp_path):
+    import pickle
+
+    from tokenicer.engines.tiktoken import Encoding
+    from tokenicer.lean import _BYTE_ENCODER
+
+    reference = Tokenizer(
+        models.BPE({char: byte for byte, char in _BYTE_ENCODER.items()}, [])
+    )
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(r"\p{L}+"), behavior="removed"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    assert isinstance(tokenizer._backend, Encoding)
+    texts = ["abc123", "\U000105c9", "a\U000105c9b!"]
+    expected = [item.ids for item in reference.encode_batch(texts)]
+    assert tokenizer.encode(texts[0]) == expected[0]
+    assert tokenizer._unicode_content._backend is None
+    assert tokenizer(texts)["input_ids"] == expected
+    assert tokenizer.encode("\ud800") == list("\ufffd".encode())
+    assert pickle.loads(pickle.dumps(tokenizer))(texts)["input_ids"] == expected
+
+
 @pytest.mark.parametrize("pre_tokenizer", ["whitespace", "whitespace-split", "none"])
 def test_wordpiece_respects_graph_pre_tokenizer(tmp_path, pre_tokenizer):
     vocab = {

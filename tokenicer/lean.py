@@ -16,6 +16,7 @@ import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import pcre
@@ -248,6 +249,66 @@ def _load_serialized_content(
 ) -> _SerializedTokenizer:
     """Load a graph for a facade that applies padding and truncation per call."""
     return _load_serialized_graph(graph, content, apply_batch_defaults=False)
+
+
+_unicode_load_lock = Lock()
+
+
+def _reset_unicode_load_lock():
+    global _unicode_load_lock
+    _unicode_load_lock = Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_unicode_load_lock)
+
+
+class _UnicodeContent:
+    """Lazily load the exact Unicode pipeline for a saved graph."""
+
+    def __init__(self, content: bytes):
+        self._content = content
+        self._backend = None
+
+    def encode(self, text):
+        if self._backend is None:
+            with _unicode_load_lock:
+                if self._backend is None:
+                    # Compatible lean pipelines need no legacy graph rewrite.
+                    backend = _load_serialized_content({}, self._content)
+                    backend._backend.post_processor = None
+                    self._backend = backend
+                    self._content = None
+        try:
+            return self._backend.encode(text, special_tokens=False)
+        except (UnicodeEncodeError, TypeError):
+            # Retain the lean path's behavior for Python strings with surrogates.
+            return None
+
+    def __getstate__(self):
+        with _unicode_load_lock:
+            if self._content is not None:
+                return self._content
+            return self._backend._backend.to_str().encode("utf-8")
+
+    def __setstate__(self, state):
+        self.__init__(state)
+
+
+def _needs_saved_unicode(graph, backend):
+    if isinstance(backend, WordPieceProcessor):
+        return True
+    if not isinstance(backend, Encoding):
+        return False
+    pre_tokenizer = graph.get("pre_tokenizer") or {}
+    if pre_tokenizer.get("type") == "ByteLevel":
+        return bool(pre_tokenizer.get("use_regex", True))
+    split = _find_pre_tokenizer(pre_tokenizer, "Split") or {}
+    regex = (split.get("pattern") or {}).get("Regex", "")
+    return any(
+        category in regex
+        for category in (r"\p", r"\P", r"\w", r"\W", r"\d", r"\D", r"\s", r"\S")
+    )
 
 
 def _bpe_requires_serialized(
@@ -714,6 +775,7 @@ class LeanTokenizer:
         self.config = config
         self._checkpoint_dir = Path(".")
         self._normalizer = normalizer
+        self._unicode_content = None
         self._post_processor = (
             backend._post_processor
             if isinstance(backend, WordPieceProcessor)
@@ -779,6 +841,10 @@ class LeanTokenizer:
 
     def _encode_content(self, text: str) -> list[int]:
         normalized = self._normalize(text)
+        if self._unicode_content is not None and not normalized.isascii():
+            ids = self._unicode_content.encode(text)
+            if ids is not None:
+                return ids
         if isinstance(self._backend, WordPieceProcessor):
             return self._backend.encode(
                 normalized, allowed_special=self._special, special_tokens=False
@@ -792,9 +858,11 @@ class LeanTokenizer:
         threads = self.runtime.threads
         if len(texts) > 1:
             if isinstance(backend, Encoding) and not self._special:
-                return backend.encode_ordinary_batch(
-                    [self._normalize(text) for text in texts], threads=threads
-                )
+                normalized = [self._normalize(text) for text in texts]
+                if self._unicode_content is None or all(
+                    text.isascii() for text in normalized
+                ):
+                    return backend.encode_ordinary_batch(normalized, threads=threads)
             if isinstance(backend, SentencePieceProcessor):
                 return backend.encode(
                     [self._normalize(text) for text in texts], threads=threads
@@ -1091,6 +1159,12 @@ def load(
         special_ids=special_ids,
     )
     tokenizer._serialized_post_processor = serialized_post_processor
+    if (
+        content is not None
+        and "version" in graph
+        and _needs_saved_unicode(graph, backend)
+    ):
+        tokenizer._unicode_content = _UnicodeContent(content)
     tokenizer._checkpoint_dir = config_path.parent.absolute()
     padding = graph.get("padding")
     pad_id = padding.get("pad_id") if isinstance(padding, dict) else None
