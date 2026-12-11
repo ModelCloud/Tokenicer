@@ -622,7 +622,6 @@ class LeanTokenizer:
         special_ids: Iterable[int] | None = None,
     ):
         self._backend = backend
-        self._nfc_ordinary: Encoding | None = None
         self.config = config
         self._checkpoint_dir = Path(".")
         self._normalizer = normalizer
@@ -677,11 +676,6 @@ class LeanTokenizer:
         return _apply_normalizer(text, self._normalizer) if self._normalizer else text
 
     def _encode_ordinary(self, text: str) -> list[int]:
-        ordinary = self._nfc_ordinary
-        if ordinary is not None:
-            prefix = ordinary._special_ascii_prefix
-            if prefix and prefix not in text:
-                return ordinary.encode_ordinary(unicodedata.normalize("NFC", text))
         if isinstance(self._backend, _SerializedTokenizer):
             return self._backend.encode(text, special_tokens=False)
         if hasattr(self._backend, "encode_ordinary"):
@@ -876,24 +870,9 @@ def load(
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
     json_vocab = _json_vocab(graph)
     special_ids = _special_tokens(graph, config).values()
-    nfc_ordinary = None
     if model_type == "BPE" and _complex_added_tokens(graph, before_normalization=False):
         backend = _load_serialized_content(graph)
         normalizer = None
-        # Raw specials are isolated before NFC. A common absent prefix proves
-        # that the serialized AddedToken pass would leave the input alone.
-        if (
-            graph.get("normalizer") == {"type": "NFC"}
-            and all(token.get("normalized") is False for token in graph["added_tokens"])
-            and not _complex_added_tokens(graph, before_normalization=True)
-            and not model.get("byte_fallback")
-            and not _bpe_requires_serialized(
-                graph, model, _find_pre_tokenizer(graph.get("pre_tokenizer"), "Split")
-            )
-        ):
-            ordinary = _bpe_encoding(graph, config, label, runtime)
-            if isinstance(ordinary, Encoding) and ordinary._special_ascii_prefix:
-                nfc_ordinary = ordinary
     elif (
         model_file is not None
         and model_file.is_file()
@@ -953,7 +932,6 @@ def load(
         ),
         special_ids=special_ids,
     )
-    tokenizer._nfc_ordinary = nfc_ordinary
     tokenizer._checkpoint_dir = config_path.parent.absolute()
     padding = graph.get("padding")
     if isinstance(padding, dict):
