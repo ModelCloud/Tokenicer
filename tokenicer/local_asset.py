@@ -49,17 +49,35 @@ class _SerializedTokenizer:
     _input_copies = 1
     _input_template = None
     _fixed_special_count = None
+    _detached_post_processor = None
 
-    def __init__(
-        self, backend, input_copies=1, input_template=None, *, fixed_special_count=None
-    ):
+    def __init__(self, backend, input_copies=1, input_template=None):
         self._backend = backend
         self._input_copies = input_copies
         self._input_template = input_template
-        self._fixed_special_count = fixed_special_count
+
+    def _detach_post_processor(self):
+        self._detached_post_processor = self._backend.post_processor
+        self._backend.post_processor = None
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        template = self._input_template
+        if (
+            "_detached_post_processor" not in state
+            and self._input_copies == 0
+            and template is not None
+            and None in template
+        ):
+            self._detach_post_processor()
 
     def encode(self, text: str, *, special_tokens: bool = True) -> list[int]:
         row = self._backend.encode(text, add_special_tokens=special_tokens)
+        if self._detached_post_processor is not None:
+            return self._detached_post_processor.process(
+                row, add_special_tokens=special_tokens
+            ).ids
+        # Older pickles can contain a raw backend and a fixed template.
         if self._fixed_special_count is not None:
             return list(self._input_template) if special_tokens else []
         return row.ids
@@ -76,7 +94,8 @@ class _SerializedTokenizer:
         copies = 1 if template is None else template.count(None)
         special_count = self._fixed_special_count
         if special_count is None:
-            special_count = self._backend.num_special_tokens_to_add(False)
+            processor = self._detached_post_processor or self._backend
+            special_count = processor.num_special_tokens_to_add(False)
         if template is not None:
             # Honor the graph's reservation and all boundary IDs it emits.
             special_count = max(special_count, len(template) - copies)
@@ -95,12 +114,12 @@ class _SerializedTokenizer:
         content_length = row_length // max(self._input_copies, 1)
         if only_second and 0 < content_limit < content_length:
             raise ValueError("Truncation error: Second sequence not provided")
-        if self._fixed_special_count is not None:
-            return list(self._input_template)
+        template = self._input_template
+        if template is not None and None not in template:
+            return list(template)
         limit = min(content_limit, content_length)
         if row_length > limit:
             row.truncate(limit, direction=side)
-        template = self._input_template
         if template is not None:
             # The public result only needs the primary window. Reprocessing a
             # repeated slot would combine the discarded overflow windows.
@@ -132,7 +151,6 @@ def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
         backend.no_truncation()
     copies = 1
     input_template = None
-    fixed_special_count = None
     processor = graph.get("post_processor") or {}
     if not apply_batch_defaults and processor.get("type") in (
         "Sequence",
@@ -151,19 +169,15 @@ def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
                 strict=True,
             )
         )
-        truncation = graph.get("truncation") or {}
-        if (
-            truncation.get("strategy") == "OnlySecond"
-            and copies == 0
-            and None not in input_template
-        ):
-            # This template emits fixed IDs in both modes. Keep one backend
-            # with its raw content visible for the truncation length check.
-            fixed_special_count = backend.num_special_tokens_to_add(False)
-            backend.post_processor = None
-    return _SerializedTokenizer(
-        backend, copies, input_template, fixed_special_count=fixed_special_count
-    )
+    tokenizer = _SerializedTokenizer(backend, copies, input_template)
+    truncation = graph.get("truncation") or {}
+    if copies == 0 and (
+        None in input_template or truncation.get("strategy") == "OnlySecond"
+    ):
+        # With specials disabled no content slots are visible. Separate
+        # the processor so truncation can still access the raw encoding.
+        tokenizer._detach_post_processor()
+    return tokenizer
 
 
 def _load_wordpiece_backend(processor, *, added_tokens=None, post_processor=None):
