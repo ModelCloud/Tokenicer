@@ -1,5 +1,11 @@
 ![TokeNicer — a nicer tokenizer](docs/assets/tokenicer-banner.png)
 
+<p align="center">
+  <a href="https://github.com/ModelCloud/Tokenicer/releases"><img src="https://img.shields.io/github/release/ModelCloud/Tokenicer.svg" alt="GitHub release"></a>
+  <a href="https://pypi.org/project/tokenicer/"><img src="https://img.shields.io/pypi/v/tokenicer" alt="PyPI version"></a>
+  <a href="https://pepy.tech/projects/tokenicer"><img src="https://static.pepy.tech/badge/tokenicer" alt="PyPI downloads"></a>
+</p>
+
 # TokeNicer
 
 TokeNicer is a standalone tokenizer for LLM training and inference. It reads a checkpoint's own tokenizer files, resolves padding for batching, and runs a native GIL-free BPE engine. It runs on the standard library plus PyPcre, with no model framework required.
