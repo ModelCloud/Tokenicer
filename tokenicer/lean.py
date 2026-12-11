@@ -214,6 +214,11 @@ def _can_flatten_bpe_merges(
     return True
 
 
+def _load_serialized_content(graph: dict[str, Any]) -> _SerializedTokenizer:
+    """Load a graph for a facade that applies padding and truncation per call."""
+    return _load_serialized_graph(graph | {"padding": None, "truncation": None})
+
+
 def _bpe_encoding(
     graph: dict[str, Any],
     config: dict[str, Any],
@@ -226,7 +231,7 @@ def _bpe_encoding(
     pre_tokenizer = graph.get("pre_tokenizer")
     if _find_pre_tokenizer(pre_tokenizer, "Digits") is not None:
         # Digits changes the text spans seen by each following stage.
-        return _load_serialized_graph(graph | {"padding": None, "truncation": None})
+        return _load_serialized_content(graph)
     pattern = _pre_tokenizer_pattern(pre_tokenizer)
     if pattern is None:
         raise ValueError(
@@ -269,7 +274,7 @@ def _bpe_encoding(
         declared[merged] = left, right
         merge_ranks.setdefault(merged, 256 + index)
     if requires_pairs or not _can_flatten_bpe_merges(declared, merge_ranks):
-        return _load_serialized_graph(graph | {"padding": None, "truncation": None})
+        return _load_serialized_content(graph)
 
     if model.get("ignore_merges"):
         # These checkpoints can emit a whole piece directly from the vocabulary.
@@ -516,7 +521,7 @@ def _wordpiece_encoding(
         or decoder.get("type") != "WordPiece"
         or decoder.get("prefix", "##") != prefix
     ):
-        return _load_serialized_graph(graph)
+        return _load_serialized_content(graph)
     vocab = {
         str(token): int(index) for token, index in (model.get("vocab") or {}).items()
     }
@@ -828,7 +833,7 @@ def load(
         # Added-token matching depends on the graph's normalization, word
         # boundaries and whitespace rules. The lean wrapper still owns
         # batching, padding, truncation and boundary-token insertion.
-        backend = _load_serialized_graph(graph | {"padding": None, "truncation": None})
+        backend = _load_serialized_content(graph)
         normalizer = None
     elif (
         model_file is not None

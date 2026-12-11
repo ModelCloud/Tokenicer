@@ -26,7 +26,8 @@ The padding ID comes from `pad_token_id`, the vocabulary entry named by
 padding with zeros. The `padding_side` and `truncation_side` settings in
 `tokenizer_config.json` take precedence over the saved graph's directions.
 Both default to right when the checkpoint omits them. Enable padding or
-truncation on the batch call to use the corresponding setting.
+truncation on the batch call to use the corresponding setting. This also
+applies when a WordPiece or BPE graph uses the serialized backend.
 
 ## What it reads
 

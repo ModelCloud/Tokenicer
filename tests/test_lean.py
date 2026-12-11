@@ -203,7 +203,9 @@ def test_lean_batch_sides_match_saved_graph(
     assert result["attention_mask"] == [item.attention_mask for item in expected]
 
     # Loading serialized settings does not turn on padding or truncation.
-    assert tokenizer(texts)["input_ids"] == [[2, 4, 5, 6, 3], [2, 4, 3], [2, 3]]
+    unpadded = [[2, 4, 5, 6, 3], [2, 4, 3], [2, 3]]
+    assert [tokenizer.encode(text) for text in texts] == unpadded
+    assert tokenizer(texts)["input_ids"] == unpadded
 
 
 def test_lean_resolves_named_bpe_boundary_tokens(tmp_path, monkeypatch):
