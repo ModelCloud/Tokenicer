@@ -7,6 +7,10 @@ pure-Python wheel. Installing the required PyPcre dependency from its source
 distribution uses a C compiler and Python development headers. These build
 requirements apply even when Tokenicer's own JIT is disabled.
 
+Source builds honor `SOURCE_DATE_EPOCH` for archive timestamps. The release
+workflow sets it to the checked-out commit's timestamp so a rebuild on the
+same toolchain can reproduce the source artifact.
+
 The engine is used by the tiktoken-compatible `Encoding` class. It reproduces
 the reference token ids exactly (validated against `tiktoken` and the
 Tokenicer corpus), releases the GIL for every hot loop, and is safe to call
