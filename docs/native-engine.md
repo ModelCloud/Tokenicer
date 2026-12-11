@@ -23,7 +23,9 @@ such as `CC="cc -pipe"` or `CC="ccache clang"`. The build starts the command
 directly. For sanitizer testing, `TOKENICER_NATIVE_MODULE` can point to a
 prebuilt `_toknicer` extension. If the extension filename is unsupported or
 the module fails to load, Tokenicer logs a warning and tries the usual JIT
-build.
+build. On POSIX, a forked child gets its own JIT initialization lock and
+uses the same on-disk cache. It can wait for a parent build to publish the
+extension and then load it.
 
 ## Design
 

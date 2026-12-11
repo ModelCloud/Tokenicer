@@ -146,6 +146,76 @@ with patch.object(Path, "home", return_value=Path(sys.argv[1])):
         assert "TOKENICER_NATIVE_MODULE could not be loaded" in result.stderr
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs POSIX fork")
+def test_fork_during_cold_jit_build(tmp_path):
+    env = os.environ.copy()
+    env.pop("TOKENICER_NATIVE_MODULE", None)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import multiprocessing
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+
+import tokenicer
+from tokenicer.engines import _jit
+
+parent = os.getpid()
+held = Event()
+release = Event()
+build_lock = _jit._build_lock
+
+@contextmanager
+def pause_parent_build(path):
+    with build_lock(path):
+        if os.getpid() == parent:
+            held.set()
+            assert release.wait(timeout=10)
+        yield
+
+def initialize():
+    assert tokenicer.abi() is not None
+
+@patch.object(Path, "home", staticmethod(lambda: Path(sys.argv[1])))
+@patch.object(_jit, "_build_lock", pause_parent_build)
+def test():
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(initialize)
+        child = multiprocessing.get_context("fork").Process(target=initialize)
+        try:
+            assert held.wait(timeout=5)
+            child.start()
+        finally:
+            release.set()
+        try:
+            future.result(timeout=10)
+            child.join(timeout=5)
+            assert child.exitcode == 0, child.exitcode
+        finally:
+            if child.is_alive():
+                child.kill()
+                child.join(timeout=5)
+
+test()
+""",
+            str(tmp_path),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_native_bpe_matches_reference_on_random_vocabularies():
     random.seed(7)
     alphabet = b"abc"
