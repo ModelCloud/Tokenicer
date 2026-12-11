@@ -132,7 +132,7 @@ def test_jit_resolves_relative_tool_paths_before_changing_directory(tmp_path, mo
 
     def stop_before_compile(command, *, cwd, env, **kwargs):
         assert Path(cwd) != tmp_path
-        assert Path(env["PATH"].split(os.pathsep)[0]).resolve() == (tmp_path / "tool bin").resolve()
+        assert Path(env["PATH"].split(os.pathsep)[0]) == Path.cwd() / "tool bin" / "link" / ".." / "bin"
         tool, *args = shlex.split(env[variable])
         assert Path(tool).resolve() == (tmp_path / "tool bin" / "compiler").resolve()
         assert args == ["-pipe"]
@@ -141,7 +141,7 @@ def test_jit_resolves_relative_tool_paths_before_changing_directory(tmp_path, mo
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(_jit.subprocess, "run", stop_before_compile)
-    monkeypatch.setenv("PATH", "tool bin", prepend=os.pathsep)
+    monkeypatch.setenv("PATH", str(Path("tool bin") / "link" / ".." / "bin"), prepend=os.pathsep)
     monkeypatch.setenv(variable, "'./tool bin/compiler' -pipe")
 
     with pytest.raises(RuntimeError, match="stop before compile"):

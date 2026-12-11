@@ -153,7 +153,7 @@ def _executable_identity(program):
     executable = program if os.path.isabs(program) else shutil.which(program)
     if not executable:
         return "", "", ""
-    path = os.path.abspath(executable)
+    path = str(Path(executable).absolute())
     real_path = os.path.realpath(path)
     try:
         stat = os.stat(real_path)
@@ -168,7 +168,10 @@ def _build_environment(*tools):
     env = os.environ.copy()
     path = env.get("PATH")
     if path:
-        env["PATH"] = os.pathsep.join(os.path.abspath(entry) for entry in path.split(os.pathsep))
+        # Preserve traversal through symlinks in PATH entries containing "..".
+        env["PATH"] = os.pathsep.join(
+            entry if os.path.isabs(entry) else str(Path(entry).absolute()) for entry in path.split(os.pathsep)
+        )
     for name in tools:
         try:
             command = shlex.split(env.get(name, ""))
