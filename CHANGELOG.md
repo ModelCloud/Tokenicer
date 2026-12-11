@@ -16,6 +16,8 @@
 
 - Refresh the README with the Token Fold banner and add the matching WebP logo.
 - Release cached native Python token IDs when the encoder is destroyed, including allocations that lose concurrent publication.
+- Preserve distinct emitted IDs for tied fallback BPE priorities and accept unsigned priorities above the signed 32-bit range.
+- Bound the fallback BPE cache and skip caching long pieces and token lists.
 - Preserve ordinary BPE added tokens by using the serialized graph for their normalization, word-boundary and whitespace rules.
 - Accept integer index objects such as NumPy scalar IDs in native decoding.
 - Reject out-of-range IDs during native decoding and report unknown IDs by value.
