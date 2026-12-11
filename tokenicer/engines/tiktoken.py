@@ -485,7 +485,11 @@ class Encoding:
                 optimal=self._default_threads,
             )
         if self._native_encoder is not None:
-            return self._native_encoder.encode_batch(text, threads)
+            try:
+                return self._native_encoder.encode_batch(text, threads)
+            except UnicodeEncodeError:
+                # Apply the scalar path's surrogate repair to this batch.
+                pass
         return map_batch(
             self.encode_ordinary,
             text,
