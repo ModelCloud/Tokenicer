@@ -6,6 +6,8 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 from tokenicer.lean import load
 
 
@@ -138,6 +140,7 @@ def test_lean_null_special_token_ids_do_not_crash(tmp_path):
 
 
 def test_lean_inline_chat_template(tmp_path):
+    pytest.importorskip("jinja2")
     _write_checkpoint(tmp_path)
     template = (
         "{% for message in messages %}"
