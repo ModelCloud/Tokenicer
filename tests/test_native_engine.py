@@ -130,6 +130,26 @@ def test_allowed_special_prefix_survives_a_longer_excluded_match():
     assert encoding.encode("<x>y", allowed_special="all") == [257]
 
 
+def test_native_decode_supports_reentrant_error_handler():
+    import codecs
+
+    encoding = Encoding(
+        "reentrant-decode",
+        pat_str=".",
+        mergeable_ranks={b"\xff": 0, b"x": 1, b"y": 2},
+        special_tokens={},
+    )
+    assert encoding._native_encoder is not None
+
+    def replace(error):
+        assert encoding.decode([2] * 128) == "y" * 128
+        return "?", error.end
+
+    name = "tokenicer_test_reentrant_decode"
+    codecs.register_error(name, replace)
+    assert encoding.decode([0, 1, 0, 1], errors=name) == "?x?x"
+
+
 def test_decode_fallback_does_not_repeat_native_decode():
     class Decoder:
         def decode_str(self, ids, errors):

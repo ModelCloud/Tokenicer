@@ -240,7 +240,8 @@ def _bpe_requires_serialized(
     if pre.get("type") == "Sequence":
         stages = pre.get("pretokenizers", [])
         if (
-            len(stages) != 2 or stages[0] is not split
+            len(stages) != 2
+            or stages[0] is not split
             or stages[1].get("type") != "ByteLevel"
             or stages[1].get("use_regex", True)
             or stages[1].get("add_prefix_space", False)
@@ -253,7 +254,8 @@ def _bpe_requires_serialized(
         or model.get("ignore_merges", False)
         or decoder.get("type") not in (None, "ByteLevel")
         or (
-            split is not None and (
+            split is not None
+            and (
                 split.get("behavior", "Isolated") not in ("Isolated", "Removed")
                 or split.get("invert", False)
                 or (split.get("pattern") or {}).get("String") == ""

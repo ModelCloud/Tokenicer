@@ -505,10 +505,10 @@ def test_lean_load_accepts_a_tokenizer_json_file(tmp_path):
 
 @pytest.mark.parametrize("add_prefix_space", [True, False])
 @pytest.mark.parametrize("use_regex", [True, False])
-def test_standalone_bytelevel_respects_prefix_space(
-    tmp_path, add_prefix_space, use_regex
-):
-    reference = Tokenizer(models.BPE({"a": 0, "Ġ": 1, "Ġa": 2, "ĉ": 3}, [("Ġ", "a")]))
+def test_standalone_bytelevel_respects_prefix_space(tmp_path, add_prefix_space, use_regex):
+    reference = Tokenizer(
+        models.BPE({"a": 0, "Ġ": 1, "Ġa": 2, "ĉ": 3}, [("Ġ", "a")])
+    )
     reference.pre_tokenizer = pre_tokenizers.ByteLevel(
         add_prefix_space=add_prefix_space, use_regex=use_regex
     )
@@ -715,10 +715,7 @@ def test_render_chat_preserves_custom_options_when_compiler_is_supplied():
     tokenizer = TokenizerWithChat()
     messages = [{"role": "user", "content": "hi"}]
     assert render_chat(tokenizer, messages, label="ABC") == "ABC"
-    assert (
-        render_chat(tokenizer, messages, compile=compile_chat_template, label="ABC")
-        == "ABC"
-    )
+    assert render_chat(tokenizer, messages, compile=compile_chat_template, label="ABC") == "ABC"
 
 
 def test_encode_chat_renders_and_encodes(tmp_path):
@@ -747,10 +744,9 @@ def test_load_chat_template_renders_a_local_file(tmp_path):
     )
     template = load_chat_template(path)
     assert template.render([{"role": "user", "content": "hi"}]) == "hi"
-    assert (
-        template.render([{"role": "user", "content": "hi"}], add_generation_prompt=True)
-        == "hi<assistant>"
-    )
+    assert template.render(
+        [{"role": "user", "content": "hi"}], add_generation_prompt=True
+    ) == "hi<assistant>"
 
 
 @pytest.mark.parametrize(
@@ -821,9 +817,7 @@ def test_flattenable_bpe_pairs_keep_lean_engine(tmp_path):
 
     from tokenicer.engines.tiktoken import Encoding
 
-    vocab = {
-        token: i for i, token in enumerate(("a", "b", "c", "d", "bc", "ab", "abc"))
-    }
+    vocab = {token: i for i, token in enumerate(("a", "b", "c", "d", "bc", "ab", "abc"))}
     reference = Tokenizer(models.BPE(vocab, [("b", "c"), ("a", "b"), ("a", "bc")]))
     reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
     reference.save(str(tmp_path / "tokenizer.json"))
@@ -842,11 +836,7 @@ def test_bpe_branching_graphs_match_serialized_reference(tmp_path):
 
     random = Random(191)
     alphabet = "abcd"
-    texts = [
-        "".join(chars)
-        for size in range(1, 6)
-        for chars in product(alphabet, repeat=size)
-    ]
+    texts = ["".join(chars) for size in range(1, 6) for chars in product(alphabet, repeat=size)]
     path = tmp_path / "tokenizer.json"
     for _ in range(8):
         tokens = list(alphabet)
@@ -858,12 +848,8 @@ def test_bpe_branching_graphs_match_serialized_reference(tmp_path):
             merges.append((left, right))
             if left + right not in tokens:
                 tokens.append(left + right)
-        reference = Tokenizer(
-            models.BPE({token: i for i, token in enumerate(tokens)}, merges)
-        )
-        reference.pre_tokenizer = pre_tokenizers.Split(
-            Regex(r"\S+"), behavior="isolated"
-        )
+        reference = Tokenizer(models.BPE({token: i for i, token in enumerate(tokens)}, merges))
+        reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
         reference.save(str(path))
 
         tokenizer = load(path)
@@ -1028,12 +1014,7 @@ def test_split_isolated_emits_the_gaps():
 
 @pytest.mark.parametrize(
     "filename",
-    [
-        "tokenizer.model",
-        "spiece.model",
-        "sentencepiece.bpe.model",
-        "sentencepiece.model",
-    ],
+    ["tokenizer.model", "spiece.model", "sentencepiece.bpe.model", "sentencepiece.model"],
 )
 @pytest.mark.parametrize("model_type", [1, 2], ids=["unigram", "bpe"])
 def test_load_sentencepiece_only_directory(tmp_path, filename, model_type):

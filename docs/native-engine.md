@@ -37,7 +37,6 @@ considering merges, as tiktoken does. Serialized BPE graphs enter this engine
 only when the loader verifies that the flattened ranks preserve their declared
 merges. A graph that fails this check uses the serialized implementation.
 
-
 | Layer | File | Responsibility |
 | --- | --- | --- |
 | ABI | `pcre/include/pypcre_abi.h` (from PyPcre) | The stable C ABI the engine consumes. Tokenicer never links PCRE2 or compiles its own regex binding. |
