@@ -188,7 +188,8 @@ case), halving the lookup table, and reuses up to 1 MiB of scratch storage
 per thread for each of its byte and ID buffers. Larger buffers are released
 after the request. Token ids are read from CPython's compact
 integer digit when available, avoiding the general overflow-checked
-conversion for every id. Native decoding raises `OverflowError` for IDs
+conversion for every id. Native decoding accepts integer index objects such as NumPy integer scalars.
+It raises `OverflowError` for IDs
 outside the unsigned 32-bit range and identifies an unknown in-range ID in
 `KeyError`. The Python `Encoding` API still handles special and decode-only
 tokens through its Python decoder. Construction rejects vocabularies with
