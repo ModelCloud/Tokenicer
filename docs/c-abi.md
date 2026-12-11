@@ -62,9 +62,11 @@ int rc = api->encode_batch(enc, texts, lengths, count, 0, &batch);
 api->batch_free(&batch);
 ```
 
-`threads` is `<= 0` for the optimal fan-out, `1` to run inline, or an explicit
-count (clamped to the item count). The worker pool is process-wide and
-persistent: a batch never spawns threads.
+`threads <= 0` selects automatic fan-out up to the physical-core budget
+reported by `default_threads` (at most eight). `threads=1` runs inline. A
+larger explicit value limits the total number of participants in that batch,
+including the caller. The process-wide pool grows on demand and reuses its
+workers across batches.
 
 ## Contract
 
