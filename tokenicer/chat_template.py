@@ -335,10 +335,12 @@ def _lex(source):
                 end -= 1
         elif block_tag and opening_modifier != "+":
             scan = end
-            while scan > start and source[scan - 1] in " \t":
+            while (
+                scan > start and source[scan - 1] != "\n" and source[scan - 1].isspace()
+            ):
                 scan -= 1
             if scan > start:
-                # ``lstrip_blocks`` only removes spaces that follow a newline.
+                # ``lstrip_blocks`` removes indentation after a newline.
                 if source[scan - 1] == "\n":
                     end = scan
             elif start == 0 or source[start - 1] == "\n":
@@ -1033,6 +1035,12 @@ def _filter_unique(value, case_sensitive=False, attribute=None):
     return result
 
 
+def _filter_replace(value, old, new, count=None):
+    return _to_text(value).replace(
+        _to_text(old), _to_text(new), -1 if count is None else count
+    )
+
+
 def _filter_title(value):
     text = _to_text(value)
     pieces = []
@@ -1121,9 +1129,7 @@ _FILTERS = {
     "lower": lambda value: _to_text(value).lower(),
     "title": _filter_title,
     "capitalize": lambda value: _to_text(value).capitalize(),
-    "replace": lambda value, old, new, count=-1: _to_text(value).replace(
-        old, new, count
-    ),
+    "replace": _filter_replace,
     "join": _filter_join,
     "first": lambda value: (
         next(iter(value), UNDEFINED) if _truthy(value) else UNDEFINED

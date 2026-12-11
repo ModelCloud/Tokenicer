@@ -528,3 +528,30 @@ def test_chat_addition_evaluates_later_terms_only_after_earlier_additions():
     with pytest.raises(TemplateError, match="unsupported operands"):
         Template("{{ (1,2) + [3] }}").render()
     assert Template("{{ 'a' + 'b' + 'c' + label }}").render(label="d") == "abcd"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("\u00a0{% if true %}a{% endif %}", "a"),
+        ("before\n\u2003{# comment #}after", "before\nafter"),
+        ("before\u00a0{% if true %}a{% endif %}", "before\u00a0a"),
+        ("\u00a0{%+ if true %}a{% endif %}", "\u00a0a"),
+        ("\u00a0{{ 'a' }}", "\u00a0a"),
+    ],
+)
+def test_chat_lstrip_blocks_uses_unicode_indentation(source, expected):
+    assert Template(source).render() == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ 'text'|replace(missing, '') }}", "text"),
+        ("{{ 'room 21'|replace(21, 23) }}", "room 23"),
+        ("{{ 'a a'|replace('a', 'b', none) }}", "b b"),
+        ("{{ 'a a'|replace('a', missing, 1) }}", " a"),
+    ],
+)
+def test_chat_replace_coerces_values_like_jinja(source, expected):
+    assert Template(source).render() == expected
