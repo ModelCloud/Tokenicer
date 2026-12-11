@@ -1087,6 +1087,15 @@ class LeanTokenizer:
         self._add_eos = bool(config.get("add_eos_token", False))
         self._special = set(getattr(backend, "special_tokens_set", set()))
 
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state["_checkpoint_dir"] = os.fspath(self._checkpoint_dir)
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._checkpoint_dir = Path(state.get("_checkpoint_dir", "."))
+
     def _token_id(self, field: str) -> int | None:
         token_id = self.config.get(f"{field}_id")
         if type(token_id) is int and token_id >= 0:
