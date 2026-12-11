@@ -51,6 +51,49 @@ def test_batch_uses_finite_checkpoint_model_length(tmp_path):
 
 
 @pytest.mark.parametrize("composed", [False, True])
+def test_batch_accepts_unsigned_numpy_max_length(tmp_path, composed):
+    numpy = pytest.importorskip("numpy")
+    reference = _wordpiece(tmp_path)
+    bert = processors.BertProcessing(("[SEP]", 4), ("[CLS]", 3))
+    reference.post_processor = (
+        processors.Sequence([bert, processors.ByteLevel()]) if composed else bert
+    )
+    maximum = numpy.uint64(4)
+    reference.enable_truncation(maximum, direction="left", stride=1)
+    reference.enable_padding(
+        length=maximum, direction="left", pad_id=5, pad_token="[PAD]"
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    texts = ["a a b", "", "a"]
+    rows = reference.encode_batch(texts)
+    result = load(tmp_path)(
+        texts,
+        truncation=True,
+        padding="max_length",
+        max_length=maximum,
+        return_tensors="np",
+    )
+    for key, expected in (
+        ("input_ids", [row.ids for row in rows]),
+        ("attention_mask", [row.attention_mask for row in rows]),
+    ):
+        numpy.testing.assert_array_equal(result[key], expected)
+        assert result[key].dtype == numpy.int64
+
+
+@pytest.mark.parametrize("batch", [[], ["a"]])
+@pytest.mark.parametrize("options", [{"truncation": True}, {"padding": "max_length"}])
+def test_batch_validates_max_length_before_processing(tmp_path, batch, options):
+    _wordpiece(tmp_path)
+    tokenizer = load(tmp_path)
+    with pytest.raises(TypeError, match="max_length must be an integer"):
+        tokenizer(batch, max_length=2.5, **options)
+    with pytest.raises(ValueError, match="max_length must be nonnegative"):
+        tokenizer(batch, max_length=-1, **options)
+
+
+@pytest.mark.parametrize("composed", [False, True])
 def test_only_second_truncation_requires_a_second_sequence(tmp_path, composed):
     reference = _wordpiece(tmp_path)
     bert = processors.BertProcessing(("[SEP]", 4), ("[CLS]", 3))

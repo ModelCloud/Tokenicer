@@ -30,6 +30,7 @@
 - Preserve all boundary tokens emitted by composed post-processors when truncating a checkpoint batch.
 - Honor configured padding precedence, infer pad IDs for vocabulary-only WordPiece and standalone SentencePiece, and preserve fixed-width empty NumPy batches.
 - Use the graph’s fixed padding width when `padding="max_length"` has no call-time or model limit.
+- Validate explicit batch lengths and preserve unsigned NumPy lengths during left truncation.
 - Decode SentencePiece ID rows directly from NumPy arrays or PyTorch tensors.
 - Skip configured additional specials during decode and resolve integer-like token IDs before filtering. Honor vocabulary-only BERT added-token IDs and matching flags, the Han-splitting option, and the reference Unicode tables.
 - Match Jinja whitespace modifiers, string escapes, macro scoping, and `dictsort` behavior.
