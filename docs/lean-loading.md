@@ -128,6 +128,8 @@ current messages, configuration, and keyword arguments.
   and `rstrip` in `added_tokens_decoder` or named token descriptors for pieces
   in the base vocabulary. The backend preserves the checkpoint's declared IDs.
   The processor builds its ID-to-token lookup once when it loads the vocabulary.
+  When a word needs the configured unknown token and that token is absent
+  from the vocabulary, encoding raises an error.
 - SentencePiece BPE and unigram model files (Llama-2, Mistral, TinyLlama,
   Gemma, T5, BART, XLM-R, and compatible checkpoints). A saved Unigram graph is
   authoritative for its scores, normalization, decoding, and IDs, even when
