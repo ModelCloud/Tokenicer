@@ -11,6 +11,7 @@ and decoding go through Tokenicer's engines.  The legacy Qwen2/Dream
 from __future__ import annotations
 
 import json
+import operator
 import os
 import unicodedata
 from collections.abc import Iterable, Sequence
@@ -1083,7 +1084,7 @@ class LeanTokenizer:
                 for value in (self._bos, self._eos, self._pad)
                 if value is not None
             )
-            ids = [token for token in ids if token not in special]
+            ids = [token for token in map(operator.index, ids) if token not in special]
         if isinstance(self._backend, _SerializedTokenizer):
             return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
         return self._backend.decode(ids)
