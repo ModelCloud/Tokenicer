@@ -29,6 +29,14 @@ padding with zeros. The `padding_side` and `truncation_side` settings in
 Both default to right when the checkpoint omits them. Enable padding or
 truncation on the batch call to use the corresponding setting. This also
 applies when a WordPiece or BPE graph uses the serialized backend.
+When omitted, `max_length` uses a finite checkpoint `model_max_length` for
+`padding="max_length"` and truncation. Padding honors a saved
+`pad_to_multiple_of`, and `padding="do_not_pad"` leaves rows untouched.
+`return_tensors="np"` produces integer NumPy arrays. The default returns lists.
+
+Eligible BPE and SentencePiece batches use their engine's batch path with the
+thread count from `RuntimeConfig`. With `skip_special_tokens=True`, decoding
+omits special IDs resolved from checkpoint token names and configured padding.
 
 ## What it reads
 

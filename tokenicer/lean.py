@@ -563,6 +563,12 @@ class _RemappedSentencePiece:
         mapped = [self.to_sp.get(int(i), -1) for i in ids]
         return self.backend.decode(mapped, **kwargs)
 
+    def encode_batch(self, texts, *, threads: int) -> list[list[int]]:
+        return [
+            [self.to_json.get(i, i) for i in row]
+            for row in self.backend.encode(texts, threads=threads)
+        ]
+
 
 def _wordpiece_encoding(
     graph: dict[str, Any],
@@ -631,6 +637,8 @@ def _token_content(value: Any) -> Any:
 class LeanTokenizer:
     """A small tokenizer facade backed by Tokenicer's engines."""
 
+    _graph_pad_multiple = 1
+
     def __init__(
         self,
         backend,
@@ -655,6 +663,11 @@ class LeanTokenizer:
         self._bos = self._token_id("bos_token")
         self._eos = self._token_id("eos_token")
         self._pad = self._token_id("pad_token")
+        self._special_ids.update(
+            token_id
+            for field in _SPECIAL_TOKEN_FIELDS
+            if (token_id := self._token_id(field)) is not None
+        )
         self._graph_pad_id = 0
         self._graph_padding_side = "right"
         self._graph_truncation_side = "right"
@@ -712,6 +725,24 @@ class LeanTokenizer:
             return self._backend.encode(normalized, allowed_special=self._special)
         return self._encode_ordinary(normalized)
 
+    def _encode_content_batch(self, texts: list[str]) -> list[list[int]]:
+        backend = self._backend
+        threads = self.runtime.threads
+        if len(texts) > 1:
+            if isinstance(backend, Encoding) and not self._special:
+                return backend.encode_ordinary_batch(
+                    [self._normalize(text) for text in texts], threads=threads
+                )
+            if isinstance(backend, SentencePieceProcessor):
+                return backend.encode(
+                    [self._normalize(text) for text in texts], threads=threads
+                )
+            if isinstance(backend, _RemappedSentencePiece):
+                return backend.encode_batch(
+                    [self._normalize(text) for text in texts], threads=threads
+                )
+        return [self._encode_content(text) for text in texts]
+
     def _add_boundary_tokens(self, ids: list[int]) -> list[int]:
         if self._post_processor is not None:
             return self._post_processor(ids)
@@ -759,8 +790,18 @@ class LeanTokenizer:
         max_length: int | None = None,
         return_tensors: str | None = None,
     ) -> dict[str, Any]:
-        single = isinstance(texts, str)
-        batch = [texts] if single else list(texts)
+        if return_tensors not in (None, "np"):
+            raise ValueError("return_tensors must be None or 'np'")
+        if padding not in (False, True, "longest", "max_length", "do_not_pad"):
+            raise ValueError(
+                "padding must be a bool, 'longest', 'max_length', or 'do_not_pad'"
+            )
+        batch = [texts] if isinstance(texts, str) else list(texts)
+        if max_length is None and (truncation or padding == "max_length"):
+            model_max_length = self.config.get("model_max_length")
+            # Transformers uses very large sentinel values for unbounded models.
+            if type(model_max_length) is int and 0 < model_max_length < 10**20:
+                max_length = model_max_length
         if truncation and max_length is not None:
             side = self.config.get("truncation_side") or self._graph_truncation_side
             if self._serialized_post_processor:
@@ -772,16 +813,23 @@ class LeanTokenizer:
                 limit = self._content_limit(max_length)
                 keep = slice(-limit, None) if side == "left" and limit else slice(limit)
                 rows = [
-                    self._add_boundary_tokens(self._encode_content(text)[keep])
-                    for text in batch
+                    self._add_boundary_tokens(ids[keep])
+                    for ids in self._encode_content_batch(batch)
                 ]
+        elif self._serialized_post_processor:
+            rows = [self._backend.encode(text) for text in batch]
         else:
-            rows = [self.encode(text) for text in batch]
-        if padding:
+            rows = [
+                self._add_boundary_tokens(ids)
+                for ids in self._encode_content_batch(batch)
+            ]
+        if padding in (True, "longest", "max_length"):
             if padding == "max_length" and max_length is not None:
                 width = max_length
             else:
                 width = max((len(row) for row in rows), default=0)
+            multiple = self._graph_pad_multiple
+            width = ((width + multiple - 1) // multiple) * multiple
             pad_id = self._pad if self._pad is not None else self._graph_pad_id
             side = self.config.get("padding_side") or self._graph_padding_side
             if side == "left":
@@ -796,7 +844,9 @@ class LeanTokenizer:
         if return_tensors == "np":
             import numpy as np
 
-            result = {key: np.asarray(value) for key, value in result.items()}
+            result = {
+                key: np.asarray(value, dtype=np.int64) for key, value in result.items()
+            }
         return result
 
     def apply_chat_template(self, messages: Iterable[dict[str, Any]], **kwargs) -> str:
@@ -971,14 +1021,19 @@ def load(
     tokenizer._checkpoint_dir = config_path.parent.absolute()
     padding = graph.get("padding")
     pad_id = padding.get("pad_id") if isinstance(padding, dict) else None
-    if isinstance(padding, dict) and padding.get("direction") == "Left":
-        tokenizer._graph_padding_side = "left"
+    if isinstance(padding, dict):
+        if padding.get("direction") == "Left":
+            tokenizer._graph_padding_side = "left"
+        multiple = padding.get("pad_to_multiple_of")
+        if type(multiple) is int and multiple > 0:
+            tokenizer._graph_pad_multiple = multiple
     if tokenizer._pad is None and not (type(pad_id) is int and pad_id >= 0):
         model_config = config_path.parent / "config.json"
         if model_config.is_file():
             pad_id = _read_json(model_config).get("pad_token_id")
     if type(pad_id) is int and pad_id >= 0:
         tokenizer._graph_pad_id = pad_id
+        tokenizer._special_ids.add(pad_id)
     truncation = graph.get("truncation")
     if isinstance(truncation, dict) and truncation.get("direction") == "Left":
         tokenizer._graph_truncation_side = "left"
