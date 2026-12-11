@@ -14,7 +14,7 @@ import json
 import operator
 import os
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -1003,6 +1003,7 @@ class LeanTokenizer:
     _graph_truncate_second_only = False
     _graph_truncation_length: int | None = None
     _inferred_chat_roles: dict[str, str] | None = None
+    _serialized_wide_special_ids: frozenset[int] | None = None
     _skip_unknown_bpe_ids = False
 
     def __init__(
@@ -1213,7 +1214,9 @@ class LeanTokenizer:
         sequence_count = len(self._add_boundary_tokens([0])) - special_count
         return (max_length - special_count) // max(sequence_count, 1)
 
-    def decode(self, ids: Sequence[int], *, skip_special_tokens: bool = False) -> str:
+    def decode(
+        self, ids: Sequence[int] | Iterator[int], *, skip_special_tokens: bool = False
+    ) -> str:
         if skip_special_tokens:
             special = set(self._special_ids)
             special.update(
@@ -1224,8 +1227,29 @@ class LeanTokenizer:
             ids = [token for token in map(operator.index, ids) if token not in special]
         backend = self._backend
         if isinstance(backend, _SerializedTokenizer):
+            if not skip_special_tokens:
+                wide_special_ids = self._serialized_wide_special_ids
+                if wide_special_ids is None:
+                    # The saved decoder skips absent IDs. Wider virtual IDs
+                    # must be skipped before it converts the row to uint32.
+                    wide_special_ids = frozenset(
+                        token_id
+                        for token_id in self._special_ids
+                        if token_id > 0xFFFFFFFF
+                    )
+                    self._serialized_wide_special_ids = wide_special_ids
+                if wide_special_ids:
+                    ids = [
+                        token
+                        for token in map(operator.index, ids)
+                        if token not in wide_special_ids
+                    ]
             return backend.decode(ids, skip_special_tokens=skip_special_tokens)
         if not self._skip_unknown_bpe_ids:
+            if isinstance(backend, SentencePieceProcessor) and isinstance(
+                ids, Iterator
+            ):
+                ids = tuple(ids)
             return backend.decode(ids)
         if type(ids) not in (list, tuple):
             ids = tuple(ids)
