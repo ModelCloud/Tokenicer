@@ -1523,7 +1523,7 @@ def load(
         backend = _load_serialized_content(graph, content)
         normalizer = None
     if (
-        model_type == "BPE"
+        model_type in ("BPE", "WordPiece")
         and "version" in graph
         and graph.get("normalizer") is not None
         and isinstance(backend, _SerializedTokenizer)
