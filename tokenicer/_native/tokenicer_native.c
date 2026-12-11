@@ -109,7 +109,10 @@ static void tc_shared_ids_build(TcEncoderObject *self) {
 
 /* Entries borrow from the output lists still owned by the current batch. */
 #define TC_BATCH_ID_SLOTS 1024u
-#define TC_LARGE_BATCH_ID_SLOTS 16384u
+#define TC_LARGE_BATCH_BANK_BITS 13u
+#define TC_LARGE_BATCH_BANK_SIZE (1u << TC_LARGE_BATCH_BANK_BITS)
+#define TC_LARGE_BATCH_ID_SLOTS (2u * TC_LARGE_BATCH_BANK_SIZE)
+#define TC_PYTHON_SMALL_IDS 257u
 typedef struct {
     uint32_t id;
     PyObject *value;
@@ -119,6 +122,22 @@ typedef struct {
     tc_batch_id_slot *slots;
     size_t mask;
 } tc_batch_id_cache;
+
+static inline tc_batch_id_slot *tc_batch_id_slot_for(const tc_batch_id_cache *cache,
+                                                     uint32_t id) {
+    if (cache->mask == TC_LARGE_BATCH_ID_SLOTS - 1u) {
+        size_t home = id & (TC_LARGE_BATCH_BANK_SIZE - 1u);
+        tc_batch_id_slot *first = &cache->slots[home];
+        if (first->value != NULL && first->id != id) {
+            /* Preserve the first entry and give collisions a separate index. */
+            uint32_t mixed = id * UINT32_C(0x9e3779b1);
+            size_t alternate = mixed >> (32u - TC_LARGE_BATCH_BANK_BITS);
+            return &cache->slots[TC_LARGE_BATCH_BANK_SIZE + alternate];
+        }
+        return first;
+    }
+    return &cache->slots[id & cache->mask];
+}
 
 static uint32_t tc_id_cache_count(TcEncoderObject *self, size_t length) {
 #ifdef Py_GIL_DISABLED
@@ -179,7 +198,7 @@ static PyObject *tc_ids_to_list(TcEncoderObject *self, const uint32_t *ids,
             Py_INCREF(item);
         } else {
             tc_batch_id_slot *slot =
-                local == NULL ? NULL : &local->slots[id & local->mask];
+                local == NULL ? NULL : tc_batch_id_slot_for(local, id);
             if (slot != NULL && slot->value != NULL && slot->id == id) {
                 item = Py_NewRef(slot->value);
             } else {
@@ -494,6 +513,10 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
         }
         if (heap_cache != NULL) {
             local_cache = (tc_batch_id_cache){heap_cache, TC_LARGE_BATCH_ID_SLOTS - 1};
+            /* CPython already shares small integers across threads. Read them
+             * from the encoder's ID table without probing the batch cache. */
+            shared_count = self->shared_count < TC_PYTHON_SMALL_IDS
+                               ? self->shared_count : TC_PYTHON_SMALL_IDS;
         } else {
             memset(local, 0, sizeof(local));
             local_cache = (tc_batch_id_cache){local, TC_BATCH_ID_SLOTS - 1};
