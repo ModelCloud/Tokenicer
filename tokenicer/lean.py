@@ -207,7 +207,11 @@ def _bpe_encoding(
         )
     split = _pre_tokenizer_split(pre_tokenizer)
     split_mode = "none"
-    if split is not None and not split.get("invert", False):
+    if (
+        split is not None
+        and _pre_tokenizer_pattern(split) == pattern
+        and not split.get("invert", False)
+    ):
         split_mode = (
             "isolated" if split.get("behavior", "Isolated") != "Removed" else "removed"
         )

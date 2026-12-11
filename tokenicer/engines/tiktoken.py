@@ -40,6 +40,15 @@ def byte_pair_encode(
 _CACHE_LIMIT = 1 << 18
 _CLASS_INTERSECTION = pcre.compile(r"\[(.*?)&&\[\^(.*?)\]\]", pcre.DOTALL)
 
+# These are the Qwen and Llama patterns recognized by the native scanner.
+# Their letter, number, punctuation and whitespace alternatives cover all text.
+_FULL_COVERAGE_SPLITS = frozenset(
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|"
+    + numbers
+    + r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+    for numbers in (r"\p{N}", r"\p{N}{1,3}")
+)
+
 
 def _pack_vocabulary(
     ranks: dict[bytes, int], token_ids: dict[bytes, int] | None = None
@@ -360,12 +369,9 @@ class Encoding:
         # Kimi's vocabulary uses Rust-style class intersection
         # (``[\p{Lu}&&[^\p{Han}]]``), which is rewritten for PCRE2.
         self._pat = pcre.compile(translated)
-        # A Split pre-tokenizer with "Isolated" behavior emits the gaps
-        # between matches too.  Patterns that match whitespace (the common
-        # full-coverage tokenizer patterns) have no gaps, so they keep the
-        # native fast path.
-        self._split_isolated = (
-            split_mode == "isolated" and self._pat.search(" ") is None
+        self._split_mode = split_mode
+        self._split_gaps = split_mode == "removed" or (
+            split_mode == "isolated" and translated not in _FULL_COVERAGE_SPLITS
         )
         # The tiktoken patterns have no capture groups, so findall() returns
         # the same full-match strings as finditer() on the fast C path.
@@ -416,16 +422,16 @@ class Encoding:
     ) -> None:
         if start >= end:
             return
-        if self._split_isolated:
-            # A Split pre-tokenizer with "Isolated" behavior emits both the
-            # matches and the gaps between them as separate pieces.
+        if self._split_gaps:
+            # Each gap is its own piece, even when the delimiter is removed.
+            keep_delimiters = self._split_mode == "isolated"
             position = start
             for match in self._pat.finditer(text, start, end):
                 if match.start() > position:
                     output.extend(
                         self.encode_single_piece(text[position : match.start()])
                     )
-                if match.end() > match.start():
+                if keep_delimiters and match.end() > match.start():
                     output.extend(self.encode_single_piece(match.group()))
                 position = match.end()
             if position < end:
@@ -476,15 +482,7 @@ class Encoding:
         self, text: list[str], *, threads: int | None = None
     ) -> list[list[int]]:
         threads = self._threads(threads)
-        if self._split_isolated:
-            return map_batch(
-                self.encode_ordinary,
-                text,
-                threads,
-                auto_parallel=False,
-                optimal=self._default_threads,
-            )
-        if self._native_encoder is not None:
+        if self._native_encoder is not None and not self._split_gaps:
             return self._native_encoder.encode_batch(text, threads)
         return map_batch(
             self.encode_ordinary,
@@ -677,6 +675,8 @@ class Encoding:
             "mergeable_ranks": self._mergeable_ranks.copy(),
             "special_tokens": self._special_tokens.copy(),
         }
+        if self._split_mode != "none":
+            state["split_mode"] = self._split_mode
         if self._token_ids != self._mergeable_ranks:
             state["token_ids"] = self._token_ids.copy()
         return state

@@ -50,6 +50,8 @@ arguments override those values.
   pre-tokenizer honors its saved `add_prefix_space` setting. BPE graphs with
   `ignore_merges` disabled require a declared merge to encode a multi-byte
   vocabulary entry. All vocabulary entries remain available for decoding.
+  Non-inverted `Split` graphs with `Isolated` or `Removed` behavior encode
+  unmatched spans separately. `Isolated` also encodes the delimiters.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
   CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls

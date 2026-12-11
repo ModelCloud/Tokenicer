@@ -32,6 +32,7 @@
 - Prefer the SentencePiece engine when `byte_fallback` is set and a `tokenizer.model` exists, so Gemma/GRMR-style checkpoints load instead of raising a missing-byte `KeyError`.
 - Translate Rust `\uXXXX`, `\u{...}` and `\UXXXXXXXX` escapes for PCRE2, so checkpoints such as K2-Horizon load.
 - Honor the saved `add_prefix_space` setting on standalone ByteLevel pre-tokenizers.
+- Preserve unmatched text when BPE checkpoints use an isolated or removed Split delimiter.
 - Flatten Rust nested character classes for PCRE2 and emit the gaps of a `Split`/`Isolated` pre-tokenizer, so BLOOM-style tokenizers encode punctuation correctly.
 - Support `Replace` normalizers whose pattern is a regex (Apertus) and rebuild a SentencePiece BPE model from `tokenizer.json` when the checkpoint ships no `tokenizer.model` (T5, Jamba2, GRIN-MoE, Phi-tiny-MoE, Zamba, tinyllama, XVERSE, ZAYA). Every checkpoint with a `tokenizer.json` in the local 542-model corpus now loads and encodes.
 - Harden the native decoder against sparse ids (cap the dense decode table), guard the BPE table against `2 * count` overflow, fix the sparse-rank single-byte lookup in the compiled fallback, and never spin on an empty regex match in the ABI fallback.
