@@ -66,6 +66,10 @@ considering merges, as tiktoken does. Serialized BPE graphs enter this engine
 only when the loader verifies that the flattened ranks preserve their declared
 merges. A graph that fails this check uses the serialized implementation.
 
+The Python `Encoding.encode` special-token pass scans UTF-8 byte offsets with
+PyPcre and prefers the longest eligible literal at the earliest position.
+It passes each intervening ordinary text span to the tokenizer separately.
+
 | Layer | File | Responsibility |
 | --- | --- | --- |
 | ABI | `pcre/include/pypcre_abi.h` (from PyPcre) | The stable C ABI the engine consumes. Tokenicer never links PCRE2 or compiles its own regex binding. |
