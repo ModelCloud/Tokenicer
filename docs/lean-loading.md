@@ -37,6 +37,12 @@ named by `pad_token`. The attention mask marks inserted padding with zeros.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /
   `add_eos_token`.
 
+For chat templates, `tokenizer_config.json` can provide inline Jinja source or
+a path to a `.jinja` file. Relative paths resolve from the checkpoint directory.
+`apply_chat_template()` makes configured special-token strings such as
+`bos_token` and `eos_token` available to the template. Explicit keyword
+arguments override those values.
+
 ## Supported graphs
 
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
@@ -44,6 +50,8 @@ named by `pad_token`. The attention mask marks inserted padding with zeros.
   pre-tokenizer honors its saved `add_prefix_space` setting. BPE graphs with
   `ignore_merges` disabled require a declared merge to encode a multi-byte
   vocabulary entry. All vocabulary entries remain available for decoding.
+  Non-inverted `Split` graphs with `Isolated` or `Removed` behavior encode
+  unmatched spans separately. `Isolated` also encodes the delimiters.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
   CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls

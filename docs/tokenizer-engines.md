@@ -85,6 +85,11 @@ prompt = template.render(messages, add_generation_prompt=True)
 ids = tokenizer.encode(prompt, special_tokens=False)
 ```
 
+When calling `render_chat(..., compile=...)`, the custom compiler can handle
+simple single-line templates with `add_generation_prompt`. If you pass other
+options, `render_chat()` forwards them to the tokenizer's own
+`apply_chat_template()`.
+
 ### Load Dream's published BPE files
 
 Dream-v0 Base and Instruct publish separate vocabulary and merge files.

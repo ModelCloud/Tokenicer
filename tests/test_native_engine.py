@@ -446,6 +446,38 @@ def test_native_separate_merge_priority_and_token_ids():
     assert encoding.decode([12]) == "ab"
 
 
+@pytest.mark.parametrize("token_id", [-1, 1 << 32, -(1 << 64), 1 << 64])
+def test_native_decode_rejects_ids_outside_uint32(token_id):
+    encoding = Encoding(
+        "decode-range", pat_str=".", mergeable_ranks={b"a": 0}, special_tokens={}
+    )
+    for decode, expected in ((encoding.decode_bytes, b"a"), (encoding.decode, "a")):
+        assert decode([0]) == expected
+        with pytest.raises(OverflowError):
+            decode([token_id])
+
+
+@pytest.mark.parametrize("token_id", [1, (1 << 32) - 1])
+@pytest.mark.parametrize("second_token", [b"b", b"b" * 256])
+def test_native_decode_reports_unknown_id_after_encode_error(token_id, second_token):
+    encoding = Encoding(
+        "decode-key",
+        pat_str=".",
+        mergeable_ranks={b"a": 0, second_token: 2},
+        special_tokens={},
+    )
+    encoder = encoding._native_encoder
+
+    with pytest.raises(KeyError) as encode_error:
+        encoder.encode_single_piece(b"x")
+    assert encode_error.value.args == (b"x",)
+
+    for decode in (encoder.decode_bytes, encoder.decode_str):
+        with pytest.raises(KeyError) as decode_error:
+            decode([0, token_id, 2])
+        assert decode_error.value.args == (token_id,)
+
+
 def test_native_decode_falls_back_for_special_tokens():
     ranks = {bytes([value]): value for value in range(256)}
     encoding = Encoding(

@@ -2,6 +2,7 @@
 
 ## 0.0.31 (unreleased)
 
+- Reject out-of-range IDs during native decoding and report unknown IDs by value.
 - Accept compiler arguments in `CC` for native JIT builds and fall back to the normal build when a testing override has an unsupported extension filename.
 - Honor the saved left and right flags on Strip normalizers.
 - Expose `tokenicer.chat_template.parse(source)` for static template inspection and `renderer_fingerprint()` for cache keys. Fix `lstrip_blocks` stripping a space before a mid-line block tag.
@@ -9,6 +10,7 @@
 - Honor the batch thread limit even after a wider batch warms the native pool. Automatic native BPE fan-out stays within the default physical-core budget of up to eight threads.
 
 - Render checkpoint chat templates with Tokenicer's own engine (`tokenicer.chat_template`) instead of delegating to DataShoal or requiring Jinja2. It implements the Jinja2 subset the model families use, restricts attribute access to mapping keys, `loop`, and a method whitelist, and never calls a callable supplied in the context. 115 of 116 distinct templates in the local corpus render byte-for-byte identically to Jinja2; the last is an `{% include %}` stub that Jinja2 cannot render either. Compilation is ~10x faster than Jinja2 (including its compiled optimizer) and rendering is ~1.4x faster on the corpus, because the engine specializes constant keys/comparisons, `and`/`or`, `is defined`, and left-associative string concatenation, and validates context lazily at the access points. **Breaking:** remove the `chat` extra; Jinja2 is no longer a dependency and there is no fallback. A template outside the subset raises `Unsupported`.
+- Supply configured special tokens when rendering checkpoint chat templates, resolve relative template files from the checkpoint, and preserve caller options in `render_chat()`.
 - Use PyPcre for regular expressions in Tokenicer's Python and native code, tests, and tools.
 - Add the repository agent guide (`AGENTS.md`), the `$tokenicer-contracts` skill (`.agents/skills/tokenicer-contracts/`), and `docs/contracts.md`: the eight contracts for C ABI reachability, GIL=0 thread safety, memory safety, bounded retention, accuracy-first, release accuracy, model-scoped normalization, and the Hugging Face file-only boundary. Add `tests/test_abi.py` checks that the header and live table agree on the ABI version and that every advertised capability is present.
 - Correct the C ABI examples to use `tokenicer.abi()` and provide the documented terminal zero offset in successful empty batches.
@@ -31,6 +33,7 @@
 - Repair surrogate code points in tiktoken ordinary batches the same way as in scalar encoding.
 - Translate Rust `\uXXXX`, `\u{...}` and `\UXXXXXXXX` escapes for PCRE2, so checkpoints such as K2-Horizon load.
 - Honor the saved `add_prefix_space` setting on standalone ByteLevel pre-tokenizers.
+- Preserve unmatched text when BPE checkpoints use an isolated or removed Split delimiter.
 - Flatten Rust nested character classes for PCRE2 and emit the gaps of a `Split`/`Isolated` pre-tokenizer, so BLOOM-style tokenizers encode punctuation correctly.
 - Support `Replace` normalizers whose pattern is a regex (Apertus) and rebuild a SentencePiece BPE model from `tokenizer.json` when the checkpoint ships no `tokenizer.model` (T5, Jamba2, GRIN-MoE, Phi-tiny-MoE, Zamba, tinyllama, XVERSE, ZAYA). Every checkpoint with a `tokenizer.json` in the local 542-model corpus now loads and encodes.
 - Harden the native decoder against sparse ids (cap the dense decode table), guard the BPE table against `2 * count` overflow, fix the sparse-rank single-byte lookup in the compiled fallback, and never spin on an empty regex match in the ABI fallback.

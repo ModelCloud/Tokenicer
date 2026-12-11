@@ -3,6 +3,7 @@
 """The lean loader reads checkpoint files without Transformers tokenizer APIs."""
 
 import json
+import pickle
 import subprocess
 import sys
 
@@ -327,6 +328,62 @@ def test_lean_inline_chat_template(tmp_path):
     assert "user: hi" in rendered
 
 
+def test_lean_chat_template_supplies_checkpoint_special_tokens(tmp_path):
+    _write_checkpoint(tmp_path)
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "chat_template": "{{ bos_token }}{{ messages[0].content }}{{ eos_token }}",
+                "bos_token": "<s>",
+                "eos_token": {"content": "</s>"},
+            }
+        )
+    )
+    tokenizer = load(tmp_path)
+    messages = [{"role": "user", "content": "hi"}]
+
+    assert tokenizer.apply_chat_template(messages) == "<s>hi</s>"
+    assert tokenizer.apply_chat_template(messages, bos_token="", eos_token="!") == "hi!"
+
+
+@pytest.mark.parametrize("from_graph", [False, True])
+def test_lean_chat_template_resolves_relative_file_from_checkpoint(
+    tmp_path, monkeypatch, from_graph
+):
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    _write_checkpoint(checkpoint)
+    (checkpoint / "tokenizer_config.json").write_text(
+        json.dumps({"chat_template": "templates/prompt.jinja"})
+    )
+    (checkpoint / "templates").mkdir()
+    (checkpoint / "templates" / "prompt.jinja").write_text("{{ messages[0].content }}!")
+
+    monkeypatch.chdir(tmp_path)
+    tokenizer = load("checkpoint/tokenizer.json" if from_graph else "checkpoint")
+    somewhere_else = tmp_path / "other"
+    (somewhere_else / "templates").mkdir(parents=True)
+    (somewhere_else / "templates" / "prompt.jinja").write_text("wrong template")
+    monkeypatch.chdir(somewhere_else)
+    assert tokenizer.apply_chat_template([{"role": "user", "content": "hi"}]) == "hi!"
+
+
+def test_render_chat_preserves_custom_options_when_compiler_is_supplied():
+    from tokenicer import render_chat
+    from tokenicer.chat_asset import compile_chat_template
+
+    class TokenizerWithChat:
+        chat_template = "{{ label }}"
+
+        def apply_chat_template(self, messages, **kwargs):
+            return compile_chat_template(self.chat_template).render(messages, **kwargs)
+
+    tokenizer = TokenizerWithChat()
+    messages = [{"role": "user", "content": "hi"}]
+    assert render_chat(tokenizer, messages, label="ABC") == "ABC"
+    assert render_chat(tokenizer, messages, compile=compile_chat_template, label="ABC") == "ABC"
+
+
 def test_encode_chat_renders_and_encodes(tmp_path):
     _write_checkpoint(tmp_path)
     template = "{% for message in messages %}{{ message['content'] }}{% endfor %}"
@@ -462,6 +519,29 @@ def test_nested_character_class_is_flattened():
     from tokenicer.engines.tiktoken import _flatten_nested_classes
 
     assert _flatten_nested_classes(r" ?[^(\s|[.,!?])]+") == r" ?[^(\s|.,!?)]+"
+
+
+@pytest.mark.parametrize("behavior", ["isolated", "removed"])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_bpe_split_whitespace_preserves_unmatched_text(
+    tmp_path, monkeypatch, behavior, fallback
+):
+    from tokenizers import Regex
+
+    if fallback:
+        monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
+    vocab = {"a": 0, "b": 1, "ab": 2, " ": 3, "\t": 4, "\n": 5}
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\s+"), behavior=behavior)
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    texts = ["a b", "ab", "\na \tb ", "", " \t\n"]
+    expected = [reference.encode(text).ids for text in texts]
+    assert [tokenizer.encode(text) for text in texts] == expected
+    assert tokenizer(texts)["input_ids"] == expected
+    encoder = pickle.loads(pickle.dumps(tokenizer._backend))
+    assert encoder.encode_ordinary_batch(texts, threads=2) == expected
 
 
 def test_split_isolated_emits_the_gaps():

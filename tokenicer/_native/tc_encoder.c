@@ -241,7 +241,7 @@ uint64_t tc_encoder_identity(const tc_encoder *encoder) {
 
 int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
                            size_t count, uint8_t *buffer, size_t capacity,
-                           size_t *out_len) {
+                           size_t *out_len, uint32_t *unknown_id) {
     size_t index;
     size_t position = 0;
 
@@ -257,11 +257,11 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
             uint32_t offset;
             uint32_t length;
             if (token_id > encoder->max_id) {
-                return -2;
+                goto unknown;
             }
             entry = encoder->dec32[token_id];
             if (entry == UINT32_MAX) {
-                return -2;
+                goto unknown;
             }
             offset = entry & 0xffffffu;
             length = entry >> 24;
@@ -285,11 +285,11 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
             uint32_t offset;
             uint32_t length;
             if (token_id > encoder->max_id) {
-                return -2;
+                goto unknown;
             }
             entry = encoder->dec64[token_id];
             if (entry == UINT64_MAX) {
-                return -2;
+                goto unknown;
             }
             offset = (uint32_t)(entry >> 32);
             length = (uint32_t)entry;
@@ -309,6 +309,12 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
     }
     *out_len = position;
     return 0;
+
+unknown:
+    if (unknown_id != NULL) {
+        *unknown_id = ids[index];
+    }
+    return -2;
 }
 
 int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
@@ -338,7 +344,7 @@ int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
     }
     for (;;) {
         result = tc_encoder_decode_into(encoder, ids, count, buffer, capacity,
-                                        &length);
+                                        &length, NULL);
         if (result != -3) {
             break;
         }
