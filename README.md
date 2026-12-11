@@ -8,7 +8,7 @@
 
 # TokeNicer
 
-TokeNicer is a standalone tokenizer for LLM training and inference. It reads a checkpoint's own tokenizer files, resolves padding for batching, and runs a native GIL-free BPE engine. It runs on the standard library plus PyPcre, with no model framework required.
+TokeNicer is a standalone tokenizer for LLM training and inference. It reads a checkpoint's own tokenizer files, resolves padding for batching, and runs a native GIL-free BPE engine. It runs without a model framework.
 
 ## Install
 
@@ -18,7 +18,7 @@ Tokenicer requires CPython 3.10 or newer, including free-threaded builds. A clea
 pip install tokenicer
 ```
 
-The base install covers checkpoint loading, the native SentencePiece and BPE engines, and chat-template rendering through Tokenicer's own engine.
+The base install covers checkpoint loading, the native SentencePiece and BPE engines, and chat-template rendering through Tokenicer's own engine. It installs PyPcre for regex matching, Cython and setuptools for the native build path, and `tokenizers` for the serialized-checkpoint fallback. Disabling JIT skips Tokenicer's compilation while using the same installed Python dependencies.
 
 ## Load and tokenize a batch
 

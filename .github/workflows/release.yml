@@ -20,13 +20,47 @@ on:
         type: boolean
         required: false
         default: false
+      source_commit:
+        description: 'Full commit SHA to build, or leave empty for the event commit'
+        type: string
+        required: false
+
+concurrency:
+  group: ${{ (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.upload_pypi)) && 'tokenicer-pypi-upload' || format('tokenicer-release-build-{0}', github.run_id) }}
+  queue: max
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Select source commit
+        id: source
+        env:
+          REQUESTED_COMMIT: ${{ github.event_name == 'workflow_dispatch' && inputs.source_commit || '' }}
+          EVENT_COMMIT: ${{ github.sha }}
+        run: |
+          sha="${REQUESTED_COMMIT:-$EVENT_COMMIT}"
+          if [[ ! "$sha" =~ ^[a-fA-F0-9]{40}$ ]]; then
+            echo "Source commit must be a full commit SHA." >&2
+            exit 1
+          fi
+          printf 'sha=%s\n' "$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+
+      - name: Verify source checkout
+        env:
+          EXPECTED_COMMIT: ${{ steps.source.outputs.sha }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          if [[ "$actual" != "$EXPECTED_COMMIT" ]]; then
+            printf 'Expected source commit %s, checked out %s.\n' "$EXPECTED_COMMIT" "$actual" >&2
+            exit 1
+          fi
+          printf 'Source commit `%s`\n' "$actual" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/setup-python@v5
         with:

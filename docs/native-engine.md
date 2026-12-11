@@ -11,6 +11,16 @@ Source builds honor `SOURCE_DATE_EPOCH` for archive timestamps. The release
 workflow sets it to the checked-out commit's timestamp so a rebuild on the
 same toolchain can reproduce the source artifact.
 
+To build a source preflight for a commit already pushed to GitHub, run this
+from that checkout. The run summary records the source SHA.
+
+```sh
+gh workflow run release.yml --ref main -f "source_commit=$(git rev-parse HEAD)" -f upload_pypi=false
+```
+
+GitHub Release events build their event commit. Potential PyPI uploads queue
+together across refs, and build-only runs proceed independently.
+
 The engine is used by the tiktoken-compatible `Encoding` class. It reproduces
 the reference token ids exactly (validated against `tiktoken` and the
 Tokenicer corpus), releases the GIL for every hot loop, and is safe to call
