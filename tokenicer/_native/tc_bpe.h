@@ -40,7 +40,7 @@ int tc_bpe_lookup(const tc_bpe *table, const uint8_t *key, size_t length,
                   uint32_t *rank_out);
 
 /*
- * Merge one pre-tokenized piece.
+ * Encode one pre-tokenized piece, using its exact vocabulary entry if present.
  *
  * `out` must have room for `length` ids.  On success `*out_len` is the number
  * of ids written.  Returns 0, -1 on allocation/invalid input, or -2 when a

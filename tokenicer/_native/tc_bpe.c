@@ -388,6 +388,7 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
     tc_heap heap;
     size_t i;
     size_t written;
+    uint32_t exact;
     int allocated = 0;
 
     if (table == NULL || out_len == NULL || (length && piece == NULL)) {
@@ -410,6 +411,12 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
             return -2;
         }
         out[0] = table->token_ids[index];
+        *out_len = 1;
+        return 0;
+    }
+    /* In rank-based BPE, a vocabulary hit for the entire piece wins. */
+    if (length > 2 && tc_bpe_find(table, piece, length, &exact)) {
+        out[0] = table->token_ids[exact];
         *out_len = 1;
         return 0;
     }

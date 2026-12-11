@@ -2,6 +2,7 @@
 
 ## 0.0.31 (unreleased)
 
+- Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.
 - Let forked workers initialize native tokenizers while a parent thread is building the JIT extension.
 - Require PyPcre 0.8.0 so native BPE works on macOS with a PCRE2 build that lacks JIT support.
 

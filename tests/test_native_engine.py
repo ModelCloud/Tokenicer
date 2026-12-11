@@ -240,6 +240,27 @@ def test_native_bpe_matches_reference_on_random_vocabularies():
             assert encoding.encode_single_piece(piece) == _reference_bpe(piece, ranks)
 
 
+def test_native_uses_exact_whole_piece_in_rank_vocabulary():
+    ranks = {b"a": 0, b"b": 1, b"c": 2, b" ": 3, b"abc": 4}
+    encoding = Encoding(
+        "whole-piece", pat_str=r"\S+|\s+", mergeable_ranks=ranks, special_tokens={}
+    )
+    assert encoding._native_encoder is not None
+    assert encoding.encode_ordinary("abc a") == [4, 3, 0]
+    assert encoding._native_encoder.encode_single_piece(b"abc") == [4]
+
+
+def test_segmented_native_batch_uses_exact_whole_pieces():
+    ranks = {b"a": 0, b"b": 1, b"c": 2, b" ": 3, b"abc": 4}
+    encoding = Encoding(
+        "whole-piece", pat_str=r"\S+|\s+", mergeable_ranks=ranks, special_tokens={}
+    )
+    assert encoding._native_encoder is not None
+    assert encoding.encode_ordinary_batch(["abc " * 18000], threads=4) == [
+        [4, 3] * 18000
+    ]
+
+
 def test_native_matches_reference_pretokenization():
     ranks = {bytes([value]): value for value in range(256)}
     ranks[b"hello"] = 300
