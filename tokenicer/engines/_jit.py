@@ -23,11 +23,13 @@ from threading import Lock
 from . import _kernels
 from .config import EngineConfig
 
+
 _lock = Lock()
 _backend = None
 _native_backend = None
 _native_failed = False
 _build_lock_fd = None
+_MACOS_BUILD_ENV = ("MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "DEVELOPER_DIR")
 
 
 def _after_fork():
@@ -146,23 +148,50 @@ def _builder_command(builder, *args, dependencies=()):
     ]
 
 
-def _executable_paths(program):
-    # Separate builds when PATH resolves the same tool name differently.
+def _executable_identity(program):
+    # Retain both the selected path and the file behind it.
     executable = program if os.path.isabs(program) else shutil.which(program)
     if not executable:
-        return "", ""
-    path = os.path.abspath(executable)
-    return path, os.path.realpath(path)
+        return "", "", ""
+    path = str(Path(executable).absolute())
+    real_path = os.path.realpath(path)
+    try:
+        stat = os.stat(real_path)
+    except OSError:
+        return path, real_path, ""
+    identity = f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
+    return path, real_path, identity
 
 
-def _cython_build_tool_paths(name):
+def _build_environment(*tools):
+    """Keep the caller's tool lookup when running from the build directory."""
+    env = os.environ.copy()
+    path = env.get("PATH")
+    if path:
+        # Preserve traversal through symlinks in PATH entries containing "..".
+        env["PATH"] = os.pathsep.join(
+            entry if os.path.isabs(entry) else str(Path(entry).absolute()) for entry in path.split(os.pathsep)
+        )
+    for name in tools:
+        try:
+            command = shlex.split(env.get(name, ""))
+        except ValueError:
+            # Let the build subprocess report malformed tool overrides.
+            continue
+        if command and os.path.dirname(command[0]) and not os.path.isabs(command[0]):
+            command[0] = Path(command[0]).absolute().as_posix()
+            env[name] = shlex.join(command)
+    return env
+
+
+def _cython_build_tool_identity(name):
     command = os.environ.get(name, sysconfig.get_config_var(name))
     try:
         arguments = shlex.split(command or "")
     except ValueError:
         # The build subprocess still interprets and reports its own options.
-        return "", ""
-    return _executable_paths(arguments[0]) if arguments else ("", "")
+        return "", "", ""
+    return _executable_identity(arguments[0]) if arguments else ("", "", "")
 
 
 def _native():
@@ -171,7 +200,7 @@ def _native():
     digest = hashlib.sha256(builder.read_bytes())
     digest.update((root / "_kernels.py").read_bytes())
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    compiler_env = ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "ARCHFLAGS", "LDSHARED")
+    compiler_env = ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "ARCHFLAGS", "LDSHARED", *_MACOS_BUILD_ENV)
     # Co-installed distributions load extensions in separate Python package namespaces.
     for value in (
         __package__,
@@ -182,8 +211,8 @@ def _native():
         version("Cython"),
         version("setuptools"),
         *(os.getenv(key, "") for key in compiler_env),
-        *_cython_build_tool_paths("CC"),
-        *_cython_build_tool_paths("LDSHARED"),
+        *_cython_build_tool_identity("CC"),
+        *_cython_build_tool_identity("LDSHARED"),
     ):
         digest.update(b"\0" + value.encode())
     cache = Path.home() / ".cache" / "tokenicer" / "jit" / digest.hexdigest()
@@ -195,6 +224,7 @@ def _native():
                 result = subprocess.run(
                     _builder_command(builder, dependencies=("Cython", "setuptools")),
                     cwd=build,
+                    env=_build_environment("CC", "LDSHARED"),
                     check=False,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
@@ -254,7 +284,8 @@ def _native_digest():
         sysconfig.get_platform(),
         os.getenv("CC", ""),
         os.getenv("CFLAGS", ""),
-        *_executable_paths(compiler),
+        *(os.getenv(key, "") for key in _MACOS_BUILD_ENV),
+        *_executable_identity(compiler),
     ):
         digest.update(b"\0" + value.encode())
     return digest.hexdigest()
@@ -271,10 +302,9 @@ def _build_native():
             with tempfile.TemporaryDirectory(dir=cache) as build:
                 output = Path(build) / target.name
                 result = subprocess.run(
-                    _builder_command(
-                        builder, "--output", str(output), dependencies=("pcre",)
-                    ),
+                    _builder_command(builder, "--output", str(output), dependencies=("pcre",)),
                     cwd=build,
+                    env=_build_environment("CC"),
                     check=False,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,

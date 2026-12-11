@@ -17,6 +17,7 @@
 - Match Jinja rounding, iterable filters, type tests, namespace initialization, and chat loop validation.
 - Validate single-token input types, accept integer index objects when decoding token bytes, and round-trip configured special IDs outside the native 32-bit range.
 - Invalidate cached native and Cython builds when `PATH` resolves a different compiler or linker.
+- Resolve relative JIT tool paths from the caller's working directory and include macOS toolchain settings and executable updates in build cache keys.
 
 - Ship the changelog, documentation linked by the README, and native-engine diagrams in the source distribution.
 - Prefer versioned tokenizer graphs over sibling vocabularies and model files. Preserve saved Split and Replace behavior, including unknown symbols in sparse BPE vocabularies.
