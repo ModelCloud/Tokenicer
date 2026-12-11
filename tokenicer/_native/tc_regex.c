@@ -99,6 +99,8 @@ int tc_regex_for_each(const tc_regex *regex, const uint8_t *subject,
                 break;
             }
             if (end <= start) {
+                /* Defensive: never spin if an ABI ever returns an empty match. */
+                offset = start + 1;
                 continue;
             }
             if (callback(context, start, end) != 0) {

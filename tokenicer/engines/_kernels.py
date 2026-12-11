@@ -1035,13 +1035,13 @@ class _BytePairs:
         if max(ranks.values()) < len(ranks):
             self.index = _BPEIndex(ranks, len(ranks))
         self.ranks = array("I", [0xffffffff]) * 65536
+        for i in range(256):
+            self.singles[i] = ranks.get(bytes((i,)), -1)
         if self.index is not None:
             # Allocate a third-byte row only for prefixes present in the vocabulary.
             self.rows = array("i", [-1]) * 65536
             triples = array("i")
             empty_row = array("i", [-1]) * 256
-            for i in range(256):
-                self.singles[i] = ranks.get(bytes((i,)), -1)
         for token, rank in ranks.items():
             if len(token) == 2:
                 self.ranks[token[0] * 256 + token[1]] = rank
@@ -1069,6 +1069,8 @@ class _BytePairs:
         if size == 2:
             return cython.cast(cython.int, self.ranks[raw[0] * 256 + raw[1]])
         if size == 3:
+            if self.index is None:
+                return -1
             row = self.rows[raw[0] * 256 + raw[1]]
             return self.triples[row + raw[2]] if row >= 0 else -1
         return self.index.lookup(raw, size)

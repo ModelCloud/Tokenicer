@@ -11,13 +11,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 from .engines.config import RuntimeConfig
-from .engines.sentencepiece import SentencePieceProcessor
+from .engines.sentencepiece import (
+    ModelProto,
+    SentencePieceProcessor,
+)
 from .engines.tiktoken import Encoding
 from .engines.wordpiece import WordPieceProcessor
 
@@ -89,6 +93,8 @@ def _apply_normalizer(text: str, node: Any) -> str:
             pattern = step.get("pattern") or {}
             if "String" in pattern:
                 text = text.replace(pattern["String"], str(step.get("content", "")))
+            elif "Regex" in pattern:
+                text = re.sub(str(pattern["Regex"]), str(step.get("content", "")), text)
             else:
                 raise ValueError(f"Tokenicer: unsupported Replace normalizer: {step}")
         elif kind in ("BertNormalizer", "Precompiled", "ByteLevel"):
@@ -120,6 +126,18 @@ def _pre_tokenizer_pattern(node: Any) -> str | None:
     return None
 
 
+def _pre_tokenizer_split(node: Any) -> dict[str, Any] | None:
+    if not isinstance(node, dict):
+        return None
+    if node.get("type") == "Sequence":
+        for child in node.get("pretokenizers", []):
+            found = _pre_tokenizer_split(child)
+            if found is not None:
+                return found
+        return None
+    return node if node.get("type") == "Split" else None
+
+
 def _special_tokens(graph: dict[str, Any], config: dict[str, Any]) -> dict[str, int]:
     special: dict[str, int] = {}
     for entry in graph.get("added_tokens", []):
@@ -137,7 +155,10 @@ def _special_tokens(graph: dict[str, Any], config: dict[str, Any]) -> dict[str, 
         value = config.get(field)
         content = value.get("content") if isinstance(value, dict) else value
         if isinstance(content, str) and content:
-            special.setdefault(content, int(config.get(f"{field}_id", -1)))
+            token_id = config.get(f"{field}_id", -1)
+            if isinstance(token_id, bool) or not isinstance(token_id, int):
+                token_id = -1
+            special.setdefault(content, token_id)
     return {token: token_id for token, token_id in special.items() if token_id >= 0}
 
 
@@ -154,6 +175,12 @@ def _bpe_encoding(
     if pattern is None:
         raise ValueError(
             "Tokenicer: tokenizer.json has no usable pre-tokenizer pattern"
+        )
+    split = _pre_tokenizer_split(graph.get("pre_tokenizer"))
+    split_mode = "none"
+    if split is not None and not split.get("invert", False):
+        split_mode = (
+            "isolated" if split.get("behavior", "Isolated") != "Removed" else "removed"
         )
 
     token_ids: dict[bytes, int] = {}
@@ -175,6 +202,11 @@ def _bpe_encoding(
         merge_ranks.setdefault(merged, 256 + index)
     for raw in token_ids:
         merge_ranks.setdefault(raw, 256 + len(merges) + len(merge_ranks))
+    # A merge whose result is not in the vocabulary cannot be emitted by the
+    # reference BPE model either; drop it instead of keying a missing id.
+    merge_ranks = {
+        token: rank for token, rank in merge_ranks.items() if token in token_ids
+    }
 
     return Encoding(
         name,
@@ -183,6 +215,102 @@ def _bpe_encoding(
         token_ids=token_ids,
         special_tokens=_special_tokens(graph, config),
         runtime=runtime,
+        split_mode=split_mode,
+    )
+
+
+def _sentencepiece_bpe_encoding(
+    graph: dict[str, Any],
+    config: dict[str, Any],
+    runtime: RuntimeConfig,
+) -> SentencePieceProcessor:
+    """Rebuild a SentencePiece BPE model from a ``tokenizer.json`` graph.
+
+    Some checkpoints ship only ``tokenizer.json`` for a SentencePiece BPE
+    vocabulary (no ``tokenizer.model``).  The pieces, merge order, and byte
+    fallback are all present in the graph, so they can be projected onto the
+    SentencePiece protobuf the engine already reads.
+    """
+    model = graph.get("model") or {}
+    vocab: dict[str, int] = {
+        str(token): int(index) for token, index in (model.get("vocab") or {}).items()
+    }
+    if not vocab:
+        raise ValueError(
+            "Tokenicer: SentencePiece BPE tokenizer.json has no vocabulary"
+        )
+    merges = model.get("merges") or []
+    merge_rank: dict[str, int] = {}
+    for index, merge in enumerate(merges):
+        parts = merge if isinstance(merge, list) else str(merge).split(" ")
+        if len(parts) == 2:
+            merge_rank.setdefault(str(parts[0]) + str(parts[1]), index)
+
+    max_id = max(vocab.values())
+    tokens: list[str | None] = [None] * (max_id + 1)
+    for token, token_id in vocab.items():
+        tokens[token_id] = token
+    for index, token in enumerate(tokens):
+        if token is None:
+            tokens[index] = f"<unused_{index}>"
+
+    proto = ModelProto()
+    trainer = proto.trainer_spec
+    trainer.model_type = 2  # BPE
+    trainer.byte_fallback = bool(model.get("byte_fallback"))
+    unk_token = str(model.get("unk_token") or "<unk>")
+    trainer.unk_id = vocab.get(unk_token, 0)
+    trainer.unk_surface = "\u2047"
+
+    special = _special_tokens(graph, config)
+    special_ids = set(special.values())
+    byte_fallback = bool(model.get("byte_fallback"))
+    last_rank = len(merges) + 1
+    for token_id, token in enumerate(tokens):
+        piece = proto.pieces.add()
+        piece.piece = token
+        if (
+            byte_fallback
+            and len(token) == 6
+            and token.startswith("<0x")
+            and token.endswith(">")
+        ):
+            piece.type = 6  # BYTE
+            piece.score = 0.0
+        elif token_id in special_ids:
+            piece.type = 3  # CONTROL
+            piece.score = 0.0
+        else:
+            piece.type = 1  # NORMAL
+            piece.score = -float(merge_rank.get(token, last_rank))
+
+    normalizer = graph.get("normalizer") or {}
+    normalizers = (
+        normalizer.get("normalizers", [])
+        if normalizer.get("type") == "Sequence"
+        else [normalizer]
+    )
+    prepend = any(
+        step.get("type") == "Prepend" and str(step.get("prepend", "")) == "\u2581"
+        for step in normalizers
+        if isinstance(step, dict)
+    )
+    pre_tokenizer = graph.get("pre_tokenizer") or {}
+    metaspace = pre_tokenizer
+    if isinstance(pre_tokenizer, dict) and pre_tokenizer.get("type") == "Sequence":
+        for child in pre_tokenizer.get("pretokenizers", []):
+            if isinstance(child, dict) and child.get("type") == "Metaspace":
+                metaspace = child
+                break
+    if isinstance(metaspace, dict) and metaspace.get("type") == "Metaspace":
+        prepend = prepend or metaspace.get("prepend_scheme", "always") == "always"
+
+    spec = proto.normalizer_spec
+    spec.escape_whitespaces = True
+    spec.add_dummy_prefix = prepend
+    spec.remove_extra_whitespaces = False
+    return SentencePieceProcessor(
+        model_proto=proto.SerializeToString(), runtime=runtime
     )
 
 
@@ -455,12 +583,17 @@ class LeanTokenizer:
         return result
 
     def apply_chat_template(self, messages: Iterable[dict[str, Any]], **kwargs) -> str:
-        from .chat_asset import load_chat_template
+        from .chat_asset import compile_chat_template, load_chat_template
 
         template_file = self.config.get("chat_template")
         if not isinstance(template_file, str):
-            raise ValueError("Tokenicer: checkpoint does not declare a chat template")
-        template = load_chat_template(template_file)
+            raise TypeError("Tokenicer: checkpoint does not declare a chat template")
+        path = Path(template_file)
+        if path.suffix == ".jinja" and path.is_file():
+            template = load_chat_template(template_file)
+        else:
+            # ``tokenizer_config.json`` stores the Jinja source inline.
+            template = compile_chat_template(template_file)
         return template.render(list(messages), **kwargs)
 
 
@@ -535,17 +668,25 @@ def load(
     if (
         model_file is not None
         and model_file.is_file()
-        and (model_type != "BPE" or pattern is None)
+        and (model_type != "BPE" or pattern is None or model.get("byte_fallback"))
     ):
-        backend = SentencePieceProcessor(
-            model_file=model_file, runtime=runtime
-        )
+        backend = SentencePieceProcessor(model_file=model_file, runtime=runtime)
         if json_vocab:
             backend = _RemappedSentencePiece(backend, json_vocab)
         normalizer = None
     elif model_type == "BPE":
-        backend = _bpe_encoding(graph, config, label, runtime)
-        normalizer = graph.get("normalizer")
+        split_node = _pre_tokenizer_split(graph.get("pre_tokenizer"))
+        string_split = split_node is not None and "String" in (
+            split_node.get("pattern") or {}
+        )
+        if any("\u2581" in token for token in json_vocab) and (
+            pattern is None or string_split
+        ):
+            backend = _sentencepiece_bpe_encoding(graph, config, runtime)
+            normalizer = None
+        else:
+            backend = _bpe_encoding(graph, config, label, runtime)
+            normalizer = graph.get("normalizer")
     elif model_type == "WordPiece":
         backend = _wordpiece_encoding(graph, config, label)
         normalizer = None
@@ -554,9 +695,7 @@ def load(
             raise ValueError(
                 "Tokenicer: Unigram tokenizer.json requires tokenizer.model"
             )
-        backend = SentencePieceProcessor(
-            model_file=model_file, runtime=runtime
-        )
+        backend = SentencePieceProcessor(model_file=model_file, runtime=runtime)
         if json_vocab:
             backend = _RemappedSentencePiece(backend, json_vocab)
         normalizer = None

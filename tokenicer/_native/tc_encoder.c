@@ -152,7 +152,33 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
             encoder->max_id = token_ids[i];
         }
     }
+    /*
+     * A vocabulary id of UINT32_MAX makes max_id + 1 wrap to zero, which
+     * would allocate an empty decode table and then write past it.  Reject it
+     * instead of trusting the caller's id range.
+     */
+    if (encoder->max_id == UINT32_MAX ||
+        (size_t)encoder->max_id + 1 > (size_t)-1 / sizeof(uint64_t)) {
+        if (errbuf && errcap) {
+            snprintf(errbuf, errcap, "token id is too large");
+        }
+        tc_encoder_free(encoder);
+        return NULL;
+    }
+    /*
+     * Ids are normally dense (0..count-1).  A sparse id far beyond the
+     * vocabulary size would make the dense decode table enormous, so cap it
+     * instead of letting a crafted graph trigger a multi-gigabyte memset.
+     */
+    if ((size_t)encoder->max_id + 1 > (size_t)count * 16 + 4096) {
+        if (errbuf && errcap) {
+            snprintf(errbuf, errcap, "token id is too large");
+        }
+        tc_encoder_free(encoder);
+        return NULL;
+    }
     {
+        size_t id_count = (size_t)encoder->max_id + 1;
         uint32_t max_span = 0;
         for (uint32_t i = 0; i < count; i++) {
             uint32_t span = offsets[i + 1] - offsets[i];
@@ -163,28 +189,26 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
         encoder->dec_packed =
             blob_length < (1u << 24) && max_span < 256u;
         if (encoder->dec_packed) {
-            encoder->dec32 = (uint32_t *)malloc(
-                (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
+            encoder->dec32 =
+                (uint32_t *)malloc(id_count * sizeof(uint32_t));
             if (encoder->dec32 == NULL) {
                 tc_encoder_free(encoder);
                 return NULL;
             }
-            memset(encoder->dec32, 0xff,
-                   (size_t)(encoder->max_id + 1) * sizeof(uint32_t));
+            memset(encoder->dec32, 0xff, id_count * sizeof(uint32_t));
             for (uint32_t i = 0; i < count; i++) {
                 encoder->dec32[token_ids[i]] =
                     ((uint32_t)(offsets[i + 1] - offsets[i]) << 24) |
                     offsets[i];
             }
         } else {
-            encoder->dec64 = (uint64_t *)malloc(
-                (size_t)(encoder->max_id + 1) * sizeof(uint64_t));
+            encoder->dec64 =
+                (uint64_t *)malloc(id_count * sizeof(uint64_t));
             if (encoder->dec64 == NULL) {
                 tc_encoder_free(encoder);
                 return NULL;
             }
-            memset(encoder->dec64, 0xff,
-                   (size_t)(encoder->max_id + 1) * sizeof(uint64_t));
+            memset(encoder->dec64, 0xff, id_count * sizeof(uint64_t));
             for (uint32_t i = 0; i < count; i++) {
                 encoder->dec64[token_ids[i]] =
                     ((uint64_t)offsets[i] << 32) |
