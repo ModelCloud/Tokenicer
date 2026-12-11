@@ -2248,6 +2248,45 @@ def test_saved_bytelevel_bpe_matches_raw_specials_first(tmp_path, raw, normalize
         ]
 
 
+@pytest.mark.parametrize("custom_decoder", [False, True])
+def test_saved_wordpiece_decode_matches_normalized_special_filter(
+    tmp_path, custom_decoder
+):
+    vocab = {"[UNK]": 0, "hello": 1, "<A>": 2, "##é": 3, "[TAG]": 4}
+    reference = Tokenizer(models.WordPiece(vocab))
+    reference.normalizer = normalizers.BertNormalizer(strip_accents=False)
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    decoder = decoders.WordPiece()
+    reference.decoder = (
+        decoders.Sequence([decoder, decoders.Replace("é", "ê")])
+        if custom_decoder
+        else decoder
+    )
+    reference.add_special_tokens(
+        [
+            AddedToken("<A>", normalized=True, special=True),
+            AddedToken("[TAG]", normalized=False, special=True),
+        ]
+    )
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load(path)
+
+    texts = ["", " ", "helloé <A> [TAG]", "helloé <a>", "hello <É>", "你好 <A>"]
+    ids_batch = [row.ids for row in reference.encode_batch(texts)]
+    assert actual(texts)["input_ids"] == ids_batch
+    for ids in ids_batch:
+        for skip in (True, False):
+            assert actual.decode(ids, skip_special_tokens=skip) == reference.decode(
+                ids, skip_special_tokens=skip
+            )
+
+    (tmp_path / "tokenizer_config.json").write_text(
+        '{"mask_token": "<A>"}', encoding="utf-8"
+    )
+    assert load(path).decode([2], skip_special_tokens=True) == ""
+
+
 def test_saved_bytelevel_bpe_matches_normalized_added_specials(tmp_path):
     from tokenicer.lean import _BYTE_ENCODER
 

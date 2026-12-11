@@ -145,9 +145,11 @@ current messages, configuration, and keyword arguments.
   normalization and boundary rules. Eligible vocabulary-only BERT checkpoints
   build an equivalent content pipeline on demand for non-ASCII input.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
-  the continuation prefix on the first decoded token. Vocabulary-only BERT
-  uses the serialized backend for ordinary added tokens, IDs outside the base
-  vocabulary, and matching flags such as `normalized`, `single_word`, `lstrip`,
+  the continuation prefix on the first decoded token. With a serialized
+  WordPiece graph, the saved decoder applies its own skip-special rules to
+  normalized added tokens. Explicit checkpoint special roles still apply.
+  Vocabulary-only BERT uses the serialized backend for ordinary added tokens,
+  IDs outside the base vocabulary, and matching flags such as `normalized`, `single_word`, `lstrip`,
   and `rstrip` in `added_tokens_decoder` or named token descriptors for pieces
   in the base vocabulary. The backend preserves the checkpoint's declared IDs.
   The processor builds its ID-to-token lookup once when it loads the vocabulary.
