@@ -462,6 +462,9 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
     if (encoder == NULL || out == NULL || (length && text == NULL)) {
         return -1;
     }
+    if (length == 0) {
+        return 0;
+    }
     context.encoder = encoder;
     context.text = text;
     context.out = out;
@@ -867,6 +870,23 @@ done:
     return status;
 }
 
+/* Once workers have joined, the result no longer needs the byte-sized arena.
+ * Leave small or nearly full allocations alone and preserve a valid result
+ * even if the allocator cannot shrink it. */
+static void tc_batch_shrink_ids(tc_batch *out, size_t reserved) {
+    const size_t minimum_saving = (64u * 1024u) / sizeof(*out->ids);
+    size_t used = out->offsets[out->count];
+    uint32_t *packed;
+
+    if (used > reserved / 2 || reserved - used < minimum_saving) {
+        return;
+    }
+    packed = realloc(out->ids, (used == 0 ? 1 : used) * sizeof(*out->ids));
+    if (packed != NULL) {
+        out->ids = packed;
+    }
+}
+
 static int tc_auto_threads(size_t count, size_t total_bytes) {
     size_t average;
     int optimal;
@@ -956,6 +976,7 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
         status = tc_encode_batch_segmented(encoder, texts, lengths, count,
                                            total_bytes, threads, out);
         if (status == 0) {
+            tc_batch_shrink_ids(out, total_bytes);
             return 0;
         }
         if (status != -1) {
@@ -1006,6 +1027,7 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
             out->counts[index] = buffers[index].length;
         }
         tc_batch_compact(out);
+        tc_batch_shrink_ids(out, total_bytes);
     }
     free(buffers);
     if (status != 0) {

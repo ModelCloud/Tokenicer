@@ -35,6 +35,9 @@ _PROBE = textwrap.dedent(
     #define PY_SSIZE_T_CLEAN
     #include <Python.h>
     #include "tokenicer_abi.h"
+    #if defined(__APPLE__)
+    #include <malloc/malloc.h>
+    #endif
 
     static int append_ids(PyObject *list, const uint32_t *ids, size_t count) {
         size_t i;
@@ -445,6 +448,67 @@ _PROBE = textwrap.dedent(
         return Py_BuildValue("(iiii)", empty_ok, spare_ok, grow_ok, append_ok);
     }
 
+    static PyObject *probe_batch_storage(PyObject *self, PyObject *args) {
+        const uint8_t vocabulary[] = "abcdefghijklmnopABCDEFGHIJKLMNOP";
+        const uint32_t offsets[] = {0, 16, 32};
+        const uint32_t ranks[] = {0, 1};
+        const uint32_t ids[] = {7, 13};
+        PyObject *capsule;
+        const char *document;
+        Py_ssize_t length;
+        int threads, null_empty;
+        tokenicer_batch batch = {0};
+        size_t used_bytes = 0, allocated_bytes = 0;
+        int ordered = 0;
+
+        (void)self;
+        if (!PyArg_ParseTuple(args, "Oy#ii", &capsule, &document, &length,
+                              &threads, &null_empty)) {
+            return NULL;
+        }
+        const TokenicerApi *api = get_api(capsule);
+        if (api == NULL) {
+            return NULL;
+        }
+        tokenicer_encoder *encoder = api->create(
+            ".{16}", 5, vocabulary, sizeof(vocabulary) - 1, offsets, 2,
+            ranks, ids, NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
+            return NULL;
+        }
+        const uint8_t *texts[] = {
+            (const uint8_t *)document,
+            null_empty ? NULL : (const uint8_t *)"",
+            vocabulary + 16
+        };
+        const size_t lengths[] = {(size_t)length, 0, 16};
+        const size_t long_count = lengths[0] / 16;
+        int rc;
+        Py_BEGIN_ALLOW_THREADS
+        rc = api->encode_batch(encoder, texts, lengths, 3, threads, &batch);
+        if (rc == 0 && batch.count == 3 && batch.ids != NULL &&
+            batch.offsets != NULL && batch.counts != NULL &&
+            batch.offsets[0] == 0 && batch.offsets[1] == long_count &&
+            batch.offsets[2] == long_count && batch.offsets[3] == long_count + 1 &&
+            batch.counts[0] == long_count && batch.counts[1] == 0 &&
+            batch.counts[2] == 1 && batch.ids[long_count] == 13) {
+            ordered = 1;
+            for (size_t index = 0; index < long_count; index++) {
+                ordered = ordered && batch.ids[index] == 7;
+            }
+            used_bytes = batch.offsets[3] * sizeof(*batch.ids);
+    #if defined(__APPLE__)
+            allocated_bytes = malloc_size(batch.ids);
+    #endif
+        }
+        api->batch_free(&batch);
+        api->destroy(encoder);
+        Py_END_ALLOW_THREADS
+        return Py_BuildValue("(iiKK)", rc, ordered, (unsigned long long)used_bytes,
+                             (unsigned long long)allocated_bytes);
+    }
+
     static PyObject *probe_table(PyObject *self, PyObject *ignored) {
         PyObject *module = PyImport_ImportModule("tokenicer");
         PyObject *capsule;
@@ -483,6 +547,7 @@ _PROBE = textwrap.dedent(
         {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
         {"encode_rollback", probe_encode_rollback, METH_O, "buffer ownership on error"},
         {"table", probe_table, METH_NOARGS, "table completeness"},
+        {"batch_storage", probe_batch_storage, METH_VARARGS, "batch output ownership"},
         {"piece_encoder", probe_piece_encoder, METH_O, "create encoder"},
         {"piece", probe_piece, METH_VARARGS, "encode two pre-split pieces"},
         {NULL, NULL, 0, NULL},
@@ -638,6 +703,20 @@ def test_abi_roundtrip_matches_python_engine(probe):
 
 def test_abi_empty_batch_has_terminal_offset(probe):
     assert probe.roundtrip(tokenicer.abi(), ".", *_vocabulary(), [], 0) == ([], [], [])
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+@pytest.mark.parametrize("null_empty", [False, True])
+def test_abi_batch_owns_compact_ordered_storage(probe, threads, null_empty):
+    document = b"abcdefghijklmnop" * 131072
+    status, ordered, used, allocated = probe.batch_storage(
+        tokenicer.abi(), document, threads, null_empty
+    )
+    assert status == 0
+    assert ordered
+    assert used == 4 * (131072 + 1)
+    if sys.platform == "darwin":
+        assert used <= allocated < used * 2
 
 
 def test_abi_encodes_pre_split_pieces(probe):

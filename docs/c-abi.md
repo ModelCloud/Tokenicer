@@ -104,7 +104,11 @@ Rules the implementation guarantees:
 - On failure, `encode` preserves the buffer pointer, capacity, length and all IDs
   in the original length.
 - `encode_batch` zeroes `out` on failure. A successful empty batch has one
-  zero offset and no IDs or counts. Release it with `batch_free`.
+  zero offset and no IDs or counts. An empty item inside a batch can use a
+  NULL text pointer with length zero and retains its position in the result.
+  Large ID allocations are shrunk when the compact result occupies at most
+  half the working storage and can save at least 64 KiB. Release the result
+  with `batch_free`.
 - `decode` never writes past `capacity`; `-3` means "grow and retry".
 - Every allocation is owned by exactly one handle and released by the matching
   free function.
