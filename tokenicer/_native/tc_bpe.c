@@ -388,6 +388,7 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
     tc_heap heap;
     size_t i;
     size_t written;
+    size_t first_pair = 0;
     uint32_t exact;
     int allocated = 0;
 
@@ -424,6 +425,25 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
         return tc_bpe_encode_short(table, piece, length, out, out_len);
     }
     if (length > 64) {
+        /* No merge can start if none of the adjacent byte pairs is ranked. */
+        while (first_pair + 1 < length &&
+               table->pair[((uint32_t)piece[first_pair] << 8) |
+                           piece[first_pair + 1]] == TC_NO_INDEX) {
+            first_pair++;
+        }
+        if (first_pair + 1 == length) {
+            for (i = 0; i < length; i++) {
+                uint32_t index = table->single[piece[i]];
+                if (index == TC_NO_INDEX) {
+                    tc_bpe_set_missing(piece + i, 1);
+                    return -2;
+                }
+                out[i] = table->token_ids[index];
+            }
+            *out_len = length;
+            return 0;
+        }
+
         nodes = (tc_node *)malloc(length * sizeof(tc_node));
         entries =
             (tc_heap_entry *)malloc((3 * length + 8) * sizeof(tc_heap_entry));
@@ -450,7 +470,7 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
     heap.items = entries;
     heap.size = 0;
     heap.capacity = 3 * length + 8;
-    for (i = 0; i + 1 < length; i++) {
+    for (i = first_pair; i + 1 < length; i++) {
         uint32_t index;
         if (tc_rank_span(table, piece + i, 2, &index)) {
             uint32_t rank = table->ranks[index];

@@ -6,6 +6,7 @@
 - Require CPython 3.10 or newer at import.
 - Remove the unused Moses and RoFormer installation extras.
 
+- Emit byte IDs directly for long native BPE pieces with no initial merge candidates.
 - Keep segmented encoding parallel beyond 1 MiB with compact match metadata and one shared output buffer.
 - Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.
 - Match checkpoint BPE splits, added-token options, unknown-token rules, whole-piece lookup, and decoder stages. Preserve WordPiece added-token rules and BERT Unicode normalization.

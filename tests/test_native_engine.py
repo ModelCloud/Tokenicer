@@ -1075,3 +1075,22 @@ def test_fast_pretokenizer_matches_pcre(pattern):
     for text in texts:
         expected = _reference_encode(text, pattern, ranks)
         assert encoding.encode_ordinary(text) == expected, text
+
+
+def test_native_long_piece_with_late_or_no_merge_candidates():
+    encoding = Encoding(
+        "sparse-merge",
+        pat_str=r"\S+",
+        mergeable_ranks={b"a": 0, b"z": 1, b"zz": 2, b"zzz": 3},
+        special_tokens={},
+    )
+    encoder = encoding._native_encoder
+    if encoder is None:
+        pytest.skip("native engine unavailable")
+
+    prefix = b"a" * 65536
+    assert encoder.encode_single_piece(prefix) == [0] * len(prefix)
+    assert encoder.encode_single_piece(prefix + b"zzz") == [0] * len(prefix) + [3]
+    with pytest.raises(KeyError) as error:
+        encoder.encode_single_piece(prefix + b"x")
+    assert error.value.args == (b"x",)

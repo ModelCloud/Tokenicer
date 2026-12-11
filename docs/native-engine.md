@@ -34,6 +34,9 @@ extension and then load it.
 
 ## Design
 
+Long pieces with no ranked adjacent byte pair emit byte token IDs without
+allocating a merge heap or linked-list nodes.
+
 Rank-based BPE emits the vocabulary ID of an exact pre-tokenized piece before
 considering merges, as tiktoken does. Serialized BPE graphs enter this engine
 only when the loader verifies that the flattened ranks preserve their declared
