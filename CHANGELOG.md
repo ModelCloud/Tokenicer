@@ -100,7 +100,7 @@
 - Scan special tokens in Unicode text with UTF-8 byte offsets to avoid rescanning the subject prefix for every match.
 - Require PyPcre 0.8.0 so native BPE works on macOS with a PCRE2 build that lacks JIT support.
 - Require `tokenizers` 0.23.3 or a later 0.23 release on Python 3.14 and newer for free-threaded wheel compatibility.
-- Document CPython 3.14 as the free-threaded installation baseline.
+- Document tested free-threaded CPython 3.14 installs and dependency build limitations on 3.13t and 3.15t.
 
 - Refresh the README with the Token Fold banner and add the matching WebP logo.
 - Release cached native Python token IDs when the encoder is destroyed, including allocations that lose concurrent publication.
