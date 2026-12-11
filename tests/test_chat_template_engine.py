@@ -676,3 +676,30 @@ def test_chat_first_consumes_one_filtered_result(expression):
 )
 def test_chat_tests_accept_unparenthesized_argument(source, expected):
     assert Template(source).render(options={"divisor": 3}) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ (' <b> '|safe).strip()|e }}", "<b>"),
+        ("{{ ('α<b>'|safe).lstrip('α')|e }}", "<b>"),
+        ("{{ ('<b>α'|safe).rstrip('α')|e }}", "<b>"),
+        ("{{ ('<İ>'|safe).lower()|e }}", "<i̇>"),
+        ("{{ ('é <a>'|safe).upper()|e }}", "É <A>"),
+        ("{{ ('é <a>'|safe).title()|e }}", "É <A>"),
+        ("{{ ('é <a>'|safe).capitalize()|e }}", "É <a>"),
+        ("{{ ('<i> <b>'|safe).split(maxsplit=1)|first|e }}", "<i>"),
+        ("{{ ('<i>α<b>'|safe).rsplit(sep='α')|last|e }}", "<b>"),
+        ("{{ ('<'|safe).join(['a','<b>'])|e }}", "a<&lt;b&gt;"),
+        ("{{ ('<'|safe).join(['<i>'|safe,'é <b>'])|e }}", "<i><é &lt;b&gt;"),
+        ("{{ ('<a>{name}'|safe).replace('{name}','<b>')|e }}", "<a>&lt;b&gt;"),
+        ("{{ ('<a>xx'|safe).replace('x','<b>'|safe,1)|e }}", "<a><b>x"),
+        ("{{ ('<a>'|e).replace('a', 'é &').upper()|e }}", "&LT;É &AMP;&GT;"),
+        ("{{ ('<'|safe).join(['a','<b>'])|length }}", "11"),
+        ("{{ ('<a>'|safe).find('a') }} {{ ('<a>'|safe).startswith('<') }}", "1 True"),
+        ("{{ ('<a>'|safe)|replace('a','<b>')|e }}", "&lt;&lt;b&gt;&gt;"),
+        ("{{ ['a','<b>']|join('<'|safe)|e }}", "a&lt;&lt;b&gt;"),
+    ],
+)
+def test_chat_safe_text_methods(source, expected):
+    assert Template(source).render() == expected

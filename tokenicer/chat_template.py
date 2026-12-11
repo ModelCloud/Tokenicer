@@ -166,7 +166,27 @@ class _BoundMethod:
         self.name = name
 
     def __call__(self, *args, **kwargs):
-        return getattr(self.obj, self.name)(*args, **kwargs)
+        obj, name = self.obj, self.name
+        if type(obj) is not _SafeText:
+            return getattr(obj, name)(*args, **kwargs)
+        if name == "join":
+            return obj._join_escaped(*args, **kwargs)
+        if name == "replace":
+            return obj._replace_escaped(*args, **kwargs)
+        result = getattr(obj, name)(*args, **kwargs)
+        if name in ("split", "rsplit"):
+            return [_SafeText(item) for item in result]
+        if name in (
+            "strip",
+            "lstrip",
+            "rstrip",
+            "lower",
+            "upper",
+            "title",
+            "capitalize",
+        ):
+            return _SafeText(result)
+        return result
 
 
 class _Namespace(dict):
@@ -181,6 +201,12 @@ class _SafeText(str):
 
     def __getitem__(self, key):
         return _SafeText(super().__getitem__(key))
+
+    def _join_escaped(self, items, /):
+        return _SafeText(str.join(self, map(_filter_escape, items)))
+
+    def _replace_escaped(self, old, new, count=-1, /):
+        return _SafeText(str.replace(self, old, _filter_escape(new), count))
 
 
 _STRING_METHODS = frozenset(
