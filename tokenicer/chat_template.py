@@ -274,11 +274,13 @@ def _get_item(obj, key):
     kind = type(obj)
     if kind is _Loop and type(key) in (str, _SafeText):
         return obj.get(key)
-    if kind not in (dict, _Namespace, list, tuple, str, _SafeText):
+    if kind not in (dict, _Namespace, list, tuple, str, _SafeText, range):
         return UNDEFINED
     try:
         return obj[key]
     except (KeyError, IndexError, TypeError):
+        if type(key) in (str, _SafeText):
+            return _get_attr(obj, key)
         return UNDEFINED
 
 
@@ -416,10 +418,16 @@ def _lex(source):
                 continue
             if char.isdigit():
                 begin = pos
+                dotted_index = tokens[-1] == ("op", ".")
                 while pos < size and source[pos].isdigit():
                     pos += 1
+                if dotted_index and not source[begin:pos].isascii():
+                    raise Unsupported("expected ASCII digits for a dotted index")
                 is_float = (
-                    pos + 1 < size and source[pos] == "." and source[pos + 1].isdigit()
+                    not dotted_index
+                    and pos + 1 < size
+                    and source[pos] == "."
+                    and source[pos + 1].isdigit()
                 )
                 if is_float:
                     pos += 1
@@ -595,10 +603,13 @@ class _Parser:
         while True:
             if self.accept("op", "."):
                 token = self.peek()
-                if token[0] != "name":
-                    raise Unsupported("expected attribute name")
+                if token[0] == "name":
+                    node = ("attr", node, token[1])
+                elif token[0] == "int":
+                    node = ("item", node, ("const", token[1]))
+                else:
+                    raise Unsupported("expected attribute name or integer index")
                 self.pos += 1
-                node = ("attr", node, token[1])
                 continue
             if self.accept("op", "["):
                 node = self.subscript(node)
@@ -912,8 +923,7 @@ def _attribute_path(attribute):
         return ()
     if isinstance(attribute, str):
         return tuple(
-            int(part) if part.isascii() and part.isdigit() else part
-            for part in attribute.split(".")
+            int(part) if part.isdigit() else part for part in attribute.split(".")
         )
     return (attribute,)
 
@@ -921,8 +931,6 @@ def _attribute_path(attribute):
 def _attribute_value(value, path, default=UNDEFINED):
     for part in path:
         item = _get_item(value, part)
-        if item is UNDEFINED and isinstance(part, str):
-            item = _get_attr(value, part)
         value = default if item is UNDEFINED else item
     return value
 
@@ -1082,9 +1090,18 @@ def _filter_extreme(operation, value, case_sensitive=False, attribute=None):
     return operation(value, key=key, default=UNDEFINED)
 
 
+def _preserve_safe_text(value, result):
+    return _SafeText(result) if type(value) is _SafeText else result
+
+
+def _filter_transform_text(value, transform, *args):
+    text = _to_text(value)
+    return _preserve_safe_text(text, transform(text, *args))
+
+
 def _filter_reverse(value):
     if isinstance(value, str):
-        return value[::-1]
+        return _preserve_safe_text(value, value[::-1])
     try:
         return list(reversed(value))
     except TypeError:
@@ -1105,30 +1122,32 @@ def _filter_escape(value):
 
 def _filter_indent(value, width=4, first=False, blank=False):
     indentation = width if isinstance(width, str) else " " * width
-    lines = (_to_text(value) + "\n").splitlines()
-    return "\n".join(
+    text = _to_text(value)
+    lines = (text + "\n").splitlines()
+    result = "\n".join(
         indentation + line
         if (index or first) and (line or blank or not index)
         else line
         for index, line in enumerate(lines)
     )
+    return _preserve_safe_text(text, result)
 
 
 _FILTERS = {
     "tojson": _filter_tojson,
     "default": _filter_default,
     "d": _filter_default,
-    "trim": lambda value: _to_text(value).strip(),
+    "trim": lambda value, chars=None: _filter_transform_text(value, str.strip, chars),
     "length": lambda value: 0 if value is UNDEFINED else len(value),
     "count": lambda value: 0 if value is UNDEFINED else len(value),
     "string": _to_text,
     "safe": lambda value: _SafeText(_to_text(value)),
     "e": _filter_escape,
     "escape": _filter_escape,
-    "upper": lambda value: _to_text(value).upper(),
-    "lower": lambda value: _to_text(value).lower(),
+    "upper": lambda value: _filter_transform_text(value, str.upper),
+    "lower": lambda value: _filter_transform_text(value, str.lower),
     "title": _filter_title,
-    "capitalize": lambda value: _to_text(value).capitalize(),
+    "capitalize": lambda value: _filter_transform_text(value, str.capitalize),
     "replace": _filter_replace,
     "join": _filter_join,
     "first": lambda value: (

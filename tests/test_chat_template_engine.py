@@ -555,3 +555,45 @@ def test_chat_lstrip_blocks_uses_unicode_indentation(source, expected):
 )
 def test_chat_replace_coerces_values_like_jinja(source, expected):
     assert Template(source).render() == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ ['é','到'].0 }}", "é"),
+        ("{{ [['é','到']].0.1 }}", "到"),
+        ("{{ items.0.label }}", "é"),
+        ("{{ {'0':'string key'}.0|default('none') }}", "none"),
+        ("{{ range(5)[2] }} {{ range(5)[-2] }} {{ range(5).2 }}", "2 3 2"),
+        ("{{ items|map(attribute='names.١')|join(',') }}", "Ω,Σ"),
+        ("{{ items|map(attribute='names.0')|join(',') }}", "é,ί"),
+        ("{{ [{'names':[1,2]},{'names':[1,5]}]|sum(attribute='names.١') }}", "7"),
+        (
+            "{{ [{'names':[1,2]},{'names':[0,5]}]"
+            "|sort(attribute='names.٠')|map(attribute='names.١')|join }}",
+            "52",
+        ),
+        ("{{ {'a':1}['items']()|list }}", "[('a', 1)]"),
+        ("{{ {'items':'key'}['items'] }}", "key"),
+        ("{{ '…é…'|trim('…') }} {{ '…θ…'|trim(chars='…') }}", "é θ"),
+    ],
+)
+def test_chat_numeric_indices_and_unicode_filter_selectors(source, expected):
+    items = [{"label": "é", "names": ["é", "Ω"]}, {"label": "θ", "names": ["ί", "Σ"]}]
+    assert Template(source).render(items=items) == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ '<é>'|safe|upper|escape }}", "<É>"),
+        ("{{ '<É>'|safe|lower|escape }}", "<é>"),
+        ("{{ '<é>'|safe|capitalize|escape }}", "<é>"),
+        ("{{ ' <é> '|safe|trim|escape }}", "<é>"),
+        ("{{ '<é>'|safe|reverse|escape }}", ">é<"),
+        ("{{ '<é>\\na'|safe|indent(2)|escape }}", "<é>\n  a"),
+        ("{{ '<é>'|upper|escape }}", "&lt;É&gt;"),
+    ],
+)
+def test_chat_text_filters_preserve_safe_input_when_jinja_does(source, expected):
+    assert Template(source).render() == expected

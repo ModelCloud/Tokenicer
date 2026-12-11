@@ -3280,3 +3280,20 @@ def test_local_chat_extra_options_keep_precedence_over_cached_compiler(tmp_path)
     )
     assert render_chat(tokenizer, messages, compile=compiler) == "<s>:0:0:hi"
     assert len(compilations) == 1
+
+
+def test_dotted_chat_prompt_matches_cached_compiler_and_direct_encode(tmp_path):
+    from tokenicer import encode_chat, render_chat
+    from tokenicer.chat_template import Template
+
+    _write_checkpoint(tmp_path)
+    (tmp_path / "chat_template.jinja").write_text(
+        "{{ messages.0.content|trim('…') }}", encoding="utf-8"
+    )
+    tokenizer = load(tmp_path)
+    messages = [{"role": "user", "content": "…ab…"}]
+    assert render_chat(tokenizer, messages) == "ab"
+    assert render_chat(tokenizer, messages, compile=Template) == "ab"
+    assert encode_chat(tokenizer, messages, compile=Template, special_tokens=False) == (
+        tokenizer.encode("ab", special_tokens=False)
+    )
