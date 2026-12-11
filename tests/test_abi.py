@@ -10,6 +10,7 @@ third-party extension is expected to consume it.
 from __future__ import annotations
 
 import array
+import os
 import shutil
 import subprocess
 import sys
@@ -449,8 +450,10 @@ _PROBE = textwrap.dedent(
     }
 
     static PyObject *probe_batch_storage(PyObject *self, PyObject *args) {
-        const uint8_t vocabulary[] = "abcdefghijklmnopABCDEFGHIJKLMNOP";
-        const uint32_t offsets[] = {0, 16, 32};
+        enum { token_length = 8192 };
+        uint8_t vocabulary[2 * token_length];
+        const char pattern[] = ".{8192}";
+        const uint32_t offsets[] = {0, token_length, 2 * token_length};
         const uint32_t ranks[] = {0, 1};
         const uint32_t ids[] = {7, 13};
         PyObject *capsule;
@@ -470,8 +473,10 @@ _PROBE = textwrap.dedent(
         if (api == NULL) {
             return NULL;
         }
+        memset(vocabulary, 'a', token_length);
+        memset(vocabulary + token_length, 'A', token_length);
         tokenicer_encoder *encoder = api->create(
-            ".{16}", 5, vocabulary, sizeof(vocabulary) - 1, offsets, 2,
+            pattern, sizeof(pattern) - 1, vocabulary, sizeof(vocabulary), offsets, 2,
             ranks, ids, NULL, 0);
         if (encoder == NULL) {
             PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
@@ -480,10 +485,10 @@ _PROBE = textwrap.dedent(
         const uint8_t *texts[] = {
             (const uint8_t *)document,
             null_empty ? NULL : (const uint8_t *)"",
-            vocabulary + 16
+            vocabulary + token_length
         };
-        const size_t lengths[] = {(size_t)length, 0, 16};
-        const size_t long_count = lengths[0] / 16;
+        const size_t lengths[] = {(size_t)length, 0, token_length};
+        const size_t long_count = lengths[0] / token_length;
         int rc;
         Py_BEGIN_ALLOW_THREADS
         rc = api->encode_batch(encoder, texts, lengths, 3, threads, &batch);
@@ -507,6 +512,67 @@ _PROBE = textwrap.dedent(
         Py_END_ALLOW_THREADS
         return Py_BuildValue("(iiKK)", rc, ordered, (unsigned long long)used_bytes,
                              (unsigned long long)allocated_bytes);
+    }
+
+    static PyObject *probe_batch_work(PyObject *self, PyObject *args) {
+        uint8_t token[256];
+        const uint32_t offsets[] = {0, sizeof(token)};
+        const uint32_t rank = 0, id = 7;
+        PyObject *capsule;
+        const char *document;
+        Py_ssize_t length;
+        int rows;
+        int valid = 0;
+        tokenicer_batch batch = {0};
+
+        (void)self;
+        if (!PyArg_ParseTuple(args, "Oy#i", &capsule, &document, &length, &rows)) {
+            return NULL;
+        }
+        const TokenicerApi *api = get_api(capsule);
+        if (api == NULL) {
+            return NULL;
+        }
+        if (rows <= 0) {
+            PyErr_SetString(PyExc_ValueError, "batch must have rows");
+            return NULL;
+        }
+        const uint8_t **texts = calloc((size_t)rows, sizeof(*texts));
+        size_t *lengths = calloc((size_t)rows, sizeof(*lengths));
+        if (texts == NULL || lengths == NULL) {
+            free(texts);
+            free(lengths);
+            return PyErr_NoMemory();
+        }
+        memset(token, 'a', sizeof(token));
+        texts[rows / 2] = length > 0 ? (const uint8_t *)document : NULL;
+        lengths[rows / 2] = (size_t)length;
+        size_t total = (size_t)length / sizeof(token);
+        Py_BEGIN_ALLOW_THREADS
+        tokenicer_encoder *encoder = api->create(
+            ".{256}", 6, token, sizeof(token), offsets, 1, &rank, &id, NULL, 0);
+        if (encoder != NULL &&
+            api->encode_batch(encoder, texts, lengths, (size_t)rows, 8, &batch) == 0 &&
+            batch.count == (size_t)rows && batch.offsets != NULL &&
+            batch.counts != NULL && (total == 0 || batch.ids != NULL)) {
+            size_t cursor = 0;
+            valid = 1;
+            for (int index = 0; index < rows; index++) {
+                size_t count = index == rows / 2 ? total : 0;
+                valid = valid && batch.offsets[index] == cursor && batch.counts[index] == count;
+                cursor += count;
+            }
+            valid = valid && batch.offsets[rows] == total;
+            for (size_t index = 0; valid && index < total; index++) {
+                valid = batch.ids[index] == id;
+            }
+        }
+        api->batch_free(&batch);
+        api->destroy(encoder);
+        Py_END_ALLOW_THREADS
+        free(texts);
+        free(lengths);
+        return PyBool_FromLong(valid);
     }
 
     static PyObject *probe_table(PyObject *self, PyObject *ignored) {
@@ -548,6 +614,7 @@ _PROBE = textwrap.dedent(
         {"encode_rollback", probe_encode_rollback, METH_O, "buffer ownership on error"},
         {"table", probe_table, METH_NOARGS, "table completeness"},
         {"batch_storage", probe_batch_storage, METH_VARARGS, "batch output ownership"},
+        {"batch_work", probe_batch_work, METH_VARARGS, "batch worker selection"},
         {"piece_encoder", probe_piece_encoder, METH_O, "create encoder"},
         {"piece", probe_piece, METH_VARARGS, "encode two pre-split pieces"},
         {NULL, NULL, 0, NULL},
@@ -708,15 +775,64 @@ def test_abi_empty_batch_has_terminal_offset(probe):
 @pytest.mark.parametrize("threads", [1, 4])
 @pytest.mark.parametrize("null_empty", [False, True])
 def test_abi_batch_owns_compact_ordered_storage(probe, threads, null_empty):
-    document = b"abcdefghijklmnop" * 131072
+    # Keep the arena large without thousands of regex callbacks on PyPcre 0.8.
+    document = b"a" * (8192 * 256)
     status, ordered, used, allocated = probe.batch_storage(
         tokenicer.abi(), document, threads, null_empty
     )
     assert status == 0
     assert ordered
-    assert used == 4 * (131072 + 1)
+    assert used == 4 * (256 + 1)
     if sys.platform == "darwin":
         assert used <= allocated < used * 2
+
+
+@pytest.mark.parametrize("shape", ["empty", "padded"])
+@pytest.mark.skipif(
+    sys.platform not in {"darwin", "linux"}, reason="needs native thread accounting"
+)
+def test_empty_abi_rows_do_not_inflate_worker_selection(probe, shape):
+    script = textwrap.dedent(
+        """
+        import os
+        import subprocess
+        import sys
+
+        import _tokenicer_abi_probe as probe
+        import tokenicer
+
+        def native_threads():
+            if sys.platform == "linux":
+                return len(os.listdir("/proc/self/task"))
+            command = ["ps", "-M", "-p", str(os.getpid())]
+            return len(subprocess.check_output(command, timeout=5).splitlines()) - 1
+
+        capsule = tokenicer.abi()
+        if sys.argv[1] == "empty":
+            before = native_threads()
+            assert probe.batch_work(capsule, b"", 128)
+            assert native_threads() == before
+        else:
+            document = b"a" * (512 * 1024)
+            assert probe.batch_work(capsule, document, 1)
+            before = native_threads()
+            assert probe.batch_work(capsule, document, 16)
+            assert native_threads() == before
+        """
+    )
+    root = Path(__file__).resolve().parent.parent
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join((str(Path(probe.__file__).parent), str(root)))
+    result = subprocess.run(
+        [sys.executable, "-c", script, shape],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_abi_encodes_pre_split_pieces(probe):

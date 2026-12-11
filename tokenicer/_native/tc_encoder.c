@@ -785,7 +785,7 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
                                      const uint8_t *const *texts,
                                      const size_t *lengths, size_t count,
                                      size_t total_bytes, int threads,
-                                     tc_batch *out) {
+                                     int plan_threads, tc_batch *out) {
     tc_segmented_batch context = {.error = {.lock = ATOMIC_FLAG_INIT}};
     size_t total_runs = 0;
     size_t write = 0;
@@ -811,15 +811,17 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
         goto done;
     }
     for (doc = 0; doc < count; doc++) {
-        context.run_offsets[doc + 1] = context.run_offsets[doc] +
-                                        lengths[doc] / context.pieces_per_run + 1;
+        context.run_offsets[doc + 1] = context.run_offsets[doc];
+        if (lengths[doc] != 0) {
+            context.run_offsets[doc + 1] += lengths[doc] / context.pieces_per_run + 1;
+        }
     }
     context.runs = (tc_run *)calloc(context.run_offsets[count], sizeof(tc_run));
     if (context.runs == NULL) {
         goto done;
     }
 
-    (void)tc_parallel_for(count, threads, tc_plan_document, &context,
+    (void)tc_parallel_for(count, plan_threads, tc_plan_document, &context,
                           &context.status);
     if (atomic_load_explicit(&context.status, memory_order_relaxed) != 0) {
         goto done;
@@ -920,6 +922,7 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
                     tc_batch *out) {
     tc_buffer *buffers = NULL;
     size_t total_bytes = 0;
+    size_t nonempty = 0;
     size_t index;
     int status = 0;
 
@@ -946,6 +949,7 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
             return -1;
         }
         total_bytes += lengths[index];
+        nonempty += lengths[index] != 0;
     }
 
     out->ids =
@@ -956,24 +960,26 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
         tc_batch_free(out);
         return -1;
     }
+    out->count = count;
+    if (nonempty == 0) {
+        return 0;
+    }
     for (index = 0; index < count; index++) {
         out->offsets[index + 1] = out->offsets[index] + lengths[index];
     }
-    out->count = count;
 
     if (threads <= 0) {
-        threads = tc_auto_threads(count, total_bytes);
+        threads = tc_auto_threads(nonempty, total_bytes);
     }
 
     /*
-     * Few large documents cannot fill the pool by document alone.  The
-     * piece-run split uses the full fan-out, so test it before clamping the
-     * worker count to the item count.
+     * Empty rows have no matching work. Limit document planning by useful
+     * rows and leave the requested fan-out available for piece runs.
      */
-    if (threads >= 2 && count <= 8 && (size_t)threads > count &&
-        total_bytes / count >= 65536) {
+    if (threads >= 2 && nonempty <= 8 && (size_t)threads > nonempty &&
+        total_bytes / nonempty >= 65536) {
         status = tc_encode_batch_segmented(encoder, texts, lengths, count,
-                                           total_bytes, threads, out);
+                                           total_bytes, threads, (int)nonempty, out);
         if (status == 0) {
             tc_batch_shrink_ids(out, total_bytes);
             return 0;
@@ -991,8 +997,8 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
             out->offsets[index + 1] = out->offsets[index] + lengths[index];
         }
     }
-    if (threads > (int)count) {
-        threads = (int)count;
+    if ((size_t)threads > nonempty) {
+        threads = (int)nonempty;
     }
 
     buffers = (tc_buffer *)calloc(count, sizeof(*buffers));

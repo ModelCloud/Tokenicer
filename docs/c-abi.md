@@ -83,7 +83,9 @@ api->batch_free(&batch);
 reported by `default_threads` (at most eight). `threads=1` runs inline. A
 larger explicit value limits the total number of participants in that batch,
 including the caller. The process-wide pool grows on demand and reuses its
-workers across batches.
+workers across batches. Empty rows keep their positions and do not count
+toward useful matching work. A batch containing only empty rows returns
+without starting or expanding the worker pool.
 
 ## Contract
 
