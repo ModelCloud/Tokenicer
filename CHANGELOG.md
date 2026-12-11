@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - Grow the native BPE piece cache under pressure and retain warm entries across batches of medium and large documents.
 - Reduce shared Python integer reference-count contention during concurrent encoding on free-threaded CPython.
