@@ -191,8 +191,11 @@ Unsupported normalizers, pre-tokenizers, or model types raise a descriptive
 
 Standalone and checkpoint-local serialized graphs, including WordLevel, use
 the same checkpoint interface for batching and chat. Legacy Qwen2 and Dream
-vocab/merge layouts also use this interface. A saved graph takes precedence
-over a sibling `vocab.txt`. The serialized engine applies its saved boundary
+vocab/merge layouts also use this interface. Qwen2 checkpoints with named
+special tokens already in the vocabulary and no `added_tokens.json` can omit
+`added_tokens_decoder`. A saved graph takes precedence over a sibling
+`vocab.txt`. An empty graph raises `ValueError` with the graph path.
+The serialized engine applies its saved boundary
 and composed post-processors once, after call-time content truncation.
 Truncation reserves room for each copy of the input in a repeated template.
 The input slots still apply when special-token insertion is disabled.

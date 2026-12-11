@@ -1432,6 +1432,8 @@ def load(
         and config.get("tokenizer_class") in ("BertTokenizer", "BertTokenizerFast")
     )
     graph = _parse_json_object(content, graph_path) if content is not None else {}
+    if content is not None and not graph:
+        raise ValueError(f"Tokenicer: {graph_path} must contain a tokenizer model")
     model = graph.get("model") or {}
     model_type = model.get("type")
     if model_type is None:
@@ -1467,7 +1469,7 @@ def load(
         model_file is not None
         and model_file.is_file()
         and (
-            (not graph and not prefer_wordpiece)
+            (content is None and not prefer_wordpiece)
             or (
                 model_type == "BPE"
                 and "version" not in graph

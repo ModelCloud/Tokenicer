@@ -1792,6 +1792,19 @@ def _write_sentencepiece_model(path, tokens):
     path.write_bytes(proto.SerializeToString())
 
 
+def test_empty_graph_does_not_fall_back_to_sibling_model(tmp_path):
+    _write_sentencepiece_model(tmp_path / "spiece.model", ["a"])
+    assert load(tmp_path).encode("a") == [1]
+
+    graph_path = tmp_path / "tokenizer.json"
+    graph_path.write_text("{}", encoding="utf-8")
+    for path in (tmp_path, graph_path):
+        with pytest.raises(ValueError) as error:
+            load(path)
+        assert str(graph_path) in str(error.value)
+        assert "model" in str(error.value).lower()
+
+
 @pytest.mark.parametrize(
     "tokenizer_class", ["BertTokenizer", "BertTokenizerFast", None]
 )
@@ -2153,6 +2166,35 @@ def test_legacy_qwen_assets_keep_checkpoint_facade(tmp_path):
     assert tokenizer(["a", "aa"], padding=True)["input_ids"] == [[0, 2], [0, 0]]
     assert tokenizer.decode([2, 0], skip_special_tokens=True) == "a"
     assert tokenizer.apply_chat_template([{"role": "user", "content": "a"}]) == "a"
+
+
+@pytest.mark.parametrize("tokenizer_class", ["Qwen2Tokenizer", "Qwen2TokenizerFast"])
+def test_legacy_qwen_named_tokens_need_no_empty_declaration_map(
+    tmp_path, tokenizer_class
+):
+    vocab = {"a": 0, "b": 1, "ab": 2, "<|endoftext|>": 3}
+    (tmp_path / "vocab.json").write_text(json.dumps(vocab), encoding="utf-8")
+    (tmp_path / "merges.txt").write_text("#version: 0.2\na b\n", encoding="utf-8")
+    config = {
+        "tokenizer_class": tokenizer_class,
+        "eos_token": "<|endoftext|>",
+        "unk_token": "<|endoftext|>",
+        "pad_token": "<|endoftext|>",
+    }
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(config), encoding="utf-8"
+    )
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    reference.add_special_tokens(["<|endoftext|>"])
+    tokenizer = load(tmp_path)
+    ids = reference.encode("ab<|endoftext|>").ids
+    assert tokenizer.encode("ab<|endoftext|>") == ids == [2, 3]
+    assert tokenizer.decode(ids, skip_special_tokens=True) == "ab"
+    assert tokenizer(["a", "ab b"], padding=True)["input_ids"] == [[0, 3], [2, 1]]
+
+    (tmp_path / "added_tokens.json").write_text('{"<tag>": 4}', encoding="utf-8")
+    with pytest.raises(ValueError, match="added_tokens_decoder"):
+        load(tmp_path)
 
 
 @pytest.mark.parametrize(

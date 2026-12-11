@@ -366,14 +366,24 @@ def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
 
     vocab = _local_file(vocab_file)
     merges = _local_file(merges_file)
-    config = json.loads(_local_file(tokenizer_config_file).read_bytes())
+    config_path = _local_file(tokenizer_config_file)
+    config = json.loads(config_path.read_bytes())
     if (
         not isinstance(config, dict)
         or config.get("tokenizer_class") not in _QWEN_BPE_TOKENIZER_CLASSES
-        or not isinstance(config.get("added_tokens_decoder"), dict)
     ):
-        raise ValueError("Tokenicer: expected Qwen2-compatible BPE tokenizer settings and added token IDs")
+        raise ValueError("Tokenicer: expected Qwen2-compatible BPE tokenizer settings")
     dream = config["tokenizer_class"] == "DreamTokenizer"
+    has_declarations = "added_tokens_decoder" in config
+    declarations = config.get("added_tokens_decoder", {})
+    if not isinstance(declarations, dict) or (dream and not has_declarations):
+        raise ValueError("Tokenicer: expected Qwen2-compatible BPE added token IDs")
+    if not has_declarations:
+        legacy_added = config_path.with_name("added_tokens.json")
+        if legacy_added.is_file():
+            raise ValueError(
+                f"Tokenicer: declare the IDs from {legacy_added} in added_tokens_decoder"
+            )
     prefix = config.get("add_prefix_space")
     if prefix is None:
         prefix = False
@@ -397,7 +407,9 @@ def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
     named_specials = _named_special_tokens(config)
     # The Dream reference omits only named specials during decode. Its other
     # marked tokens still round trip literally while remaining single tokens.
-    for token_id, fields in sorted(config["added_tokens_decoder"].items(), key=lambda entry: int(entry[0])):
+    for token_id, fields in sorted(
+        declarations.items(), key=lambda entry: int(entry[0])
+    ):
         token = fields["content"]
         special = token in named_specials or (not dream and fields.get("special", False))
         entry = AddedToken(**(fields | {"special": special}))
@@ -405,7 +417,8 @@ def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
         add([entry])
         if backend.token_to_id(token) != int(token_id):
             raise ValueError(f"Tokenicer: added token {token!r} does not occupy ID {token_id}")
-    for token in sorted(named_specials - {fields["content"] for fields in config["added_tokens_decoder"].values()}):
+    declared_pieces = {fields["content"] for fields in declarations.values()}
+    for token in sorted(named_specials - declared_pieces):
         if backend.token_to_id(token) is None:
             raise ValueError(f"Tokenicer: named special token {token!r} is missing from the BPE assets")
         backend.add_special_tokens([AddedToken(token, normalized=False, special=True)])
