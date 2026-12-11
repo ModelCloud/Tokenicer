@@ -88,7 +88,7 @@ class _SerializedTokenizer:
         # Keep at most one copy before executing the full post-processor.
         row_length = len(row)
         content_length = row_length // max(self._input_copies, 1)
-        if only_second and content_length > content_limit:
+        if only_second and 0 < content_limit < content_length:
             raise ValueError("Truncation error: Second sequence not provided")
         if self._fixed_special_count is not None:
             return list(self._input_template)

@@ -32,6 +32,7 @@
 - Prefer versioned tokenizer graphs over sibling vocabularies and model files. Preserve saved Split and Replace behavior, including unknown symbols in sparse BPE vocabularies.
 - Apply serialized post-processors once and preserve repeated or empty input slots with special tokens disabled.
 - Preserve all boundary tokens emitted by composed post-processors when truncating a checkpoint batch.
+- Honor zero content budgets with the saved `only_second` strategy.
 - Honor configured padding precedence, infer pad IDs for vocabulary-only WordPiece and standalone SentencePiece, and preserve fixed-width empty NumPy batches.
 - Use the graph’s fixed padding width when `padding="max_length"` has no call-time or model limit.
 - Validate explicit batch lengths and preserve unsigned NumPy lengths during left truncation.

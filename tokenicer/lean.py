@@ -1218,7 +1218,7 @@ class LeanTokenizer:
                 limit = self._content_limit(truncation_length)
                 keep = slice(-limit, None) if side == "left" and limit else slice(limit)
                 content = self._encode_content_batch(batch)
-                if only_second and any(len(ids) > limit for ids in content):
+                if limit and only_second and any(len(ids) > limit for ids in content):
                     raise ValueError("Truncation error: Second sequence not provided")
                 rows = [self._add_boundary_tokens(ids[keep]) for ids in content]
         elif self._serialized_post_processor:
