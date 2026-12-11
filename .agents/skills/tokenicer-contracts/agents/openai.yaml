@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tokenicer Contracts"
+  short_description: "ABI, GIL=0, memory, and accuracy rules"
+  default_prompt: "Use $tokenicer-contracts before changing the native engine, the C ABI, a public Python signature, or a model family's tokenization."

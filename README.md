@@ -86,6 +86,7 @@ templates. See [checkpoint loading](docs/lean-loading.md).
 - [Native GIL-free BPE engine](docs/native-engine.md)
 - [C ABI for other extensions](docs/c-abi.md)
 - [Checkpoint loading](docs/lean-loading.md)
+- [Contracts: ABI reachability, GIL=0, memory safety, accuracy](docs/contracts.md)
 - [Changelog](CHANGELOG.md) and [published releases](https://github.com/ModelCloud/Tokenicer/releases)
 
 ## Load a serialized tokenizer graph

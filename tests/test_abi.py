@@ -298,9 +298,31 @@ _PROBE = textwrap.dedent(
         return result;
     }
 
+    static PyObject *probe_table(PyObject *self, PyObject *args) {
+        PyObject *capsule;
+        const TokenicerApi *api;
+
+        (void)self;
+        if (!PyArg_ParseTuple(args, "O", &capsule)) {
+            return NULL;
+        }
+        api = get_api(capsule);
+        if (api == NULL) {
+            return NULL;
+        }
+        /* Contract 1: every advertised capability must be callable. */
+        return Py_BuildValue(
+            "(iiiiiiiiii)", api->version, api->create != NULL,
+            api->destroy != NULL, api->encode != NULL,
+            api->encode_batch != NULL, api->decode != NULL,
+            api->buffer_free != NULL, api->batch_free != NULL,
+            api->max_id != NULL, api->default_threads != NULL);
+    }
+
     static PyMethodDef methods[] = {
         {"roundtrip", probe_roundtrip, METH_VARARGS, "encode/decode via ABI"},
         {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
+        {"table", probe_table, METH_VARARGS, "table completeness"},
         {NULL, NULL, 0, NULL},
     };
 
@@ -419,3 +441,27 @@ def test_abi_rejects_invalid_arguments(probe):
     assert freed == 1
     assert max_id == 0
     assert unknown_id == -2
+
+
+def test_abi_header_and_module_versions_match():
+    """Contract 1: the published header and the live table agree on the version."""
+    import re
+
+    header = (
+        Path(__file__).resolve().parent.parent
+        / "tokenicer"
+        / "include"
+        / "tokenicer_abi.h"
+    )
+    match = re.search(
+        r"#define\s+TOKENICER_ABI_VERSION\s+(\d+)", header.read_text(encoding="utf-8")
+    )
+    assert match is not None
+    assert int(match.group(1)) == native(EngineConfig()).abi_version()
+
+
+def test_abi_table_is_complete(probe):
+    """Contract 1: every advertised capability is present and callable."""
+    version, *present = probe.table(tokenicer.abi())
+    assert version == native(EngineConfig()).abi_version()
+    assert all(present), present
