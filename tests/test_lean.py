@@ -161,6 +161,47 @@ def test_lean_resolves_named_bpe_boundary_tokens(tmp_path, monkeypatch):
     assert tokenizer.decode([4, 2, 5], skip_special_tokens=True) == "ab"
 
 
+@pytest.mark.parametrize(
+    ("normalizer_kind", "text"),
+    [
+        ("absent", "Hi Hï 中文!"),
+        ("bert-with-han", "Hi 中文!"),
+        ("bert-without-han", "Hi 中文!"),
+        ("nfc", "Hi e\u0301 中文!"),
+    ],
+)
+def test_wordpiece_checkpoint_normalization_matches_serialized_graph(
+    tmp_path, normalizer_kind, text
+):
+    from tokenizers import Tokenizer, models, normalizers, pre_tokenizers
+
+    vocab = {
+        "[UNK]": 0,
+        "Hi": 1,
+        "hi": 2,
+        "Hï": 3,
+        "中文": 4,
+        "中": 5,
+        "文": 6,
+        "!": 7,
+        "é": 8,
+    }
+    reference = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    if normalizer_kind.startswith("bert"):
+        reference.normalizer = normalizers.BertNormalizer(
+            handle_chinese_chars=(normalizer_kind == "bert-with-han")
+        )
+    elif normalizer_kind == "nfc":
+        reference.normalizer = normalizers.NFC()
+
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    tokenizer = load(path)
+
+    assert tokenizer.encode(text) == reference.encode(text).ids
+
+
 def test_lean_load_accepts_a_tokenizer_json_file(tmp_path):
     _write_checkpoint(tmp_path)
     from_directory = load(tmp_path)

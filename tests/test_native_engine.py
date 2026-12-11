@@ -6,7 +6,11 @@ from __future__ import annotations
 
 import os
 import random
+import shutil
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pcre
 import pytest
@@ -232,11 +236,113 @@ def test_batch_reuses_pool_threads():
     assert len(os.listdir("/proc/self/task")) == before
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("cc") is None,
+    reason="needs a POSIX C compiler",
+)
+def test_warmed_pool_respects_per_batch_threads(tmp_path):
+    source = tmp_path / "pool_probe.c"
+    source.write_text(
+        """
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <time.h>
+#include "tc_parallel.h"
+
+static _Atomic int active, peak, completed, failed;
+
+static void work(void *context, size_t index) {
+    struct timespec delay = {0, 1000000};
+    int current = atomic_fetch_add(&active, 1) + 1;
+    int prior = atomic_load(&peak);
+
+    while (current > prior &&
+           !atomic_compare_exchange_weak(&peak, &prior, current)) {
+    }
+    nanosleep(&delay, NULL);
+    atomic_fetch_sub(&active, 1);
+    atomic_fetch_add(&completed, 1);
+}
+
+int main(void) {
+    if (tc_parallel_for(128, 8, work, NULL, &failed) != 0 ||
+        atomic_load(&completed) != 128 || atomic_load(&peak) < 2) {
+        return 1;
+    }
+    atomic_store(&peak, 0);
+    atomic_store(&completed, 0);
+    if (tc_parallel_for(128, 2, work, NULL, &failed) != 0 ||
+        atomic_load(&completed) != 128) {
+        return 2;
+    }
+    printf("%d\\n", atomic_load(&peak));
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    native_dir = Path(__file__).resolve().parents[1] / "tokenicer" / "_native"
+    executable = tmp_path / "pool_probe"
+    subprocess.run(
+        [
+            "cc",
+            "-std=c11",
+            "-pthread",
+            "-I",
+            str(native_dir),
+            str(source),
+            str(native_dir / "tc_parallel.c"),
+            "-o",
+            str(executable),
+        ],
+        check=True,
+        timeout=30,
+    )
+    result = subprocess.check_output([str(executable)], text=True, timeout=10)
+    assert 1 <= int(result) <= 2
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "sched_getaffinity") or not os.path.isdir("/proc/self/task"),
+    reason="needs Linux affinity and /proc task accounting",
+)
+def test_automatic_batch_respects_cpu_affinity():
+    if (os.cpu_count() or 1) == 1:
+        pytest.skip("needs multiple logical CPUs")
+    # A fresh process avoids an already warmed pool or cached default.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"""
+import os
+from tokenicer.engines import Encoding
+
+os.sched_setaffinity(0, {{min(os.sched_getaffinity(0))}})
+encoder = Encoding(
+    "automatic-budget", pat_str={QWEN_PATTERN!r},
+    mergeable_ranks={{bytes([i]): i for i in range(256)}}, special_tokens={{}},
+)
+assert encoder._native_encoder is not None
+before = len(os.listdir("/proc/self/task"))
+for size in (8192, 32768):
+    text = "a " * (size // 2)
+    texts = [text] * 32
+    assert encoder.encode_ordinary_batch(texts) == [list(text.encode())] * 32
+    after = len(os.listdir("/proc/self/task"))
+    assert after == before, (size, before, after)
+""",
+        ],
+        check=True,
+        timeout=30,
+    )
+
+
 def test_concurrent_batch_calls_are_thread_safe():
     ranks = {bytes([value]): value for value in range(256)}
     encoding = Encoding(
         "concurrent-batch",
-        pat_str=r"\p{L}+|\s+",
+        pat_str=QWEN_PATTERN,
         mergeable_ranks=ranks,
         special_tokens={},
         runtime=RuntimeConfig(threads=4),
@@ -244,11 +350,11 @@ def test_concurrent_batch_calls_are_thread_safe():
     texts = [f"batch {index} café 你好 😀 " * (index % 5) for index in range(200)]
     expected = [encoding.encode_ordinary(text) for text in texts]
 
-    def run(_):
-        return encoding.encode_ordinary_batch(texts)
+    def run(threads):
+        return encoding.encode_ordinary_batch(texts, threads=threads)
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for rows in pool.map(run, range(16)):
+        for rows in pool.map(run, [2, 4, 8, 4] * 4):
             assert rows == expected
 
 

@@ -3,6 +3,8 @@
 ## 0.0.31 (unreleased)
 
 - Resolve configured special token IDs from explicit IDs or checkpoint token names. Honor `max_length` when the lean batch call uses `padding="max_length"`.
+- Honor the batch thread limit even after a wider batch warms the native pool. Automatic native BPE fan-out stays within the default physical-core budget of up to eight threads.
+
 - Render checkpoint chat templates with Tokenicer's own engine (`tokenicer.chat_template`) instead of delegating to DataShoal or requiring Jinja2. It implements the Jinja2 subset the model families use, restricts attribute access to mapping keys, `loop`, and a method whitelist, and never calls a callable supplied in the context. 115 of 116 distinct templates in the local corpus render byte-for-byte identically to Jinja2; the last is an `{% include %}` stub that Jinja2 cannot render either. Compilation is ~10x faster than Jinja2 and rendering is at parity. The `chat` extra now only provides the optional Jinja2 fallback for templates outside the subset.
 - Use PyPcre for regular expressions in Tokenicer's Python and native code, tests, and tools.
 - Add the repository agent guide (`AGENTS.md`), the `$tokenicer-contracts` skill (`.agents/skills/tokenicer-contracts/`), and `docs/contracts.md`: the eight contracts for C ABI reachability, GIL=0 thread safety, memory safety, bounded retention, accuracy-first, release accuracy, model-scoped normalization, and the Hugging Face file-only boundary. Add `tests/test_abi.py` checks that the header and live table agree on the ABI version and that every advertised capability is present.
@@ -48,6 +50,7 @@
 - Split few-large-document batches at exact pre-tokenizer piece boundaries, encode contiguous piece runs in parallel, and concatenate in order. The 4 x 256 KiB batch drops from ~17 ms to ~9 ms, now faster than the Rust `tokenizers` 1.0rc batch path, with identical token ids.
 - Make the batch fan-out size-aware: small documents keep the 8-worker default, medium documents widen to 32 workers, and large documents keep several documents per worker so each thread-local piece cache stays warm. The 64 x 16 KiB batch drops from ~9 ms to ~8 ms and 16 x 64 KiB is now close to the Rust 1.0rc batch path.
 - PyPcre ABI 2 also caches up to four per-thread match states keyed by pattern id, so a thread serving several tokenizers no longer rebuilds match data and JIT stacks on every pattern switch.
+- Skip normalization for WordPiece graphs without a normalizer, respect the BERT normalizer’s Han character setting, and use the serialized backend for other normalizers.
 
 ## 0.0.29 (unreleased)
 

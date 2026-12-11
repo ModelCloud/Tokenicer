@@ -881,21 +881,9 @@ static int tc_auto_threads(size_t count, size_t total_bytes) {
     }
     average = total_bytes / count;
     optimal = tc_default_threads();
-    if (average >= 65536 && count <= 8) {
-        /* Few large documents: the piece-run split needs a wider pool. */
-        optimal = tc_default_threads();
-    } else if (average >= 32768) {
-        /* Each worker should keep several documents in its cache. */
-        optimal = count < 4 ? (int)count : 4;
-    } else if (average >= 8192) {
-        /* Medium documents: more workers win despite colder caches. */
-        int wide = tc_cpu_count();
-        if (wide > 32) {
-            wide = 32;
-        }
-        if (wide > optimal) {
-            optimal = wide;
-        }
+    if (average >= 32768 && !(average >= 65536 && count <= 8) && optimal > 4) {
+        /* Keep several large documents per worker unless splitting into runs. */
+        optimal = 4;
     }
     return optimal;
 }

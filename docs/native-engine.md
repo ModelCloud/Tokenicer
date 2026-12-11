@@ -62,11 +62,11 @@ keyword. Pass `runtime=RuntimeConfig(threads=N)` to an `Encoding`,
 `SentencePieceProcessor`, or `tokenicer.load(...)` to set the instance default;
 the per-call keyword overrides it. There is no environment-variable switch.
 
-`threads=0` (the default) selects the optimal count: the number of physical
-cores touched by the process' CPU affinity mask, capped at 8. SMT siblings are
-not counted, because the per-item regex and merge work is smaller than the
-cost of a second hyperthread. `threads=1` runs inline. Explicit values are
-honored up to the number of items.
+`threads=0` (the default) uses up to eight physical cores, counting each SMT
+core once. On Linux, the default is calculated from CPU affinity on first
+use. Native BPE may use fewer threads based on batch size and document length.
+`threads=1` runs inline. Each batch uses at most the requested number of
+threads, including the caller, even when the pool has more workers available.
 
 The C fan-out uses a process-wide worker pool. A batch registers a job and the
 calling thread also claims items, so small batches never pay for wake-ups and
