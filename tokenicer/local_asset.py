@@ -4,7 +4,6 @@
 """Load explicitly selected local tokenizer assets."""
 
 import json
-from math import prod
 from pathlib import Path
 
 from .chat_asset import load_chat_template
@@ -43,17 +42,6 @@ def normalize_legacy_metaspace(metadata):
     return pre or decoder
 
 
-def _input_copies(processor):
-    if not processor:
-        return 1
-    kind = processor.get("type")
-    if kind == "TemplateProcessing":
-        return sum("Sequence" in entry for entry in processor.get("single", []))
-    if kind == "Sequence":
-        return prod(_input_copies(child) for child in processor.get("processors", []))
-    return 1
-
-
 class _SerializedTokenizer:
     _input_copies = 1
     _input_template = None
@@ -70,23 +58,24 @@ class _SerializedTokenizer:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 
     def _encode_truncated(self, text: str, max_length: int, side: str) -> list[int]:
+        template = self._input_template
+        copies = 1 if template is None else template.count(None)
         available = max_length - self._backend.num_special_tokens_to_add(False)
         if available < 0:
             raise ValueError("max_length must fit the tokenizer's special tokens")
         row = self._backend.encode(text, add_special_tokens=False)
         # The backend already applies the input slots even with specials off.
         # Keep at most one copy before executing the full post-processor.
-        copies = max(self._input_copies, 1)
         row_length = len(row)
-        limit = min(available // copies, row_length // copies)
+        limit = min(available // max(copies, 1), row_length // max(self._input_copies, 1))
         if row_length > limit:
             row.truncate(limit, direction=side)
-        if self._input_template is not None:
+        if template is not None:
             # The public result only needs the primary window. Reprocessing a
             # repeated slot would combine the discarded overflow windows.
             content = row.ids
             result = []
-            for token in self._input_template:
+            for token in template:
                 result.extend(content if token is None else (token,))
             return result
         return self._backend.post_process(row).ids
@@ -104,12 +93,17 @@ def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
     if not apply_batch_defaults:
         backend.no_padding()
         backend.no_truncation()
-    copies = _input_copies(graph.get("post_processor"))
+    copies = 1
     input_template = None
-    if copies > 1 and not apply_batch_defaults:
-        # A one-token probe distinguishes copied slots from the processor's
-        # special IDs without duplicating its graph semantics.
+    processor = graph.get("post_processor") or {}
+    if not apply_batch_defaults and processor.get("type") in (
+        "Sequence",
+        "TemplateProcessing",
+    ):
+        # The two modes of a composed processor can emit different numbers of
+        # input slots. Measure both through the backend's saved processor.
         probe = Tokenizer(models.WordLevel({"_": 0}, unk_token="_")).encode("_")
+        copies = len(backend.post_process(probe, add_special_tokens=False))
         processed = backend.post_process(probe)
         input_template = tuple(
             token if special else None
@@ -118,6 +112,41 @@ def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
             )
         )
     return _SerializedTokenizer(backend, copies, input_template)
+
+
+def _load_wordpiece_unicode(processor):
+    """Build a serialized BERT content pipeline from an existing vocabulary."""
+    graph = {
+        "version": "1.0",
+        "normalizer": {
+            "type": "BertNormalizer",
+            "clean_text": processor.clean_text,
+            "handle_chinese_chars": processor.handle_chinese_chars,
+            "strip_accents": bool(processor.strip_accents),
+            "lowercase": processor.lowercase,
+        },
+        "pre_tokenizer": {"type": "BertPreTokenizer"},
+        "model": {
+            "type": "WordPiece",
+            "unk_token": processor.unk_token,
+            "continuing_subword_prefix": processor.prefix,
+            "max_input_chars_per_word": processor.max_input_chars_per_word,
+            "vocab": processor.vocab,
+        },
+        "added_tokens": [
+            {
+                "id": token_id,
+                "content": token,
+                "single_word": False,
+                "lstrip": False,
+                "rstrip": False,
+                "normalized": False,
+                "special": True,
+            }
+            for token, token_id in processor.special_tokens.items()
+        ],
+    }
+    return _load_serialized_graph(graph, apply_batch_defaults=False)
 
 
 def load_serialized(tokenizer_file):

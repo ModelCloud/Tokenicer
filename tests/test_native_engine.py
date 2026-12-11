@@ -1128,6 +1128,35 @@ LLAMA3_PATTERN = (
 )
 
 
+@pytest.mark.parametrize("pattern", [QWEN_PATTERN, LLAMA3_PATTERN])
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "native"])
+def test_known_patterns_use_unicode_white_space(pattern, jit):
+    ranks = {bytes([value]): value for value in range(256)}
+    ranks[" \u180e".encode()] = 256
+    ranks[" \u1680".encode()] = 257
+    encoding = Encoding(
+        "unicode-whitespace",
+        pat_str=pattern,
+        mergeable_ranks=ranks,
+        special_tokens={},
+        engine_config=EngineConfig(jit=jit),
+    )
+    assert (encoding._native_encoder is not None) == jit
+
+    # Rust's White_Space excludes U+180E (Mongolian vowel separator) and
+    # includes U+1680 (Ogham space mark). Only U+180E joins the optional
+    # ASCII space in the punctuation branch of the published patterns.
+    text = " \u180ea"
+    expected = [256, ord("a")]
+    assert encoding.encode_ordinary(text) == expected
+    ogham = " \u1680a"
+    assert encoding.encode_ordinary(ogham) == list(ogham.encode())
+    assert encoding.encode_ordinary_batch([text, text * 16384], threads=2) == [
+        expected,
+        expected * 16384,
+    ]
+
+
 @pytest.mark.parametrize("threads", [1, 2])
 def test_batch_repairs_surrogates_like_scalar_encode(threads):
     encoding = Encoding(

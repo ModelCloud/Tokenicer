@@ -5,6 +5,7 @@ import os
 import site
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -119,15 +120,44 @@ assert sys.flags.isolated
     )
 
 
-@pytest.mark.parametrize("free_threaded", [False, True])
+def test_cython_jit_cache_separates_linker_overrides(tmp_path, monkeypatch):
+    from tokenicer.engines import _jit
+
+    cache_dirs = []
+
+    def stop_before_compile(command, *, cwd, **kwargs):
+        cache_dirs.append(Path(cwd).parent)
+        return subprocess.CompletedProcess(command, 1, stdout="stop before compile")
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(_jit.subprocess, "run", stop_before_compile)
+
+    for linker in ("cc -shared", "clang -shared"):
+        monkeypatch.setenv("LDSHARED", linker)
+        with pytest.raises(RuntimeError, match="stop before compile"):
+            _jit._native()
+
+    assert cache_dirs[0] != cache_dirs[1]
+
+
+@pytest.mark.parametrize(
+    ("free_threaded", "debug_config", "has_debug_api", "suffix"),
+    [
+        (False, None, False, ""),
+        (True, 0, False, "t"),
+        (False, None, True, "_d"),
+        (False, 1, True, "_d"),
+        (True, 1, True, "t_d"),
+    ],
+    ids=["release", "free-threaded", "legacy-debug", "debug", "free-threaded-debug"],
+)
 def test_windows_native_link_uses_cpython_import_library(
-    tmp_path, monkeypatch, free_threaded
+    tmp_path, monkeypatch, free_threaded, debug_config, has_debug_api, suffix
 ):
     from tokenicer.engines import _native_build
 
     libs = tmp_path / "libs"
     libs.mkdir()
-    suffix = "t" if free_threaded else ""
     import_library = (
         libs / f"python{sys.version_info.major}{sys.version_info.minor}{suffix}.lib"
     )
@@ -135,10 +165,17 @@ def test_windows_native_link_uses_cpython_import_library(
     monkeypatch.setattr(_native_build, "_compiler", lambda: ["cc"])
     monkeypatch.setattr(_native_build.sys, "platform", "win32")
     monkeypatch.setattr(_native_build.sys, "base_prefix", str(tmp_path))
+    if has_debug_api:
+        monkeypatch.setattr(
+            _native_build.sys, "gettotalrefcount", lambda: 0, raising=False
+        )
+    else:
+        monkeypatch.delattr(_native_build.sys, "gettotalrefcount", raising=False)
+    config = {"Py_GIL_DISABLED": int(free_threaded), "Py_DEBUG": debug_config}
     monkeypatch.setattr(
         _native_build.sysconfig,
         "get_config_var",
-        lambda name: int(free_threaded) if name == "Py_GIL_DISABLED" else None,
+        config.get,
     )
     monkeypatch.setattr(
         _native_build.sysconfig, "get_paths", lambda: {"include": str(tmp_path)}
@@ -151,3 +188,4 @@ def test_windows_native_link_uses_cpython_import_library(
     assert "-Wl,-Bstatic" in command
     assert "-static-libgcc" in command
     assert ("-DPy_GIL_DISABLED=1" in command) is free_threaded
+    assert ("-DPy_DEBUG=1" in command) is suffix.endswith("_d")

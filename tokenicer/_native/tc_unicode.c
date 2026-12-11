@@ -53,20 +53,23 @@ struct tc_unicode_classifier {
     _Atomic uint32_t classes[TC_CLASS_CACHE_SIZE];
 };
 
-tc_unicode_classifier *tc_unicode_create(void) {
+tc_unicode_classifier *tc_unicode_create(int unicode_white_space) {
     /*
      * A fixed ASCII suffix turns the length of the match into its class.
      * Case-folded contraction letters must take precedence over general L.
      */
-    static const char pattern[] =
-        "\\A(?:(?i:d)x{11}|(?i:e)x{10}|(?i:l)x{9}|(?i:m)x{8}|"
-        "(?i:r)x{7}|(?i:s)x{6}|(?i:t)x{5}|(?i:v)x{4}|"
-        "\\p{L}x{3}|\\p{N}x{2}|\\sx|(?s:.))";
+#define TC_CLASS_PATTERN(ws) \
+    "\\A(?:(?i:d)x{11}|(?i:e)x{10}|(?i:l)x{9}|(?i:m)x{8}|" \
+    "(?i:r)x{7}|(?i:s)x{6}|(?i:t)x{5}|(?i:v)x{4}|" \
+    "\\p{L}x{3}|\\p{N}x{2}|" ws "x|(?s:.))"
+    const char *pattern = unicode_white_space ? TC_CLASS_PATTERN("\\p{White_Space}")
+                                             : TC_CLASS_PATTERN("\\s");
+#undef TC_CLASS_PATTERN
     tc_unicode_classifier *classifier = malloc(sizeof(*classifier));
     if (classifier == NULL) {
         return NULL;
     }
-    classifier->pattern = tc_regex_create(pattern, sizeof(pattern) - 1, NULL, 0);
+    classifier->pattern = tc_regex_create(pattern, strlen(pattern), NULL, 0);
     if (classifier->pattern == NULL) {
         free(classifier);
         return NULL;

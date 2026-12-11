@@ -32,10 +32,13 @@ auditable renderer with a hard boundary:
 | `{% if %} / {% elif %} / {% else %}` | |
 | `{% for %}` | tuple targets, `{% else %}`, filtered form, `break`/`continue` |
 | `{% set %}` | plain names and `namespace` attributes |
-| `{% macro %}` | positional and keyword arguments, defaults |
+| `{% macro %}` | positional and keyword arguments, defaults, lexical scope |
 | `{% generation %}` | renders its body |
 | `{# comment #}` | |
-| whitespace control | `{%-`, `-%}`, `trim_blocks`, `lstrip_blocks` |
+| whitespace control | opening `+` and `-`, closing `-`, closing `+` for blocks and comments, `trim_blocks`, `lstrip_blocks` |
+
+Quoted strings support Jinja escape sequences, including hexadecimal, octal,
+and Unicode character escapes.
 
 Operators: `or`, `and`, `not`, comparisons, `in` / `not in`, `is` tests, `~`,
 `+ - * / // % **`, conditional expressions.
@@ -45,6 +48,9 @@ Filters: `tojson`, `default`, `trim`, `length`, `string`, `safe`, `upper`,
 `int`, `float`, `abs`, `round`, `sum`, `min`, `max`, `reverse`, `sort`,
 `unique`, `items`, `dictsort`, `indent`, `selectattr`, `rejectattr`, `select`,
 `reject`, `map`.
+
+`dictsort` sorts case-insensitively by default and accepts `case_sensitive`,
+`by` (`"key"` or `"value"`), and `reverse`.
 
 Tests: `defined`, `undefined`, `none`, `string`, `number`, `integer`, `float`,
 `boolean`, `mapping`, `sequence`, `iterable`, `callable`, `true`, `false`,

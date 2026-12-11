@@ -28,7 +28,11 @@ from .engines.sentencepiece import (
 )
 from .engines.tiktoken import Encoding
 from .engines.wordpiece import WordPieceProcessor
-from .local_asset import _load_serialized_graph, _SerializedTokenizer
+from .local_asset import (
+    _load_serialized_graph,
+    _load_wordpiece_unicode,
+    _SerializedTokenizer,
+)
 
 _GPT2_PATTERN = (
     r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"
@@ -172,6 +176,7 @@ _SPECIAL_TOKEN_FIELDS = (
     "cls_token",
     "mask_token",
 )
+_BERT_PAD_TOKEN = "[PAD]"
 
 
 def _special_tokens(graph: dict[str, Any], config: dict[str, Any]) -> dict[str, int]:
@@ -264,9 +269,9 @@ if hasattr(os, "register_at_fork"):
 
 
 class _UnicodeContent:
-    """Lazily load the exact Unicode pipeline for a saved graph."""
+    """Lazily load an exact Unicode pipeline for an eligible checkpoint."""
 
-    def __init__(self, content: bytes):
+    def __init__(self, content: bytes | WordPieceProcessor):
         self._content = content
         self._backend = None
 
@@ -274,9 +279,12 @@ class _UnicodeContent:
         if self._backend is None:
             with _unicode_load_lock:
                 if self._backend is None:
-                    # Compatible lean pipelines need no legacy graph rewrite.
-                    backend = _load_serialized_content({}, self._content)
-                    backend._backend.post_processor = None
+                    if isinstance(self._content, WordPieceProcessor):
+                        backend = _load_wordpiece_unicode(self._content)
+                    else:
+                        # Compatible lean pipelines need no legacy graph rewrite.
+                        backend = _load_serialized_content({}, self._content)
+                        backend._backend.post_processor = None
                     self._backend = backend
                     self._content = None
         try:
@@ -335,8 +343,28 @@ def _bpe_requires_serialized(
     elif any(char not in vocab for char in _BYTE_ENCODER.values()):
         return True
 
+    normalizers = _normalizer_chain(graph.get("normalizer"))
+    if "version" in graph:
+        split_pattern = (split or {}).get("pattern") or {}
+        regex = split_pattern.get("Regex")
+        if isinstance(regex, str) and (
+            "$" in regex
+            or "^" in regex.replace("[^", "[")
+            or pcre.search(r"\\[hHvV]|\(\?[isx-]*m", regex)
+        ):
+            # Preserve the saved graph's anchor, escape, and multiline semantics.
+            return True
+
+        for step in normalizers:
+            if step.get("type") == "Replace":
+                pattern = step.get("pattern") or {}
+                if "Regex" in pattern or pattern.get("String") == "":
+                    # The saved engine owns regex dialect and zero-width replacement.
+                    return True
+
     return (
         model.get("unk_token") is not None
+        or model.get("byte_fallback", False)
         or model.get("ignore_merges", False)
         or model.get("dropout")
         or model.get("continuing_subword_prefix")
@@ -354,7 +382,7 @@ def _bpe_requires_serialized(
                 "Precompiled",
                 "ByteLevel",
             }
-            for step in _normalizer_chain(graph.get("normalizer"))
+            for step in normalizers
         )
         or (
             split is not None
@@ -557,6 +585,10 @@ class _TokenPostProcessor:
             output.extend(ids if step is None else step)
         return output
 
+    def content_only(self, ids: list[int]) -> list[int]:
+        copies = self.steps.count(None)
+        return ids if copies == 1 else ids * copies
+
 
 def _template_post_processor(node: dict[str, Any], vocab: dict[str, int]):
     single = node.get("single")
@@ -712,7 +744,7 @@ def _wordpiece_from_vocab(
         "unk_token": "[UNK]",
         "cls_token": "[CLS]",
         "sep_token": "[SEP]",
-        "pad_token": "[PAD]",
+        "pad_token": _BERT_PAD_TOKEN,
         "mask_token": "[MASK]",
     }
     names = {
@@ -723,6 +755,41 @@ def _wordpiece_from_vocab(
     for token in names.values():
         if isinstance(token, str) and token in vocab:
             special.setdefault(token, vocab[token])
+
+    declared_tokens = set()
+    added_tokens = config.get("added_tokens_decoder")
+    if isinstance(added_tokens, dict):
+        for declared_id, entry in added_tokens.items():
+            if not isinstance(entry, dict) or not isinstance(
+                token := entry.get("content"), str
+            ):
+                continue
+            declared_tokens.add(token)
+            token_id = vocab.get(token)
+            if (
+                token
+                and token_id is not None
+                and str(token_id) == declared_id
+                and entry.get("special") is True
+                and all(
+                    entry.get(flag, False) is False
+                    for flag in ("normalized", "single_word", "lstrip", "rstrip")
+                )
+            ):
+                special.setdefault(token, token_id)
+
+    extras = config.get("extra_special_tokens")
+    if isinstance(extras, dict):
+        extras = list(extras.values())
+    if isinstance(extras, list):
+        for token in extras:
+            if (
+                isinstance(token, str)
+                and token
+                and token in vocab
+                and token not in declared_tokens
+            ):
+                special.setdefault(token, vocab[token])
 
     cls, sep = names["cls_token"], names["sep_token"]
     post_processor = None
@@ -748,6 +815,7 @@ def _wordpiece_from_vocab(
         continuing_subword_prefix=str(config.get("continuing_subword_prefix") or "##"),
         lowercase=bool(config.get("do_lower_case", True)),
         strip_accents=config.get("strip_accents"),
+        handle_chinese_chars=bool(config.get("tokenize_chinese_chars", True)),
         special_tokens=special,
         post_processor=post_processor,
     )
@@ -792,6 +860,15 @@ class LeanTokenizer:
             for field in _SPECIAL_TOKEN_FIELDS
             if (token_id := self._token_id(field)) is not None
         )
+        additional = config.get("additional_special_tokens")
+        if isinstance(additional, (list, tuple)):
+            for entry in additional:
+                token = _token_content(entry)
+                if (
+                    isinstance(token, str)
+                    and (token_id := self._lookup_token_id(token)) is not None
+                ):
+                    self._special_ids.add(token_id)
         self._graph_pad_id = 0
         self._graph_padding_side = "right"
         self._graph_truncation_side = "right"
@@ -806,7 +883,10 @@ class LeanTokenizer:
         token = _token_content(self.config.get(field))
         if type(token) is int and token >= 0:
             return token
-        if not isinstance(token, str) or not token:
+        return self._lookup_token_id(token) if isinstance(token, str) else None
+
+    def _lookup_token_id(self, token: str) -> int | None:
+        if not token:
             return None
 
         backend = self._backend
@@ -841,8 +921,9 @@ class LeanTokenizer:
 
     def _encode_content(self, text: str) -> list[int]:
         normalized = self._normalize(text)
-        if self._unicode_content is not None and not normalized.isascii():
-            ids = self._unicode_content.encode(text)
+        saved_content = self._unicode_content
+        if saved_content is not None and not normalized.isascii():
+            ids = saved_content.encode(text)
             if ids is not None:
                 return ids
         if isinstance(self._backend, WordPieceProcessor):
@@ -850,7 +931,15 @@ class LeanTokenizer:
                 normalized, allowed_special=self._special, special_tokens=False
             )
         if hasattr(self._backend, "special_tokens_set"):
-            return self._backend.encode(normalized, allowed_special=self._special)
+            try:
+                return self._backend.encode(normalized, allowed_special=self._special)
+            except KeyError:
+                if saved_content is not None and normalized.isascii():
+                    # The saved BPE can skip unknown symbols and merge across them.
+                    ids = saved_content.encode(text)
+                    if ids is not None:
+                        return ids
+                raise
         return self._encode_ordinary(normalized)
 
     def _encode_content_batch(self, texts: list[str]) -> list[list[int]]:
@@ -862,7 +951,12 @@ class LeanTokenizer:
                 if self._unicode_content is None or all(
                     text.isascii() for text in normalized
                 ):
-                    return backend.encode_ordinary_batch(normalized, threads=threads)
+                    try:
+                        return backend.encode_ordinary_batch(normalized, threads=threads)
+                    except KeyError:
+                        if self._unicode_content is None:
+                            raise
+                        # Retry by row so only rows with missing symbols use the saved graph.
             if isinstance(backend, SentencePieceProcessor):
                 return backend.encode(
                     [self._normalize(text) for text in texts], threads=threads
@@ -888,7 +982,11 @@ class LeanTokenizer:
         if self._serialized_post_processor:
             return self._backend.encode(text, special_tokens=special_tokens)
         ids = self._encode_content(text)
-        return self._add_boundary_tokens(ids) if special_tokens else ids
+        if special_tokens:
+            return self._add_boundary_tokens(ids)
+        if self._post_processor is not None:
+            return self._post_processor.content_only(ids)
+        return ids
 
     def _content_limit(self, max_length: int) -> int:
         special_count = len(self._add_boundary_tokens([]))
@@ -953,6 +1051,7 @@ class LeanTokenizer:
                 self._add_boundary_tokens(ids)
                 for ids in self._encode_content_batch(batch)
             ]
+        width = 0
         if padding in (True, "longest", "max_length"):
             if padding == "max_length" and max_length is not None:
                 width = max_length
@@ -975,7 +1074,12 @@ class LeanTokenizer:
             import numpy as np
 
             result = {
-                key: np.asarray(value, dtype=np.int64) for key, value in result.items()
+                key: (
+                    np.asarray(value, dtype=np.int64)
+                    if batch
+                    else np.empty((0, max(0, width)), dtype=np.int64)
+                )
+                for key, value in result.items()
             }
         return result
 
@@ -1084,10 +1188,8 @@ def load(
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
     json_vocab = _json_vocab(graph)
     special_ids = _special_tokens(graph, config).values()
-    serialized_post_processor = (graph.get("post_processor") or {}).get(
-        "type"
-    ) == "Sequence"
-    if serialized_post_processor:
+    processor_type = (graph.get("post_processor") or {}).get("type")
+    if processor_type == "Sequence":
         backend = _load_serialized_content(graph, content)
         normalizer = None
     elif legacy_qwen:
@@ -1105,7 +1207,11 @@ def load(
         and model_file.is_file()
         and (
             not graph
-            or (model_type == "BPE" and (pattern is None or model.get("byte_fallback")))
+            or (
+                model_type == "BPE"
+                and "version" not in graph
+                and (pattern is None or model.get("byte_fallback"))
+            )
         )
     ):
         backend = SentencePieceProcessor(model_file=model_file, runtime=runtime)
@@ -1136,7 +1242,7 @@ def load(
     elif model_type == "Unigram":
         backend = _load_serialized_content(graph, content)
         normalizer = None
-    elif vocab_file is not None and vocab_file.is_file():
+    elif content is None and vocab_file is not None and vocab_file.is_file():
         backend = _wordpiece_from_vocab(vocab_file, config, label)
         special_ids = backend.special_tokens.values()
         normalizer = None
@@ -1146,6 +1252,10 @@ def load(
         # which reads the same file with the ``tokenizers`` runtime.
         backend = _load_serialized_content(graph, content)
         normalizer = None
+    serialized_post_processor = isinstance(backend, _SerializedTokenizer) and (
+        processor_type
+        in ("Sequence", "TemplateProcessing", "BertProcessing", "RobertaProcessing")
+    )
     tokenizer = LeanTokenizer(
         backend,
         config,
@@ -1153,18 +1263,31 @@ def load(
         runtime,
         post_processor=(
             None
-            if isinstance(backend, WordPieceProcessor)
+            if serialized_post_processor or isinstance(backend, WordPieceProcessor)
             else _post_processor(graph, json_vocab)
         ),
         special_ids=special_ids,
     )
     tokenizer._serialized_post_processor = serialized_post_processor
-    if (
-        content is not None
-        and "version" in graph
-        and _needs_saved_unicode(graph, backend)
+    if content is not None and "version" in graph:
+        standalone_split = (
+            isinstance(backend, Encoding)
+            and (graph.get("pre_tokenizer") or {}).get("type") == "Split"
+        )
+        if standalone_split or _needs_saved_unicode(graph, backend):
+            tokenizer._unicode_content = _UnicodeContent(content)
+    elif (
+        content is None
+        and isinstance(backend, WordPieceProcessor)
+        and backend.unk_id is not None
+        and all(
+            backend.vocab.get(token) == token_id
+            for token, token_id in backend.special_tokens.items()
+        )
     ):
-        tokenizer._unicode_content = _UnicodeContent(content)
+        # The serialized backend assigns added-token IDs itself. Use it only
+        # when every special already has its checkpoint ID in the vocabulary.
+        tokenizer._unicode_content = _UnicodeContent(backend)
     tokenizer._checkpoint_dir = config_path.parent.absolute()
     padding = graph.get("padding")
     pad_id = padding.get("pad_id") if isinstance(padding, dict) else None
@@ -1178,7 +1301,12 @@ def load(
         model_config = config_path.parent / "config.json"
         if model_config.is_file():
             pad_id = _read_json(model_config).get("pad_token_id")
-    if type(pad_id) is int and pad_id >= 0:
+        if content is None and not (type(pad_id) is int and pad_id >= 0):
+            if isinstance(backend, WordPieceProcessor):
+                pad_id = backend.special_tokens.get(_BERT_PAD_TOKEN)
+            elif isinstance(backend, SentencePieceProcessor):
+                pad_id = backend.pad_id()
+    if tokenizer._pad is None and type(pad_id) is int and pad_id >= 0:
         tokenizer._graph_pad_id = pad_id
         tokenizer._special_ids.add(pad_id)
     truncation = graph.get("truncation")

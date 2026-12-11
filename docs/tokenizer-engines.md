@@ -7,7 +7,12 @@ Use `tokenicer.load` when you need a checkpoint's special tokens, chat template,
 Pass the checkpoint’s SentencePiece model file to the processor. It supports BPE and unigram models. Encoding returns token IDs by default. Pass `out_type=str` for token pieces.
 With whitespace collapsing enabled, decoding strips leading SentencePiece
 markers until a piece contributes text, including when a leading marker
-renders empty.
+or an unknown piece renders empty.
+Literal input does not activate SentencePiece BPE control symbols. Their IDs
+remain available for piece lookup and explicit boundary insertion.
+Pass either `out_type` or `return_type` to select IDs or pieces. For encode
+options such as `add_bos`, `None` uses the processor default and `False`
+overrides it.
 
 ```python
 from tokenicer import SentencePieceProcessor
@@ -120,4 +125,4 @@ only when the three files do not share a directory or have non-standard names.
 
 Tokenicer enables JIT compilation by default. Building the extension requires a C compiler and Python development headers. Tokenicer caches the compiled extension under `~/.cache/tokenicer/jit` and falls back to Python if compilation fails. To select Python for a single engine, pass `engine_config=EngineConfig(jit=False)` to `SentencePieceProcessor` or `Encoding`. Import `EngineConfig` from `tokenicer`.
 
-Large SentencePiece encode batches and tiktoken decode batches can use multiple CPU cores automatically on free-threaded CPython. Pass `threads=1` on a batch call to force serial execution, or set the instance default with `runtime=RuntimeConfig(threads=N)`. The default (`threads=0`) uses physical cores up to a small cap. [Batch thresholds, accuracy checks, and benchmarks](../benchmarks/corpus/README.md)
+Large SentencePiece encode batches and tiktoken decode batches can use multiple CPU cores automatically on free-threaded CPython. Pass `threads=1` on a batch call to force serial execution, or set the instance default with `runtime=RuntimeConfig(threads=N)`. Omitting `threads` or passing `None` uses the instance default. Passing `0` selects the automatic worker count. [Batch thresholds, accuracy checks, and benchmarks](../benchmarks/corpus/README.md)

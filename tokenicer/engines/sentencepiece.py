@@ -232,33 +232,46 @@ class SentencePieceProcessor:
             )
         return output
 
+    def _batch_threads(self, threads: int | None) -> int:
+        if threads is None:
+            return self._threads
+        return RuntimeConfig(threads=threads).threads
+
     def encode(self, text: str, out_type=None, **kwargs) -> list:
+        return_type = kwargs.pop("return_type", None)
+        if out_type is not None and return_type is not None:
+            raise ValueError("Cannot specify both out_type and return_type")
+        if out_type is None:
+            out_type = self._return_type if return_type is None else return_type
+        for name, default in (
+            ("add_bos", self._add_bos),
+            ("add_eos", self._add_eos),
+            ("reverse", self._reverse),
+            ("emit_unk_piece", self._emit_unk_piece),
+            ("enable_sampling", self._enable_sampling),
+        ):
+            if kwargs.get(name) is None:
+                kwargs[name] = default
         model = self._model
         if isinstance(text, list):
             return map_batch(
                 lambda item: self._encode(model, item, out_type, kwargs),
                 text,
-                kwargs.get("threads", self._threads),
+                self._batch_threads(kwargs.get("threads")),
                 auto_parallel=True,
             )
         return self._encode(model, text, out_type, kwargs)
 
     def _encode(self, model, text, out_type, kwargs):
-        out_type = self._return_type if out_type is None else out_type
-        if kwargs.get("enable_sampling", self._enable_sampling):
+        if kwargs["enable_sampling"]:
             raise NotImplementedError("SentencePiece sampling is not implemented")
         if isinstance(text, list):
             return [self._encode(model, item, out_type, kwargs) for item in text]
-        add_bos = kwargs.get("add_bos", self._add_bos)
-        add_eos = kwargs.get("add_eos", self._add_eos)
-        reverse = kwargs.get("reverse", self._reverse)
         as_pieces = out_type in (str, bytes)
-        result = self._encode_result(
-            model, text, as_pieces, kwargs.get("emit_unk_piece", self._emit_unk_piece)
-        )
-        if reverse:
+        result = self._encode_result(model, text, as_pieces, kwargs["emit_unk_piece"])
+        if kwargs["reverse"]:
             result.reverse()
-        if add_bos:
+        if kwargs["add_bos"]:
             bos = model.proto.trainer_spec.bos_id
             if (
                 not 0 <= bos < len(model.vocab.pieces)
@@ -268,7 +281,7 @@ class SentencePieceProcessor:
                     "BOS token is not defined as a control symbol in this model"
                 )
             result = [model.vocab.pieces[bos].piece if as_pieces else bos] + result
-        if add_eos:
+        if kwargs["add_eos"]:
             eos = model.proto.trainer_spec.eos_id
             if (
                 not 0 <= eos < len(model.vocab.pieces)
@@ -311,7 +324,7 @@ class SentencePieceProcessor:
             return map_batch(
                 lambda item: self._decode(model, item),
                 tokens,
-                kwargs.get("threads", self._threads),
+                self._batch_threads(kwargs.get("threads")),
                 auto_parallel=False,
             )
         return self._decode(model, tokens)

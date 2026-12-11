@@ -37,7 +37,9 @@ locations, including pip target directories on the application's import
 path. On Windows, the native builder links the matching CPython import
 library from the base Python installation and includes the compiler runtime.
 For free-threaded builds it also selects CPython’s free-threaded header layout.
-The Cython builder uses a local source copy to keep generated paths short.
+Debug builds use the corresponding debug import library and headers. The
+Cython builder uses a local source copy to keep generated paths short and
+includes `LDSHARED` in its cache key.
 
 ## Design
 
@@ -173,7 +175,10 @@ scanner that applies the same alternation in the same order:
 `max_digits` is 1 for Qwen/GPT-2 and 3 for Llama-3. ASCII properties come
 from a read-only lookup table. For non-ASCII characters, a fixed PyPcre
 pattern supplies letter, number, whitespace, and contraction case-folding
-properties from the linked PCRE2 library. Other patterns, invalid UTF-8, and
+properties from the linked PCRE2 library. For the known Qwen and Llama
+patterns passed through Python's `Encoding`, whitespace follows the Unicode
+`White_Space` property in both the scanner and its regex fallback. Direct C
+ABI patterns retain their supplied PCRE2 semantics. Other patterns, invalid UTF-8, and
 classification errors use the original whole-pattern PyPcre path. Tests
 compare both paths on characters whose categories differ across Unicode
 versions.

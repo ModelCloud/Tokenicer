@@ -18,6 +18,11 @@ from tokenicer.chat_template import Template, TemplateError, Unsupported
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
+        ("A{# note -#}  B", "AB"),
+        ("A{# note #}-  B", "A-  B"),
+        ("A{# note +#}\nB", "A\nB"),
+        (r"{{ 'é\u0020\u4f60\U0001f44b' }}", "é 你👋"),
+        (r"{{ '\x41\101\b\f\v' }}", "AA\x08\x0c\x0b"),
         ("{{ -2|string }}", "-2"),
         ("{{ 2 ** 3 ** 2 }} {{ 2 ** (3 ** 2) }}", "64 512"),
         ("{{ 1 < 2 < 2 }} {{ 1 < 2 <= 3 }}", "False True"),
@@ -36,12 +41,39 @@ def test_template_expression_and_scope_regressions(source, expected):
     assert Template(source).render() == expected
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("A\n  {%+ if true %}\nB{% endif %}\nC", "A\n  BC"),
+        ("A\n  {% if true +%}\nB{% endif %}\nC", "A\n\nBC"),
+        ("A\n  {#+ comment #}\nB", "A\n  B"),
+        ("A\n  {#+ comment +#}\nB", "A\n  \nB"),
+        ("A\n  {#-#}\n  B", "A  B"),
+        ("A\n  {#+#}\n  B", "A\n    B"),
+        ("A\n  {#--#}\n  B", "AB"),
+        ("{{+ 'X' }}|{{ +2 }}", "X|2"),
+    ],
+)
+def test_template_whitespace_modifiers(source, expected):
+    assert Template(source).render() == expected
+
+
 @pytest.mark.parametrize("arguments", ["1, 2", "1, x=2", "1, a=2"])
 def test_macro_rejects_unexpected_arguments(arguments):
     with pytest.raises(TypeError):
         Template(
             "{% macro m(a) %}{{ a }}{% endmacro %}{{ m(" + arguments + ") }}"
         ).render()
+
+
+def test_macros_resolve_names_in_their_defining_scope():
+    source = (
+        "{% set label='initial' %}"
+        "{% macro show(name=label) %}{{ label }}:{{ name }}{% endmacro %}"
+        "{% set label='outer' %}"
+        "{% for label in ['inner'] %}{{ show() }}{% endfor %}"
+    )
+    assert Template(source).render() == "outer:outer"
 
 
 _CASES = [
@@ -171,6 +203,43 @@ def test_template_filter_reference_parity(source, expected):
         )
         == expected
     )
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ {'Zoo':1,'apple':2}|dictsort }}", "[('apple', 2), ('Zoo', 1)]"),
+        ("{{ {'ä':1,'Ä':2,'z':3}|dictsort }}", "[('z', 3), ('ä', 1), ('Ä', 2)]"),
+        (
+            "{{ {'Zoo':1,'apple':2}|dictsort(case_sensitive=true) }}",
+            "[('Zoo', 1), ('apple', 2)]",
+        ),
+        (
+            "{{ {'a':'Zoo','b':'apple'}|dictsort(by='value') }}",
+            "[('b', 'apple'), ('a', 'Zoo')]",
+        ),
+        (
+            "{{ {'a':'Zoo','b':'apple'}|dictsort(false, 'value', true) }}",
+            "[('a', 'Zoo'), ('b', 'apple')]",
+        ),
+        ("{{ {}|dictsort }}", "[]"),
+    ],
+)
+def test_dictsort_reference_parity(source, expected):
+    assert Template(source).render() == expected
+
+
+def test_dictsort_rejects_invalid_sort_field():
+    with pytest.raises(TemplateError) as error:
+        Template("{{ {}|dictsort(by='name') }}").render()
+    assert "sort by key or value" in str(error.value)
+
+
+@pytest.mark.parametrize("value", [None, {"label": 1}])
+def test_dictsort_rejects_equal_unorderable_values(value):
+    template = Template("{{ data|dictsort(by='value') }}")
+    with pytest.raises(TypeError):
+        template.render(data={"first": value, "second": value})
 
 
 def test_unsupported_tag_raises():

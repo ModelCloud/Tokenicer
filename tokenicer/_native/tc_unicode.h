@@ -23,7 +23,7 @@ extern const uint8_t tc_ascii_class[0x80];
 
 typedef struct tc_unicode_classifier tc_unicode_classifier;
 
-tc_unicode_classifier *tc_unicode_create(void);
+tc_unicode_classifier *tc_unicode_create(int unicode_white_space);
 void tc_unicode_free(tc_unicode_classifier *classifier);
 
 /* Classify a validated UTF-8 scalar, or return -1 on a PyPcre error. */
