@@ -3,7 +3,7 @@
 ## 0.0.31 (unreleased)
 
 - Honor the saved left and right flags on Strip normalizers.
-
+- Expose `tokenicer.chat_template.parse(source)` for static template inspection and `renderer_fingerprint()` for cache keys. Fix `lstrip_blocks` stripping a space before a mid-line block tag.
 - Resolve configured special token IDs from explicit IDs or checkpoint token names. Honor `max_length` when the lean batch call uses `padding="max_length"`.
 - Honor the batch thread limit even after a wider batch warms the native pool. Automatic native BPE fan-out stays within the default physical-core budget of up to eight threads.
 
