@@ -133,10 +133,7 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
 
     encoder = (tc_encoder *)calloc(1, sizeof(*encoder));
     if (encoder == NULL) {
-        if (errbuf && errcap) {
-            snprintf(errbuf, errcap, "out of memory");
-        }
-        return NULL;
+        goto no_memory;
     }
     encoder->id = atomic_fetch_add_explicit(&tc_encoder_counter, 1,
                                             memory_order_relaxed);
@@ -204,8 +201,7 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
             encoder->dec32 =
                 (uint32_t *)malloc(id_count * sizeof(uint32_t));
             if (encoder->dec32 == NULL) {
-                tc_encoder_free(encoder);
-                return NULL;
+                goto no_memory;
             }
             memset(encoder->dec32, 0xff, id_count * sizeof(uint32_t));
             for (uint32_t i = 0; i < count; i++) {
@@ -220,8 +216,7 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
             encoder->dec64 =
                 (uint64_t *)malloc(id_count * sizeof(uint64_t));
             if (encoder->dec64 == NULL) {
-                tc_encoder_free(encoder);
-                return NULL;
+                goto no_memory;
             }
             memset(encoder->dec64, 0xff, id_count * sizeof(uint64_t));
             for (uint32_t i = 0; i < count; i++) {
@@ -242,6 +237,13 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
         }
     }
     return encoder;
+
+no_memory:
+    if (errbuf && errcap) {
+        snprintf(errbuf, errcap, "out of memory");
+    }
+    tc_encoder_free(encoder);
+    return NULL;
 
 duplicate_token_id:
     if (errbuf && errcap) {

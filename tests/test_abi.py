@@ -314,6 +314,46 @@ _PROBE = textwrap.dedent(
         return result;
     }
 
+    static PyObject *probe_create_errors(PyObject *self, PyObject *capsule) {
+        const TokenicerApi *api = get_api(capsule);
+        const uint8_t blob[] = {'a'};
+        const uint32_t offsets[] = {0, 1};
+        const uint32_t rank = 0, id = 7;
+        char empty_vocab[64] = {0};
+        char bad_regex[128] = {0};
+        char limited[3] = {'?', '?', '!'};
+        tokenicer_encoder *encoder;
+
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        encoder = api->create(".", 1, blob, 1, offsets, 0, &rank, &id,
+                              empty_vocab, sizeof(empty_vocab));
+        if (encoder != NULL) {
+            api->destroy(encoder);
+            PyErr_SetString(PyExc_AssertionError, "accepted empty vocabulary");
+            return NULL;
+        }
+        encoder = api->create("(", 1, blob, 1, offsets, 1, &rank, &id,
+                              bad_regex, sizeof(bad_regex));
+        if (encoder != NULL) {
+            api->destroy(encoder);
+            PyErr_SetString(PyExc_AssertionError, "accepted invalid regex");
+            return NULL;
+        }
+        encoder = api->create(".", 1, blob, 1, offsets, 0, &rank, &id,
+                              limited, 2);
+        if (encoder != NULL) {
+            api->destroy(encoder);
+            PyErr_SetString(PyExc_AssertionError, "accepted empty vocabulary");
+            return NULL;
+        }
+
+        return Py_BuildValue("(ssi)", empty_vocab, bad_regex,
+            limited[0] == empty_vocab[0] && limited[1] == 0 && limited[2] == '!');
+    }
+
     static void destroy_piece_encoder(PyObject *capsule) {
         PyObject *abi_capsule = PyCapsule_GetContext(capsule);
         const TokenicerApi *api = get_api(abi_capsule);
@@ -752,6 +792,7 @@ _PROBE = textwrap.dedent(
 
     static PyMethodDef methods[] = {
         {"roundtrip", probe_roundtrip, METH_VARARGS, "encode/decode via ABI"},
+        {"create_errors", probe_create_errors, METH_O, "encoder diagnostics"},
         {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
         {"encode_rollback", probe_encode_rollback, METH_VARARGS, "buffer ownership on error"},
         {"table", probe_table, METH_NOARGS, "table completeness"},
@@ -1117,6 +1158,13 @@ def test_abi_pre_split_pieces_share_an_encoder_across_threads(probe):
 @pytest.mark.parametrize("single_piece", [False, True], ids=["ordinary", "pre-split"])
 def test_abi_encode_failure_keeps_caller_buffer(probe, single_piece):
     assert probe.encode_rollback(tokenicer.abi(), single_piece) == (1, 1, 1, 1)
+
+
+def test_abi_create_diagnostics(probe):
+    empty_vocab, bad_regex, truncated = probe.create_errors(tokenicer.abi())
+    assert "vocabulary" in empty_vocab
+    assert "parenthesis" in bad_regex
+    assert truncated
 
 
 def test_abi_rejects_invalid_arguments(probe):

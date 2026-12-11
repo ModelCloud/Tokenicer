@@ -102,7 +102,9 @@ Rules the implementation guarantees:
 - No function dereferences a `NULL` argument; `destroy`, `buffer_free` and
   `batch_free` accept `NULL`.
 - `create` rejects a `NULL` pattern, a zero-length vocabulary, and
-  inconsistent `offsets`/`ranks`/`token_ids` lengths.
+  inconsistent `offsets`/`ranks`/`token_ids` lengths. On failure it
+  writes a NUL-terminated diagnostic if the caller supplies a buffer
+  and a positive capacity.
 - Distinct IDs can share a byte spelling. Encoding uses the lowest merge
   rank for that spelling and the lowest ID when ranks tie. Decoding accepts
   each ID.
