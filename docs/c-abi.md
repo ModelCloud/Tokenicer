@@ -106,7 +106,9 @@ Rules the implementation guarantees:
 - On failure, `encode` preserves the buffer pointer, capacity, length and all IDs
   in the original length. A growing large encode stages IDs as pieces are
   emitted. On success the caller's allocation is reused when the appended IDs
-  fit. A large exact pre-split token needs one output slot.
+  fit. An exact pre-split token needs one output slot. A pre-split piece of
+  up to 256 bytes uses stack staging when the caller's unused ID capacity
+  cannot hold the worst-case output.
 - `encode_batch` zeroes `out` on failure. A successful empty batch has one
   zero offset and no IDs or counts. An empty item inside a batch can use a
   NULL text pointer with length zero and retains its position in the result.
