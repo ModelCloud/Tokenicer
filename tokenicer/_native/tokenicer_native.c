@@ -407,13 +407,16 @@ static PyObject *TcEncoder_encode_single_piece(TcEncoderObject *self,
 }
 
 static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
+    enum { stack_rows = 16 };
     PyObject *texts_obj;
     int threads = 0;
     PyObject *sequence;
     Py_ssize_t count;
     Py_ssize_t index;
-    const uint8_t **texts = NULL;
-    size_t *lengths = NULL;
+    const uint8_t *local_texts[stack_rows];
+    size_t local_lengths[stack_rows];
+    const uint8_t **texts = local_texts;
+    size_t *lengths = local_lengths;
     tc_batch batch;
     const tc_batch_id_cache *batch_cache = NULL;
     uint32_t shared_count;
@@ -441,11 +444,13 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
         Py_DECREF(sequence);
         return PyList_New(0);
     }
-    texts = (const uint8_t **)calloc((size_t)count, sizeof(*texts));
-    lengths = (size_t *)calloc((size_t)count, sizeof(*lengths));
-    if (texts == NULL || lengths == NULL) {
-        PyErr_NoMemory();
-        goto done;
+    if (count > stack_rows) {
+        texts = (const uint8_t **)calloc((size_t)count, sizeof(*texts));
+        lengths = (size_t *)calloc((size_t)count, sizeof(*lengths));
+        if (texts == NULL || lengths == NULL) {
+            PyErr_NoMemory();
+            goto done;
+        }
     }
     for (index = 0; index < count; index++) {
         PyObject *item = PySequence_Fast_GET_ITEM(sequence, index);
@@ -477,7 +482,7 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     }
     shared_count = tc_id_cache_count(self, batch.offsets[count]);
 #ifdef Py_GIL_DISABLED
-    if (shared_count == 0 && batch.offsets[count] >= TC_BATCH_ID_SLOTS) {
+    if (shared_count == 0 && batch.offsets[count] >= 4 * TC_BATCH_ID_SLOTS) {
         if (batch.offsets[count] >= 2 * TC_LARGE_BATCH_ID_SLOTS) {
             heap_cache = calloc(TC_LARGE_BATCH_ID_SLOTS, sizeof(*heap_cache));
         }
@@ -506,8 +511,10 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
 #endif
 
 done:
-    free(texts);
-    free(lengths);
+    if (count > stack_rows) {
+        free(texts);
+        free(lengths);
+    }
     Py_DECREF(sequence);
     return result;
 }

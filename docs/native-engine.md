@@ -243,7 +243,7 @@ its cached references on destruction. Returned lists hold their own references
 and can outlive the encoder. On free-threaded builds the first thread state
 to use the cache owns it for the encoder's lifetime. Other callers create
 their own integer objects to avoid contention on shared reference counts.
-For batches of at least 1,024 IDs those callers reuse repeated integers
+For batches of at least 4,096 IDs those callers reuse repeated integers
 within the current batch through a 1,024-slot table on the stack. Batches
 of at least 32,768 IDs try a 16,384-slot temporary table first.
 
