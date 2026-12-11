@@ -5,14 +5,14 @@
  * Stable C ABI for calling Tokenicer's native BPE engine from another
  * CPython extension, without going through Python objects.
  *
- * Obtain the API table from the ``tokenicer._abi`` PyCapsule:
+ * Call ``tokenicer.abi()`` for the ``tokenicer._abi`` PyCapsule:
  *
- *     PyObject *capsule = PyObject_GetAttrString(tokenicer_module, "_abi");
+ *     PyObject *capsule = PyObject_CallMethod(tokenicer_module, "abi", NULL);
+ *     // Check capsule for NULL before reading the table.
  *     const TokenicerApi *api =
  *         PyCapsule_GetPointer(capsule, TOKENICER_ABI_CAPSULE);
  *
- * Keep a reference to the capsule for as long as you use the table: the
- * capsule owns the module reference that keeps this shared object mapped.
+ * Keep a reference to the capsule for as long as you use the table.
  *
  * Every function is safe to call without the GIL.  An encoder is immutable
  * after creation and may be shared by any number of threads.  Output buffers
@@ -46,7 +46,8 @@ typedef struct {
  * ``ids[offsets[i] .. offsets[i] + counts[i])``.
  *
  * ``offsets`` has ``count + 1`` entries, so ``offsets[count]`` is the total
- * number of ids.  Free with ``batch_free``.
+ * number of ids.  A successful empty batch has ``offsets[0] == 0`` and NULL
+ * ``ids`` and ``counts``.  Free any successful result with ``batch_free``.
  */
 typedef struct {
     uint32_t *ids;

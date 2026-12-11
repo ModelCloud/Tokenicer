@@ -15,17 +15,24 @@ capsule = tokenicer.abi()   # builds the JIT module on first use
 `tokenicer.abi()` returns the `tokenicer._abi` capsule. From C:
 
 ```c
-PyObject *capsule = PyObject_GetAttrString(tokenicer_module, "_abi");
+PyObject *capsule = PyObject_CallMethod(tokenicer_module, "abi", NULL);
+if (capsule == NULL) {
+    return NULL;  /* propagate the Python exception */
+}
 const TokenicerApi *api =
     (const TokenicerApi *)PyCapsule_GetPointer(capsule, TOKENICER_ABI_CAPSULE);
-if (api == NULL || api->version != TOKENICER_ABI_VERSION) {
-    /* incompatible or missing */
+if (api == NULL) {
+    Py_DECREF(capsule);
+    return NULL;
+}
+if (api->version != TOKENICER_ABI_VERSION) {
+    Py_DECREF(capsule);
+    PyErr_SetString(PyExc_RuntimeError, "incompatible Tokenicer ABI version");
+    return NULL;
 }
 ```
 
-Keep a reference to the capsule for as long as you use the table. The capsule
-owns a reference to the module, which keeps the shared object mapped; dropping
-it while still calling through the table is a use-after-free.
+Keep a reference to the capsule for as long as you use the table.
 
 ## Calling it
 
@@ -84,7 +91,8 @@ Rules the implementation guarantees:
 - `create` rejects a `NULL` pattern, a zero-length vocabulary, and
   inconsistent `offsets`/`ranks`/`token_ids` lengths.
 - `encode` leaves `out` unchanged on failure.
-- `encode_batch` zeroes `out` on failure.
+- `encode_batch` zeroes `out` on failure. A successful empty batch has one
+  zero offset and no IDs or counts. Release it with `batch_free`.
 - `decode` never writes past `capacity`; `-3` means "grow and retry".
 - Every allocation is owned by exactly one handle and released by the matching
   free function.

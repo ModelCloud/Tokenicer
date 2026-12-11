@@ -920,7 +920,8 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
         return -1;
     }
     if (count == 0) {
-        return 0;
+        out->offsets = (size_t *)calloc(1, sizeof(*out->offsets));
+        return out->offsets == NULL ? -1 : 0;
     }
     for (index = 0; index < count; index++) {
         /* Leave room for the +2 the piece splitter adds per document. */

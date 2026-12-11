@@ -162,10 +162,19 @@ _PROBE = textwrap.dedent(
             PyList_SET_ITEM(single, index, row);
         }
 
-        rc = api->encode_batch(encoder, texts, lengths, (size_t)count, threads,
+        Py_BEGIN_ALLOW_THREADS
+        rc = api->encode_batch(encoder, count ? texts : NULL,
+                               count ? lengths : NULL, (size_t)count, threads,
                                &flat);
+        Py_END_ALLOW_THREADS
         if (rc != 0) {
             PyErr_Format(PyExc_RuntimeError, "encode_batch failed: %d", rc);
+            goto done;
+        }
+        if (flat.count != (size_t)count || flat.offsets == NULL ||
+            (count == 0 && (flat.offsets[0] != 0 || flat.ids != NULL ||
+                            flat.counts != NULL))) {
+            PyErr_SetString(PyExc_AssertionError, "invalid batch count or offsets");
             goto done;
         }
         batch = PyList_New(count);
@@ -298,31 +307,42 @@ _PROBE = textwrap.dedent(
         return result;
     }
 
-    static PyObject *probe_table(PyObject *self, PyObject *args) {
+    static PyObject *probe_table(PyObject *self, PyObject *ignored) {
+        PyObject *module = PyImport_ImportModule("tokenicer");
         PyObject *capsule;
         const TokenicerApi *api;
+        PyObject *result;
 
         (void)self;
-        if (!PyArg_ParseTuple(args, "O", &capsule)) {
+        (void)ignored;
+        if (module == NULL) {
+            return NULL;
+        }
+        capsule = PyObject_CallMethod(module, "abi", NULL);
+        Py_DECREF(module);
+        if (capsule == NULL) {
             return NULL;
         }
         api = get_api(capsule);
         if (api == NULL) {
+            Py_DECREF(capsule);
             return NULL;
         }
         /* Contract 1: every advertised capability must be callable. */
-        return Py_BuildValue(
+        result = Py_BuildValue(
             "(iiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
             api->max_id != NULL, api->default_threads != NULL);
+        Py_DECREF(capsule);
+        return result;
     }
 
     static PyMethodDef methods[] = {
         {"roundtrip", probe_roundtrip, METH_VARARGS, "encode/decode via ABI"},
         {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
-        {"table", probe_table, METH_VARARGS, "table completeness"},
+        {"table", probe_table, METH_NOARGS, "table completeness"},
         {NULL, NULL, 0, NULL},
     };
 
@@ -372,7 +392,7 @@ def probe(tmp_path_factory):
     ]
     if sys.platform == "darwin":
         command.extend(["-undefined", "dynamic_lookup"])
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = subprocess.run(command, check=False, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     sys.path.insert(0, str(build))
     try:
@@ -426,6 +446,10 @@ def test_abi_roundtrip_matches_python_engine(probe):
     assert decoded == texts
 
 
+def test_abi_empty_batch_has_terminal_offset(probe):
+    assert probe.roundtrip(tokenicer.abi(), ".", *_vocabulary(), [], 0) == ([], [], [])
+
+
 def test_abi_rejects_invalid_arguments(probe):
     (
         null_pattern,
@@ -464,6 +488,6 @@ def test_abi_header_and_module_versions_match():
 
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
-    version, *present = probe.table(tokenicer.abi())
+    version, *present = probe.table()
     assert version == native(EngineConfig()).abi_version()
     assert all(present), present
