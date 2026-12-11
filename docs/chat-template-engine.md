@@ -88,3 +88,5 @@ python benchmarks/chat_template.py /path/to/model/dir
 `compile_chat_template` raises `Unsupported` when a template uses a construct
 outside the subset. There is no Jinja2 fallback: Jinja2 is not a dependency of
 Tokenicer.
+
+The chat benchmark and Jinja corpus test prefer a checkpoint’s standalone `chat_template.jinja` over an inline template in `tokenizer_config.json`. The corpus comparison uses Jinja2 as a test dependency.

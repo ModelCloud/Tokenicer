@@ -21,6 +21,7 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from tokenicer.engines.tiktoken import Encoding
 from tokenicer.lean import load
 
 
@@ -91,7 +92,10 @@ def main(argv: list[str]) -> int:
     from tokenizers import Tokenizer
 
     lean = load(checkpoint)
-    ours = lean._backend
+    ours = getattr(lean, "_backend", None)
+    if not isinstance(ours, Encoding):
+        print("This benchmark requires a checkpoint using Tokenicer's tiktoken-compatible BPE engine.")
+        return 2
     hf = Tokenizer.from_file(str(checkpoint / "tokenizer.json"))
     hf_engine = hf.compile() if hasattr(hf, "compile") else hf
 

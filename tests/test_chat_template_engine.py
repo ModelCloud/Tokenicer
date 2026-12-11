@@ -135,6 +135,44 @@ def test_engine_matches_reference(name, source, context, expected):
     assert Template(source).render(context) == expected
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ users|map(attribute='o.n')|join(',') }}", "yes,no"),
+        ("{{ users|selectattr('o.n')|list|length }}", "2"),
+        ("{{ users|join(',', attribute='o.n') }}", "yes,no"),
+        ("{{ ['hi', 'HELLO']|map('replace', 'h', 'H')|join(',') }}", "Hi,HELLO"),
+        (
+            "{{ [{'lower': 'a'}, {}]|map(attribute='lower', default='?')|join(',') }}",
+            "a,?",
+        ),
+        ("{{ {'x':1,'y':2}|first }} {{ {'x':1,'y':2}|last }}", "x y"),
+        ("""{{ "<a&'"|escape }}""", "&lt;a&amp;&#39;"),
+        ("{{ value|indent(2, true, true) }}", "  a\n  \n  b"),
+        ("{{ value|indent(2) }}", "a\n\n  b"),
+        ("{{ ['A','a','b']|unique|list|join(',') }}", "A,b"),
+        ("{{ ['A','a']|unique(case_sensitive=true)|list|join(',') }}", "A,a"),
+        ("{{ 'abc'|reverse }}", "cba"),
+        ("{{ ' 1.5 '|int }}", "1"),
+        ("{{ missing|items|list|length }}", "0"),
+        ("{{ d.items is mapping }} {{ d['items'] is mapping }}", "False True"),
+        ("{{ [1,true,false,0]|reject('integer')|list }}", "[True, False]"),
+        ("{{ users|sort(attribute='o.n')|join(',', attribute='o.n') }}", "no,yes"),
+        ("{{ ['a','B','b','A']|sort|join(',') }}", "a,A,B,b"),
+        ("a\r\nb\r\n", "a\nb"),
+    ],
+)
+def test_template_filter_reference_parity(source, expected):
+    assert (
+        Template(source).render(
+            users=[{"o": {"n": "yes"}}, {"o": {"n": "no"}}],
+            value="a\n\nb",
+            d={"items": {}},
+        )
+        == expected
+    )
+
+
 def test_unsupported_tag_raises():
     with pytest.raises(Unsupported):
         Template("{% include 'other.jinja' %}")
