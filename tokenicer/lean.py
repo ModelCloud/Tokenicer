@@ -25,10 +25,12 @@ from .engines.config import RuntimeConfig
 from .engines.sentencepiece import (
     ModelProto,
     SentencePieceProcessor,
+    TrainerSpec,
 )
 from .engines.tiktoken import Encoding
 from .engines.wordpiece import WordPieceProcessor
 from .local_asset import (
+    _QWEN_BPE_TOKENIZER_CLASSES,
     _load_serialized_graph,
     _load_wordpiece_backend,
     _SerializedTokenizer,
@@ -345,6 +347,23 @@ def _bpe_requires_serialized(
 
     normalizers = _normalizer_chain(graph.get("normalizer"))
     if "version" in graph:
+        if normalizers and any(
+            entry.get("special") and entry.get("normalized")
+            for entry in graph.get("added_tokens", [])
+        ):
+            # The saved matcher normalizes the special pieces as well as the input.
+            return True
+
+        if decoder.get("type") == "ByteLevel" and any(
+            entry.get("special")
+            and isinstance(piece := entry.get("content"), str)
+            and not piece.isascii()
+            and all(char in _BYTE_DECODER for char in piece)
+            for entry in graph.get("added_tokens", [])
+        ):
+            # ByteLevel decodes even special pieces through its byte alphabet.
+            return True
+
         split_pattern = (split or {}).get("pattern") or {}
         regex = split_pattern.get("Regex")
         if isinstance(regex, str) and (
@@ -746,17 +765,49 @@ def _wordpiece_from_vocab(
         "pad_token": _BERT_PAD_TOKEN,
         "mask_token": "[MASK]",
     }
+    role_config = config.copy()
+    explicit_ids = {}
+    for field in _SPECIAL_TOKEN_FIELDS:
+        token_id = config.get(f"{field}_id")
+        if type(token_id) is not int or token_id < 0:
+            token_id = _token_content(config.get(field))
+        if type(token_id) is int and token_id >= 0:
+            explicit_ids[field] = token_id
+    if explicit_ids:
+        requested_ids = set(explicit_ids.values())
+        names_by_id = {
+            token_id: token
+            for token, token_id in vocab.items()
+            if token_id in requested_ids
+        }
+        for field, token_id in explicit_ids.items():
+            if token_id in names_by_id:
+                role_config[field] = names_by_id[token_id]
+                role_config[f"{field}_id"] = token_id
     names = {
-        field: _token_content(config.get(field)) or defaults.get(field)
+        field: _token_content(role_config.get(field)) or defaults.get(field)
         for field in _SPECIAL_TOKEN_FIELDS
     }
-    special = _special_tokens({}, config)
+    special = _special_tokens({}, role_config)
     for token in names.values():
         if isinstance(token, str) and token in vocab:
             special.setdefault(token, vocab[token])
 
     added_tokens = {}
-    needs_serialized = False
+
+    def add_token(token, token_id, entry, *, is_special):
+        added_tokens[token] = {
+            "id": token_id,
+            "content": token,
+            "special": is_special,
+            "normalized": entry.get("normalized", not is_special),
+            "single_word": entry.get("single_word", False),
+            "lstrip": entry.get("lstrip", False),
+            "rstrip": entry.get("rstrip", False),
+        }
+        if is_special:
+            special.setdefault(token, token_id)
+
     declarations = config.get("added_tokens_decoder")
     if isinstance(declarations, dict):
         for declared_id, entry in declarations.items():
@@ -772,28 +823,34 @@ def _wordpiece_from_vocab(
                 raise ValueError(
                     f"Tokenicer: added token {token!r} does not occupy ID {token_id}"
                 )
-            is_special = entry.get("special") is True
-            descriptor = {
-                "id": token_id,
-                "content": token,
-                "special": is_special,
-                "normalized": entry.get("normalized", not is_special),
-                "single_word": entry.get("single_word", False),
-                "lstrip": entry.get("lstrip", False),
-                "rstrip": entry.get("rstrip", False),
-            }
-            added_tokens[token] = descriptor
-            if is_special:
-                special.setdefault(token, token_id)
-            if (
-                not is_special
-                or vocab_id is None
-                or any(
-                    descriptor[flag]
-                    for flag in ("normalized", "single_word", "lstrip", "rstrip")
+            add_token(token, token_id, entry, is_special=entry.get("special") is True)
+
+    # An ID-specific declaration owns the flags when both forms name a token.
+    for field in _SPECIAL_TOKEN_FIELDS:
+        entry = config.get(field)
+        if (
+            isinstance(entry, dict)
+            and isinstance(token := entry.get("content"), str)
+            and token
+            and token == names[field]
+            and token not in added_tokens
+            and (token_id := vocab.get(token)) is not None
+        ):
+            if special[token] != token_id:
+                raise ValueError(
+                    f"Tokenicer: added token {token!r} does not occupy ID {special[token]}"
                 )
-            ):
-                needs_serialized = True
+            add_token(token, token_id, entry, is_special=True)
+
+    needs_serialized = any(
+        not descriptor["special"]
+        or token not in vocab
+        or any(
+            descriptor[flag]
+            for flag in ("normalized", "single_word", "lstrip", "rstrip")
+        )
+        for token, descriptor in added_tokens.items()
+    )
 
     extras = config.get("extra_special_tokens")
     if isinstance(extras, dict):
@@ -847,6 +904,7 @@ class LeanTokenizer:
     """A small tokenizer facade backed by Tokenicer's engines."""
 
     _graph_pad_multiple = 1
+    _graph_truncate_second_only = False
 
     def __init__(
         self,
@@ -1050,18 +1108,22 @@ class LeanTokenizer:
                 max_length = model_max_length
         if truncation and max_length is not None:
             side = self.config.get("truncation_side") or self._graph_truncation_side
+            only_second = self._graph_truncate_second_only
             if self._serialized_post_processor:
+                limit = self._backend._truncation_limit(max_length)
                 rows = [
-                    self._backend._encode_truncated(text, max_length, side)
+                    self._backend._encode_truncated(
+                        text, limit, side, only_second=only_second
+                    )
                     for text in batch
                 ]
             else:
                 limit = self._content_limit(max_length)
                 keep = slice(-limit, None) if side == "left" and limit else slice(limit)
-                rows = [
-                    self._add_boundary_tokens(ids[keep])
-                    for ids in self._encode_content_batch(batch)
-                ]
+                content = self._encode_content_batch(batch)
+                if only_second and any(len(ids) > limit for ids in content):
+                    raise ValueError("Truncation error: Second sequence not provided")
+                rows = [self._add_boundary_tokens(ids[keep]) for ids in content]
         elif self._serialized_post_processor:
             rows = [self._backend.encode(text) for text in batch]
         else:
@@ -1139,6 +1201,42 @@ def _local_files(path: str | os.PathLike[str]) -> Path:
     return root
 
 
+def _sentencepiece_checkpoint(
+    model_file: Path, config: dict[str, Any], runtime: RuntimeConfig
+) -> SentencePieceProcessor:
+    prefix = config.get("add_prefix_space")
+    if (
+        config.get("tokenizer_class") not in ("LlamaTokenizer", "LlamaTokenizerFast")
+        or config.get("use_fast") is not True
+        or config.get("legacy") is not True
+        or (prefix is not None and prefix is not True)
+    ):
+        return SentencePieceProcessor(model_file=model_file, runtime=runtime)
+
+    payload = model_file.read_bytes()
+    try:
+        proto = ModelProto.FromString(payload)
+    except ValueError as exc:
+        raise RuntimeError(f"Failed to parse SentencePiece model: {exc}") from exc
+    spec = proto.normalizer_spec
+    if (
+        proto.trainer_spec.model_type == TrainerSpec.BPE
+        and not proto.trainer_spec.treat_whitespace_as_suffix
+        and spec.name in ("", "identity")
+        and not spec.precompiled_charsmap
+        and not spec.normalization_rule_tsv
+        and not spec.add_dummy_prefix
+        and not spec.remove_extra_whitespaces
+        and spec.escape_whitespaces
+        and not proto.denormalizer_spec.precompiled_charsmap
+    ):
+        # The legacy fast Llama converter prepends ▁ and then replaces spaces
+        # with ▁. A dummy prefix is equivalent for this model's normalizer.
+        spec.add_dummy_prefix = True
+        payload = proto.SerializeToString()
+    return SentencePieceProcessor(model_proto=payload, runtime=runtime)
+
+
 def load(
     path: str | os.PathLike[str],
     *,
@@ -1162,12 +1260,17 @@ def load(
         if root.is_dir()
         else root.with_name("tokenizer_config.json")
     )
+    config = _read_json(config_path) if config_path.is_file() else {}
     vocab_file = root / "vocab.txt" if root.is_dir() else None
     legacy_qwen = False
-    if root.is_dir() and not graph_path.is_file():
+    if (
+        root.is_dir()
+        and not graph_path.is_file()
+        and config.get("tokenizer_class") in _QWEN_BPE_TOKENIZER_CLASSES
+    ):
         qwen_vocab = root / "vocab.json"
         qwen_merges = root / "merges.txt"
-        legacy_qwen = qwen_vocab.is_file() and qwen_merges.is_file() and config_path.is_file()
+        legacy_qwen = qwen_vocab.is_file() and qwen_merges.is_file()
     model_file = None
     for candidate in (
         "tokenizer.model",
@@ -1188,7 +1291,6 @@ def load(
         raise ValueError(
             f"Tokenicer: {path!r} is not a checkpoint directory or a tokenizer graph file"
         )
-    config = _read_json(config_path) if config_path.is_file() else {}
     content = graph_path.read_bytes() if graph_path.is_file() else None
     graph = json.loads(content) if content is not None else {}
     model = graph.get("model") or {}
@@ -1234,7 +1336,11 @@ def load(
             )
         )
     ):
-        backend = SentencePieceProcessor(model_file=model_file, runtime=runtime)
+        backend = (
+            _sentencepiece_checkpoint(model_file, config, runtime)
+            if content is None
+            else SentencePieceProcessor(model_file=model_file, runtime=runtime)
+        )
         if json_vocab:
             if backend._model.vocab.piece_to_id.keys() == json_vocab.keys():
                 backend = _RemappedSentencePiece(backend, json_vocab)
@@ -1243,8 +1349,10 @@ def load(
         normalizer = None
     elif model_type == "BPE":
         split_node = _find_pre_tokenizer(graph.get("pre_tokenizer"), "Split")
-        if any("▁" in token for token in json_vocab) and _has_legacy_metaspace_pipeline(
-            graph
+        if (
+            "version" not in graph
+            and any("▁" in token for token in json_vocab)
+            and _has_legacy_metaspace_pipeline(graph)
         ):
             backend = _sentencepiece_bpe_encoding(graph, config, runtime)
             normalizer = None
@@ -1274,6 +1382,18 @@ def load(
         # which reads the same file with the ``tokenizers`` runtime.
         backend = _load_serialized_content(graph, content)
         normalizer = None
+    if (
+        model_type == "BPE"
+        and "version" in graph
+        and graph.get("normalizer") is not None
+        and isinstance(backend, _SerializedTokenizer)
+    ):
+        # The serialized decoder filters normalized special pieces by its own rules.
+        special_ids = set(special_ids).difference(
+            int(entry["id"])
+            for entry in graph.get("added_tokens", [])
+            if entry.get("special") and entry.get("normalized")
+        )
     serialized_post_processor = isinstance(backend, _SerializedTokenizer) and (
         vocab_only_wordpiece
         or processor_type
@@ -1333,8 +1453,10 @@ def load(
         tokenizer._graph_pad_id = pad_id
         tokenizer._special_ids.add(pad_id)
     truncation = graph.get("truncation")
-    if isinstance(truncation, dict) and truncation.get("direction") == "Left":
-        tokenizer._graph_truncation_side = "left"
+    if isinstance(truncation, dict):
+        if truncation.get("direction") == "Left":
+            tokenizer._graph_truncation_side = "left"
+        tokenizer._graph_truncate_second_only = truncation.get("strategy") == "OnlySecond"
     return tokenizer
 
 

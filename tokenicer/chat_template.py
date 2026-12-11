@@ -80,6 +80,8 @@ class _Loop:
             return self.length
         if name == "depth":
             return self.depth
+        if name == "depth0":
+            return self.depth - 1
         if name == "previtem":
             return self.items[index0 - 1] if index0 > 0 else UNDEFINED
         if name == "nextitem":
@@ -125,19 +127,23 @@ class _Macro:
             raise TypeError(
                 f"macro {self.name!r} received unexpected keyword arguments"
             )
+        pending_defaults = []
         for index, param in enumerate(self.params):
             if index < len(args):
                 frame[param] = args[index]
             elif param in kwargs:
                 frame[param] = kwargs[param]
-            elif index < len(self.defaults) and self.defaults[index] is not None:
-                frame[param] = self.defaults[index](frame)
             else:
                 frame[param] = UNDEFINED
+                default = self.defaults[index]
+                if default is not None:
+                    pending_defaults.append((param, default))
         if "varargs" in self.captures:
             frame["varargs"] = extra_args
         if "kwargs" in self.captures:
             frame["kwargs"] = extra_kwargs
+        for param, default in pending_defaults:
+            frame[param] = default(frame)
         out = []
         _run_block(self.body, frame, out)
         return "".join(out)
@@ -159,6 +165,9 @@ class _BoundMethod:
 
 class _Namespace(dict):
     """Internal template state with attribute names owned by the template."""
+
+    def __bool__(self):
+        return True
 
 
 class _SafeText(str):
@@ -257,6 +266,8 @@ def _get_item(obj, key):
     if obj is UNDEFINED:
         return UNDEFINED
     kind = type(obj)
+    if kind is _Loop and type(key) in (str, _SafeText):
+        return obj.get(key)
     if kind not in (dict, _Namespace, list, tuple, str, _SafeText):
         return UNDEFINED
     try:
@@ -951,9 +962,20 @@ def _filter_map(value, *args, **kwargs):
     return [function(item, *arguments, **kwargs) for item in value]
 
 
-def _filter_join(value, separator="", attribute=None):
+_JOIN_DELIMITER_UNSET = object()
+
+
+def _filter_join(
+    value, d=_JOIN_DELIMITER_UNSET, attribute=None, *, separator=_JOIN_DELIMITER_UNSET
+):
+    if d is _JOIN_DELIMITER_UNSET:
+        d = "" if separator is _JOIN_DELIMITER_UNSET else separator
+    elif separator is not _JOIN_DELIMITER_UNSET:
+        raise TypeError("join received both d and separator")
+    if value is UNDEFINED:
+        value = ()
     path = _attribute_path(attribute)
-    return separator.join(_to_text(_attribute_value(item, path)) for item in value)
+    return _to_text(d).join(_to_text(_attribute_value(item, path)) for item in value)
 
 
 def _filter_sort(value, reverse=False, case_sensitive=False, attribute=None):

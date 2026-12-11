@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import shutil
 import site
 import subprocess
 import sys
@@ -138,6 +139,52 @@ def test_cython_jit_cache_separates_linker_overrides(tmp_path, monkeypatch):
             _jit._native()
 
     assert cache_dirs[0] != cache_dirs[1]
+
+
+@pytest.mark.parametrize("setting", ["CC", "LDSHARED"])
+def test_cython_jit_cache_separates_resolved_toolchains(tmp_path, monkeypatch, setting):
+    from tokenicer.engines import _jit
+
+    cache_dirs = set()
+
+    def stop_before_compile(command, *, cwd, **kwargs):
+        cache_dirs.add(Path(cwd).parent)
+        return subprocess.CompletedProcess(command, 1, stdout="stop before compile")
+
+    def which(name):
+        if name == "test-tool":
+            return str(tmp_path / os.environ["PATH"] / name)
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(_jit.subprocess, "run", stop_before_compile)
+    monkeypatch.setattr(shutil, "which", which)
+    monkeypatch.setenv(setting, "test-tool -pipe")
+
+    for bin_dir in ("first-bin", "second-bin"):
+        monkeypatch.setenv("PATH", bin_dir)
+        with pytest.raises(RuntimeError, match="stop before compile"):
+            _jit._native()
+
+    assert len(cache_dirs) == 2
+
+
+@pytest.mark.parametrize("cc", [None, "cc -pipe"], ids=["default", "configured"])
+def test_native_jit_cache_separates_resolved_compilers(tmp_path, monkeypatch, cc):
+    from tokenicer.engines import _jit
+
+    def which(name):
+        return str(tmp_path / os.environ["PATH"] / name)
+
+    monkeypatch.setattr(shutil, "which", which)
+    if cc is None:
+        monkeypatch.delenv("CC", raising=False)
+    else:
+        monkeypatch.setenv("CC", cc)
+
+    monkeypatch.setenv("PATH", "first-bin")
+    first = _jit._native_digest()
+    monkeypatch.setenv("PATH", "second-bin")
+    assert _jit._native_digest() != first
 
 
 @pytest.mark.parametrize(

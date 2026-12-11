@@ -21,6 +21,8 @@ batch. Use `padding="max_length", max_length=128` to pad shorter sequences
 to 128 tokens. Also pass `truncation=True` to limit longer sequences.
 Truncation reserves room for checkpoint template tokens such as `[CLS]` and
 `[SEP]`. It raises `ValueError` if `max_length` cannot fit them.
+A saved `only_second` truncation strategy raises `ValueError` when a single
+input requires truncation. Inputs within the token budget still encode normally.
 The padding ID comes from `pad_token_id`, the vocabulary entry named by
 `pad_token`, the saved graph's padding ID, or `config.json`'s
 `pad_token_id` in that order. The attention mask marks inserted
@@ -51,6 +53,8 @@ omits special IDs resolved from checkpoint token names and configured padding.
   whitespace on each line. The loader resolves the conventional BERT
   special-token names, or names declared in the tokenizer configuration,
   against the vocabulary and honors the configured Han character splitting.
+  Explicit special-token IDs that resolve in the vocabulary take precedence
+  over configured names and defaults.
   When both CLS and SEP are present, it inserts them around each input by default.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /
   `add_eos_token`.
@@ -115,8 +119,8 @@ current messages, configuration, and keyword arguments.
   the continuation prefix on the first decoded token. Vocabulary-only BERT
   uses the serialized backend for ordinary added tokens, IDs outside the base
   vocabulary, and matching flags such as `normalized`, `single_word`, `lstrip`,
-  and `rstrip` in `added_tokens_decoder`. The backend must preserve the
-  checkpoint's declared IDs.
+  and `rstrip` in `added_tokens_decoder` or named token descriptors for pieces
+  in the base vocabulary. The backend preserves the checkpoint's declared IDs.
   The processor builds its ID-to-token lookup once when it loads the vocabulary.
 - SentencePiece BPE and unigram model files (Llama-2, Mistral, TinyLlama,
   Gemma, T5, BART, XLM-R, and compatible checkpoints). A saved Unigram graph is
@@ -126,6 +130,9 @@ current messages, configuration, and keyword arguments.
   version can remap the model IDs by piece name. A graph with a different
   vocabulary uses its own serialized pipeline. Saved Metaspace graphs use
   their declared normalization and decoding.
+  A model-only Llama checkpoint that explicitly requests legacy fast
+  tokenization uses the corresponding leading metaspace on compatible
+  identity-normalized BPE models.
 - `TemplateProcessing`, `BertProcessing`, and `RobertaProcessing`
   post-processors, including
   `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`. A template
