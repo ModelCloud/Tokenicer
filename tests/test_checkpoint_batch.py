@@ -383,6 +383,35 @@ def test_checkpoint_batch_uses_configured_bpe_batch_path(tmp_path, monkeypatch):
     assert calls == [3]
 
 
+@pytest.mark.parametrize(
+    ("threads", "length", "batched"),
+    [(0, 512 << 10, True), (4, 64 << 10, True), (1, 512 << 10, False), (4, 16, False)],
+)
+def test_checkpoint_single_bpe_row_uses_parallel_batch_when_eligible(
+    tmp_path, monkeypatch, threads, length, batched
+):
+    vocabulary = {char: byte for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocabulary, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path, runtime=RuntimeConfig(threads=threads))
+    backend = tokenizer._backend
+    if backend._native_encoder is None or not backend._native_scan_is_linear:
+        pytest.skip("needs a native BPE engine with linear scanning")
+    batch = backend.encode_ordinary_batch
+    calls = []
+
+    def spy(texts, *, threads=None):
+        calls.append(threads)
+        return batch(texts, threads=threads)
+
+    monkeypatch.setattr(backend, "encode_ordinary_batch", spy)
+    text = "a " * (length // 2)
+    assert tokenizer([text])["input_ids"] == [reference.encode(text).ids]
+    assert calls == ([threads] if batched else [])
+
+
 def test_sentencepiece_batch_thread_options(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 

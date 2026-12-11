@@ -45,8 +45,11 @@ saved `pad_to_multiple_of`, and `padding="do_not_pad"` leaves rows untouched.
 Pass one `input_ids` row directly to `decode()` to read its text.
 
 Eligible BPE and SentencePiece batches use their engine's batch path with the
-thread count from `RuntimeConfig`. With `skip_special_tokens=True`, decoding
-omits special IDs resolved from checkpoint token names and configured padding.
+thread count from `RuntimeConfig`. Native BPE can also batch a single long
+input. The threshold is 65,536 characters when requesting multiple workers
+and 524,288 characters for automatic scheduling. With
+`skip_special_tokens=True`, decoding omits special IDs resolved from checkpoint
+token names and configured padding.
 The filter reads integer-like token IDs through their `__index__` method.
 
 ## What it reads

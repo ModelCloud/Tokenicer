@@ -969,10 +969,11 @@ static void tc_batch_shrink_ids(tc_batch *out, size_t reserved) {
 }
 
 static int tc_auto_threads(size_t count, size_t total_bytes) {
+    const size_t minimum_bytes = count == 1 ? (512u << 10) : (64u << 10);
     size_t average;
     int optimal;
 
-    if (count < 2 || (count < 8 && total_bytes < 65536)) {
+    if (count < 8 && total_bytes < minimum_bytes) {
         return 1;
     }
     average = total_bytes / count;
