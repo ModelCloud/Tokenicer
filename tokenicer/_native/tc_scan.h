@@ -28,82 +28,6 @@
 extern "C" {
 #endif
 
-static inline int tc_utf8(const uint8_t *text, size_t length, size_t index,
-                   uint32_t *cp, size_t *next) {
-    uint8_t b0 = text[index];
-
-    if (b0 < 0x80) {
-        *cp = b0;
-        *next = index + 1;
-        return 0;
-    }
-    if ((b0 & 0xe0) == 0xc0) {
-        uint8_t b1;
-        uint32_t value;
-        if (index + 1 >= length) {
-            return -1;
-        }
-        b1 = text[index + 1];
-        if ((b1 & 0xc0) != 0x80) {
-            return -1;
-        }
-        value = ((uint32_t)(b0 & 0x1f) << 6) | (b1 & 0x3f);
-        if (value < 0x80) {
-            return -1;
-        }
-        *cp = value;
-        *next = index + 2;
-        return 0;
-    }
-    if ((b0 & 0xf0) == 0xe0) {
-        uint8_t b1;
-        uint8_t b2;
-        uint32_t value;
-        if (index + 2 >= length) {
-            return -1;
-        }
-        b1 = text[index + 1];
-        b2 = text[index + 2];
-        if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80) {
-            return -1;
-        }
-        value = ((uint32_t)(b0 & 0x0f) << 12) |
-                ((uint32_t)(b1 & 0x3f) << 6) | (b2 & 0x3f);
-        if (value < 0x800 || (value >= 0xd800 && value <= 0xdfff)) {
-            return -1;
-        }
-        *cp = value;
-        *next = index + 3;
-        return 0;
-    }
-    if ((b0 & 0xf8) == 0xf0) {
-        uint8_t b1;
-        uint8_t b2;
-        uint8_t b3;
-        uint32_t value;
-        if (index + 3 >= length) {
-            return -1;
-        }
-        b1 = text[index + 1];
-        b2 = text[index + 2];
-        b3 = text[index + 3];
-        if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80 ||
-            (b3 & 0xc0) != 0x80) {
-            return -1;
-        }
-        value = ((uint32_t)(b0 & 0x07) << 18) |
-                ((uint32_t)(b1 & 0x3f) << 12) |
-                ((uint32_t)(b2 & 0x3f) << 6) | (b3 & 0x3f);
-        if (value < 0x10000 || value > 0x10ffff) {
-            return -1;
-        }
-        *cp = value;
-        *next = index + 4;
-        return 0;
-    }
-    return -1;
-}
-
 static inline int tc_classify(tc_unicode_classifier *classifier,
                               const uint8_t *text, size_t length, size_t index,
                               uint32_t *cp, size_t *next) {
@@ -114,10 +38,7 @@ static inline int tc_classify(tc_unicode_classifier *classifier,
         *next = index + 1;
         return tc_ascii_class[byte];
     }
-    if (tc_utf8(text, length, index, cp, next) != 0) {
-        return -1;
-    }
-    return tc_unicode_class(classifier, *cp, text + index, *next - index);
+    return tc_unicode_classify_utf8(classifier, text, length, index, cp, next);
 }
 
 static uint32_t tc_fold(uint32_t cp, int cls) {
@@ -133,6 +54,12 @@ static uint32_t tc_fold(uint32_t cp, int cls) {
 static size_t tc_letter_run(tc_unicode_classifier *classifier,
                             const uint8_t *text, size_t length, size_t index) {
     while (index < length) {
+        while (index < length && ((text[index] | 0x20u) - 'a') < 26u) {
+            index++;
+        }
+        if (index == length || text[index] < 0x80) {
+            return index;
+        }
         uint32_t cp;
         size_t next;
         int cls = tc_classify(classifier, text, length, index, &cp, &next);

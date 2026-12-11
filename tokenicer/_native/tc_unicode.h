@@ -26,9 +26,9 @@ typedef struct tc_unicode_classifier tc_unicode_classifier;
 tc_unicode_classifier *tc_unicode_create(int unicode_white_space);
 void tc_unicode_free(tc_unicode_classifier *classifier);
 
-/* Classify a validated UTF-8 scalar, or return -1 on a PyPcre error. */
-int tc_unicode_class(tc_unicode_classifier *classifier, uint32_t cp,
-                     const uint8_t *text, size_t length);
+/* Validate and classify a non-ASCII UTF-8 scalar, or return -1 on failure. */
+int tc_unicode_classify_utf8(tc_unicode_classifier *classifier, const uint8_t *text,
+                             size_t length, size_t index, uint32_t *cp, size_t *next);
 
 #ifdef __cplusplus
 }

@@ -278,7 +278,9 @@ generation tag and invalidates the old entries. The table is cleared when
 the tag wraps.
 
 Pieces of eight bytes or fewer keep their bytes inline in the cache entry, so
-a hit is one key compare and no second read into the key blob. Single-ID
+a hit is one key compare and no second read into the key blob. Short-key
+packing uses bounded fixed-width loads. Long-key offsets live after the
+entry array, keeping more entries in each cache line. Single-ID
 results also fit in the entry and leave the ID arena for multi-ID results. The encoder
 acquires the thread cache on the first piece that needs it and reuses that
 handle for the document or segmented worker run. The direct rank tables
@@ -298,8 +300,10 @@ direct-mapped 32-bit entries. A cache miss queries one UTF-8 scalar and a
 fixed ASCII suffix. Concurrent workers publish the code point and its
 properties together in one atomic word, so a collision can only require
 another lookup. The encoder owns this cache and the compiled property
-pattern. The scanner lives in `tc_scan.h` so the encoder can inline its piece
-handler and avoid an indirect call per piece.
+pattern. ASCII letter runs stay in the scanner's inline loop. The non-ASCII
+classifier validates UTF-8 and looks up Unicode properties. The scanner lives
+in `tc_scan.h` so the encoder can inline its piece handler and avoid an
+indirect call per piece.
 
 Decode packs each token's byte offset and length into one 32-bit word when
 the blob fits 24 bits and every token is shorter than 256 bytes (the common
