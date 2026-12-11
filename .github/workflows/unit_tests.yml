@@ -32,7 +32,7 @@ jobs:
           dir="tests"
           json_array="["
 
-          for file in "$dir"/*; do
+          for file in "$dir"/test_*.py; do
           [ -f "$file" ] || continue
           filename=$(basename "$file")
           json_array+="\"$filename\","
