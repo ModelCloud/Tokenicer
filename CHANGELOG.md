@@ -2,6 +2,8 @@
 
 ## 0.0.31 (unreleased)
 
+- Require PyPcre 0.8.0 so native BPE works on macOS with a PCRE2 build that lacks JIT support.
+
 - Refresh the README with the Token Fold banner and add the matching WebP logo.
 - Release cached native Python token IDs when the encoder is destroyed, including allocations that lose concurrent publication.
 - Preserve ordinary BPE added tokens by using the serialized graph for their normalization, word-boundary and whitespace rules.

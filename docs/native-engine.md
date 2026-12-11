@@ -10,10 +10,9 @@ the reference token ids exactly (validated against `tiktoken` and the
 Tokenicer corpus), releases the GIL for every hot loop, and is safe to call
 from any number of threads at once.
 
-PyPcre 0.7.0 or newer is required: that release ships the `pypcre._abi`
-capsule and the `pcre/include/pypcre_abi.h` header the engine consumes. If the
-JIT build fails for another reason (no compiler, unsupported platform),
-Tokenicer falls back to the compiled Cython kernels.
+PyPcre 0.8.0 or newer is required. It supplies the native matcher and
+supports interpreted matching on macOS builds of PCRE2 without JIT. If the
+native extension cannot build, Tokenicer falls back to the Cython kernels.
 
 Both JIT builders run in isolated subprocesses. If the parent interpreter has
 its user site enabled and on its import path, the builders can also load build
