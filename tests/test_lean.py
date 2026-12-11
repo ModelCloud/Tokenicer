@@ -2320,6 +2320,90 @@ def test_chat_helpers_request_text_and_forward_external_encode_options():
     assert encode_chat(tokenizer, messages, special_tokens=True) == [0, 1]
 
 
+@pytest.mark.parametrize("prefix", [True, False])
+def test_model_only_fast_llama_honors_added_tokens(tmp_path, prefix):
+    from tokenicer.engines.sentencepiece_model_pb2 import (
+        CONTROL,
+        NORMAL,
+        UNKNOWN,
+        ModelProto,
+        TrainerSpec,
+    )
+
+    proto = ModelProto()
+    proto.trainer_spec.model_type = TrainerSpec.BPE
+    proto.normalizer_spec.name = "identity"
+    proto.normalizer_spec.remove_extra_whitespaces = False
+    entries = [
+        ("<unk>", UNKNOWN, 0),
+        ("<s>", CONTROL, 0),
+        ("</s>", CONTROL, 0),
+        ("▁", NORMAL, 0),
+        ("a", NORMAL, 0),
+        ("b", NORMAL, 0),
+        ("▁a", NORMAL, -1),
+        ("aa", NORMAL, -2),
+        ("▁aa", NORMAL, -3),
+    ]
+    for token, kind, score in entries:
+        proto.pieces.add(piece=token, type=kind, score=score)
+    (tmp_path / "tokenizer.model").write_bytes(proto.SerializeToString())
+    descriptors = {
+        "0": {"content": "<unk>", "special": True, "normalized": False},
+        "1": {"content": "<s>", "special": True, "normalized": False},
+        "2": {"content": "</s>", "special": True, "normalized": False, "rstrip": True},
+        "9": {"content": "<img>", "special": True, "normalized": False},
+    }
+    checkpoint = {
+        "tokenizer_class": "LlamaTokenizer",
+        "legacy": False,
+        "add_prefix_space": prefix,
+        "bos_token": "<s>",
+        "eos_token": "</s>",
+        "add_bos_token": True,
+        "added_tokens_decoder": descriptors,
+    }
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(checkpoint), encoding="utf-8"
+    )
+
+    vocab = {entry[0]: i for i, entry in enumerate(entries)}
+    reference = Tokenizer(
+        models.BPE(
+            vocab,
+            [("▁", "a"), ("a", "a"), ("▁a", "a"), ("▁", "aa")],
+            unk_token="<unk>",
+            fuse_unk=True,
+            byte_fallback=True,
+        )
+    )
+    scheme = "first" if prefix else "never"
+    reference.pre_tokenizer = pre_tokenizers.Metaspace(
+        replacement="▁", prepend_scheme=scheme, split=False
+    )
+    decoder = [decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse()]
+    if prefix:
+        decoder.append(decoders.Strip(" ", 1, 0))
+    reference.decoder = decoders.Sequence(decoder)
+    reference.add_special_tokens(
+        [AddedToken(**entry) for entry in descriptors.values()]
+    )
+    reference.post_processor = processors.TemplateProcessing(
+        single="<s> $A", special_tokens=[("<s>", 1)]
+    )
+
+    tokenizer = load(tmp_path)
+    lines = ["", "aa aa", "  aa", "<img> aa", "a</s> aa", "<s>a</s><img>"]
+    expected = [item.ids for item in reference.encode_batch(lines)]
+    assert tokenizer(lines)["input_ids"] == expected
+    for text, ids in zip(lines, expected, strict=True):
+        assert tokenizer.encode(text) == ids
+        assert tokenizer.decode(ids) == reference.decode(ids, skip_special_tokens=False)
+        assert tokenizer.decode(ids, skip_special_tokens=True) == reference.decode(
+            ids, skip_special_tokens=True
+        )
+
+
 @pytest.mark.parametrize("add_boundaries", [False, True])
 def test_model_only_sentencepiece_uses_boundary_ids_from_model(tmp_path, add_boundaries):
     sentencepiece = pytest.importorskip("sentencepiece")

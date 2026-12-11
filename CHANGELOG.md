@@ -15,6 +15,7 @@
 - Combine legacy BERT added-token IDs with their matching flags from checkpoint metadata.
 - Match legacy fast Llama prefix handling for compatible model-only checkpoints. Resolve SentencePiece special IDs by vocabulary name and type, preserve leading whitespace during decode, and apply denormalizer settings independently.
 - Use SentencePiece model boundary IDs when requested and retain vocabulary-only BERT additional specials.
+- Honor added tokens in compatible model-only non-legacy fast Llama checkpoints.
 - Match Jinja `join`, loop metadata, macro defaults, and namespace truthiness in chat templates.
 - Match Jinja rounding, iterable filters, type tests, namespace initialization, and chat loop validation.
 - Match Jinja tuple expressions, operator precedence, lazy addition, implicit macro callers, and title casing.
