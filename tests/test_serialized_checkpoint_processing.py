@@ -202,6 +202,60 @@ def test_serialized_truncation_uses_effective_processor_slots(tmp_path):
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
+def test_composed_truncation_retains_input_hidden_without_specials(tmp_path, side):
+    reference = _write_checkpoint(
+        tmp_path,
+        processors.Sequence(
+            [
+                processors.TemplateProcessing(
+                    single="[CLS] $A", special_tokens=[("[CLS]", 3)]
+                ),
+                processors.TemplateProcessing(
+                    single="[CLS]", special_tokens=[("[CLS]", 3)]
+                ),
+            ]
+        ),
+    )
+    maximum = reference.num_special_tokens_to_add(False) + 1
+    # The checkpoint's padding role and direction override the saved graph.
+    reference.enable_padding(length=maximum, pad_id=0, pad_token="[UNK]")
+    reference.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"pad_token_id": 2, "padding_side": side, "truncation_side": side})
+    )
+    tokenizer = load(tmp_path)
+    texts = ["a b", "", "b", "b a a"]
+
+    legacy = pickle.loads(pickle.dumps(tokenizer))
+    backend = legacy._backend
+    backend._backend.post_processor = backend._detached_post_processor
+    del backend._detached_post_processor
+    restored = (
+        tokenizer,
+        pickle.loads(pickle.dumps(tokenizer)),
+        pickle.loads(pickle.dumps(legacy)),
+    )
+    reference.no_padding()
+    for loaded in restored:
+        for text in texts:
+            for special_tokens in (False, True):
+                assert loaded.encode(text, special_tokens=special_tokens) == (
+                    reference.encode(text, add_special_tokens=special_tokens).ids
+                )
+
+    reference.enable_padding(length=maximum, direction=side, pad_id=2, pad_token="b")
+    reference.enable_truncation(maximum, direction=side)
+    rows = reference.encode_batch(texts)
+    for loaded in restored:
+        assert loaded(
+            texts, padding="max_length", truncation=True, max_length=maximum
+        ) == {
+            "input_ids": [row.ids for row in rows],
+            "attention_mask": [row.attention_mask for row in rows],
+        }
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
 @pytest.mark.parametrize("last_stage", ["bert", "template"])
 def test_composed_truncation_preserves_earlier_boundary_tokens(
     tmp_path, side, last_stage

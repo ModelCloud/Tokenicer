@@ -23,6 +23,8 @@ Truncation reserves room for checkpoint template tokens such as `[CLS]` and
 `[SEP]`. It raises `ValueError` if `max_length` cannot fit them.
 Composed post-processors reserve room for every emitted boundary token,
 including tokens repeated by a later stage.
+Batch truncation preserves the input slots used with specials enabled, even
+when the same processor emits no input with specials disabled.
 A saved `only_second` truncation strategy raises `ValueError` when a single
 input exceeds a positive content budget. With zero room for content, the
 encoder emits any configured boundary tokens before padding.
