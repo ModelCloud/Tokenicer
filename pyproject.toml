@@ -31,6 +31,7 @@ authors = [
     {name = "ModelCloud", email = "qubitium@modelcloud.ai"}
 ]
 classifiers = [
+    "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
 ]
