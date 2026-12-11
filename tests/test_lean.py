@@ -212,18 +212,29 @@ def test_wordpiece_checkpoint_normalization_matches_serialized_graph(
 
 
 @pytest.mark.parametrize("max_length", [1, 2, 3, 5])
-def test_lean_truncation_preserves_wordpiece_template(tmp_path, max_length):
+@pytest.mark.parametrize("processor_kind", ["template", "bert"])
+def test_lean_truncation_preserves_wordpiece_boundaries(
+    tmp_path, max_length, processor_kind
+):
     vocab = {"[UNK]": 0, "[PAD]": 1, "[CLS]": 2, "[SEP]": 3, "hi": 4}
     reference = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
     reference.normalizer = normalizers.BertNormalizer()
     reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
-    reference.post_processor = processors.TemplateProcessing(
-        single="[CLS] $A [SEP]",
-        special_tokens=[("[CLS]", 2), ("[SEP]", 3)],
-    )
+    if processor_kind == "bert":
+        reference.post_processor = processors.BertProcessing(("[SEP]", 3), ("[CLS]", 2))
+    else:
+        reference.post_processor = processors.TemplateProcessing(
+            single="[CLS] $A [SEP]",
+            special_tokens=[("[CLS]", 2), ("[SEP]", 3)],
+        )
     reference.save(str(tmp_path / "tokenizer.json"))
     texts = ["hi hi hi", "hi"]
     tokenizer = load(tmp_path)
+    for special_tokens in (True, False):
+        for text in ("", *texts):
+            assert tokenizer.encode(text, special_tokens=special_tokens) == (
+                reference.encode(text, add_special_tokens=special_tokens).ids
+            )
     if max_length < 2:
         with pytest.raises(ValueError, match="max_length must fit"):
             tokenizer(texts, truncation=True, max_length=max_length)

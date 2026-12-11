@@ -74,7 +74,8 @@ current messages, configuration, and keyword arguments.
   checkpoints). Unigram ids are remapped onto the `tokenizer.json`
   vocabulary when the checkpoint ships both, so ids match the serialized
   tokenizer exactly.
-- `TemplateProcessing` and `RobertaProcessing` post-processors, including
+- `TemplateProcessing`, `BertProcessing`, and `RobertaProcessing`
+  post-processors, including
   `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`. A template
   uses its declared token ID lists, including IDs outside the model vocabulary.
 - NFC/NFKC/NFD/NFKD, lowercase, strip, prepend, and simple replace
