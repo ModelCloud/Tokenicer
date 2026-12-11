@@ -9,7 +9,9 @@ requirements apply even when Tokenicer's own JIT is disabled.
 
 Tokenicer uses `tokenizers` 0.23.1 or newer within the 0.23 series on
 Python 3.10 through 3.13. On Python 3.14 and newer the minimum is 0.23.3,
-which provides CPython 3.14 free-threaded wheels. The portable dependency
+which provides CPython 3.14 free-threaded wheels. Use CPython 3.14 for
+free-threaded installs. On Apple silicon, standard free-threaded CPython 3.13
+and 3.15 installs can fail when building dependencies. The portable dependency
 markers identify Python versions, so both Python 3.14 ABIs use the same
 minimum. [Dependency markers](https://packaging.python.org/en/latest/specifications/dependency-specifiers/#environment-markers) · [Tokenizers 0.23.3 wheels](https://pypi.org/project/tokenizers/0.23.3/#files)
 
