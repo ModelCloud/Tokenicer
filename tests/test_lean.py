@@ -2205,6 +2205,46 @@ def test_saved_bytelevel_bpe_decodes_added_special_pieces(tmp_path, special):
         )
 
 
+@pytest.mark.parametrize(
+    ("raw", "normalized"),
+    [("<a>", "<a>b"), ("<raw>", "x<raw>"), ("<b>", "x<b>猫")],
+)
+def test_saved_bytelevel_bpe_matches_raw_specials_first(tmp_path, raw, normalized):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens(
+        [
+            AddedToken(raw, special=True, normalized=False),
+            AddedToken(normalized, special=True, normalized=True),
+        ]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    texts = [normalized, f" {normalized} é ", f"{raw}{normalized}", "", "中文"]
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    assert [tokenizer.encode(text, special_tokens=False) for text in texts] == expected
+    assert tokenizer(texts)["input_ids"] == expected
+    for ids in expected:
+        assert tokenizer.decode(ids) == reference.decode(ids, skip_special_tokens=False)
+        assert tokenizer.decode(ids, skip_special_tokens=True) == reference.decode(ids)
+
+    for side in ("left", "right"):
+        reference.enable_truncation(2, direction=side)
+        (tmp_path / "tokenizer_config.json").write_text(
+            json.dumps({"truncation_side": side})
+        )
+        assert load(tmp_path)(texts, truncation=True, max_length=2)["input_ids"] == [
+            row.ids for row in reference.encode_batch(texts)
+        ]
+
+
 def test_saved_bytelevel_bpe_matches_normalized_added_specials(tmp_path):
     from tokenicer.lean import _BYTE_ENCODER
 
