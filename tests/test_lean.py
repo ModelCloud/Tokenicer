@@ -3423,6 +3423,54 @@ def test_chat_compiler_reuses_small_standalone_source_until_replacement(
     assert compiler.calls == 2
 
 
+
+def test_chat_compiler_skips_oversized_file_reads_and_accepts_unicode_boundary(
+    tmp_path, monkeypatch
+):
+    from tokenicer import chat_asset, encode_chat, render_chat
+    from tokenicer.chat_template import Template
+
+    _write_checkpoint(tmp_path)
+    path = tmp_path / "chat_template.jinja"
+    message = "{{ messages[0].content }}"
+    path.write_text("{#" + "a" * (128 << 10) + "#}" + message, encoding="utf-8")
+    tokenizer = load(tmp_path)
+    messages = [{"role": "user", "content": "ab"}]
+    reads = []
+    compiled_sources = []
+    original = chat_asset._read_template_source
+
+    def read(path):
+        reads.append(path)
+        return original(path)
+
+    def compile_template(source):
+        compiled_sources.append(source)
+        return Template(source)
+
+    monkeypatch.setattr(chat_asset, "_read_template_source", read)
+    assert render_chat(tokenizer, messages) == "ab"
+    assert render_chat(tokenizer, messages, compile=compile_template) == "ab"
+    assert encode_chat(
+        tokenizer, messages, compile=compile_template, special_tokens=False
+    ) == [2]
+    assert len(reads) == 1
+    assert compiled_sources == []
+
+    suffix = "#}" + message + "a"
+    eligible = "{#" + "🧑" * (16384 - len(suffix) - 2) + suffix
+    replacement = tmp_path / "replacement.jinja"
+    replacement.write_text(eligible, encoding="utf-8")
+    replacement.replace(path)
+
+    assert render_chat(tokenizer, messages, compile=compile_template) == "aba"
+    assert encode_chat(
+        tokenizer, messages, compile=compile_template, special_tokens=False
+    ) == [2, 0]
+    assert len(reads) == 2
+    assert compiled_sources == [eligible]
+
+
 def test_chat_helpers_pass_standard_options_through_forwarding_wrappers():
     from tokenicer import encode_chat, render_chat
 

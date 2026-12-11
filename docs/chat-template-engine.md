@@ -115,6 +115,10 @@ python benchmarks/chat_template.py /path/to/model/dir
 outside the subset. There is no Jinja2 fallback: Jinja2 is not a dependency of
 Tokenicer.
 
+`tojson` leaves Unicode characters unescaped unless the template passes
+`ensure_ascii=True`. It accepts this keyword alongside indentation, separators,
+and key sorting.
+
 The chat benchmark and Jinja corpus test prefer a checkpoint’s standalone `chat_template.jinja` over an inline template in `tokenizer_config.json`. The corpus comparison uses Jinja2 as a test dependency.
 
 An explicit compiler passed to `render_chat` or `encode_chat` can decline a
@@ -131,5 +135,6 @@ declared or accepted through variadic keywords. An explicitly declared
 The explicit compiler cache retains successful compiled templates by callable
 identity. A declined compilation can be retried on a later request. For
 standalone template files up to 64 KiB, the source cache keeps at most 16
-versions keyed by file metadata. Replacing a file invalidates the source on
-the next render.
+versions keyed by file metadata. Larger UTF-8 files already exceed the explicit
+compiler's 16,384-character limit, so they go directly to the checkpoint
+formatter. Replacing a file invalidates the source on the next render.

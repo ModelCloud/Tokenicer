@@ -205,6 +205,24 @@ _CASES = [
     ),
     ("tojson", "{{ tools | tojson }}", {"tools": {"a": 1}}, '{"a": 1}'),
     (
+        "tojson-explicit-unicode",
+        "{% for tool in tools %}{{ tool | tojson(ensure_ascii=False) }}{% endfor %}",
+        {"tools": [{"name": "café_日本語"}]},
+        '{"name": "café_日本語"}',
+    ),
+    (
+        "tojson-ascii",
+        "{{ tool | tojson(ensure_ascii=True, separators=(',', ':'), sort_keys=True) }}",
+        {"tool": {"name": "café", "label": "🧑"}},
+        r'{"label":"\ud83e\uddd1","name":"caf\u00e9"}',
+    ),
+    (
+        "tojson-positional-indent",
+        "{{ tool | tojson(2) }}",
+        {"tool": {"name": "café"}},
+        '{\n  "name": "café"\n}',
+    ),
+    (
         "items",
         "{% for k, v in d | items %}{{ k }}={{ v }};{% endfor %}",
         {"d": {"a": 1, "b": 2}},
