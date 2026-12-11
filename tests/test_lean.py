@@ -10,6 +10,7 @@ import sys
 import pytest
 from tokenizers import (
     AddedToken,
+    Regex,
     Tokenizer,
     decoders,
     models,
@@ -1293,6 +1294,75 @@ def test_strip_normalizer_respects_checkpoint_flags(tmp_path, left, right):
     expected = [reference.encode(text).ids for text in texts]
     assert [tokenizer.encode(text) for text in texts] == expected
     assert tokenizer(texts)["input_ids"] == expected
+
+
+@pytest.mark.parametrize(
+    ("normalizer", "texts"),
+    [
+        (normalizers.Strip(), ["\x1ca\x1c", " a ", "\x85a\x85"]),
+        (normalizers.Prepend("X"), ["", "ab"]),
+        (
+            normalizers.Sequence([normalizers.Strip(), normalizers.Prepend("X")]),
+            ["  ", " a "],
+        ),
+        (normalizers.Replace(Regex("([ab])"), r"\1X"), ["ab", " c "]),
+    ],
+)
+def test_lean_bpe_preserves_normalizer_semantics(tmp_path, normalizer, texts):
+    from tokenicer.lean import _BYTE_ENCODER
+
+    vocab = {char: byte for byte, char in _BYTE_ENCODER.items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.normalizer = normalizer
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    for text in texts:
+        assert tokenizer.encode(text) == reference.encode(text).ids
+
+
+@pytest.mark.parametrize(
+    ("options", "extra_vocab", "merges", "texts"),
+    [
+        ({"dropout": 1.0}, {"ab": 256}, [("a", "b")], ["ab", "abab"]),
+        ({"continuing_subword_prefix": "##"}, {"##b": 256}, [], ["ab", "b"]),
+        ({"end_of_word_suffix": "</w>"}, {"b</w>": 256}, [], ["ab", "b"]),
+    ],
+)
+def test_saved_bpe_model_options_preserve_ids(tmp_path, options, extra_vocab, merges, texts):
+    from tokenicer.lean import _BYTE_ENCODER
+
+    vocab = {char: byte for byte, char in _BYTE_ENCODER.items()} | extra_vocab
+    reference = Tokenizer(models.BPE(vocab, merges, **options))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    for text in texts:
+        assert tokenizer.encode(text) == reference.encode(text).ids
+
+
+def test_partial_bytelevel_bpe_skips_missing_symbols(tmp_path):
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    texts = ["a🙂b", "ab x", "🙂", "ab"]
+    assert tokenizer(texts)["input_ids"] == [row.ids for row in reference.encode_batch(texts)]
+
+
+def test_standalone_split_bpe_preserves_unicode_model_tokens(tmp_path):
+    reference = Tokenizer(models.BPE({"é": 0}, []))
+    reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    assert load(tmp_path).encode("é") == reference.encode("é").ids
 
 
 def test_regex_replace_normalizer(tmp_path):

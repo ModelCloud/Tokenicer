@@ -75,6 +75,15 @@ def _normalizer_chain(node: Any) -> list[Any]:
     return [node]
 
 
+# The saved Strip normalizer uses Unicode White_Space. Python also treats
+# U+001C through U+001F as whitespace.
+_STRIP_SPACE = (
+    " \t\n\r\v\f\x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
+
+
 def _apply_normalizer(text: str, node: Any) -> str:
     for step in _normalizer_chain(node):
         kind = step.get("type")
@@ -92,17 +101,23 @@ def _apply_normalizer(text: str, node: Any) -> str:
             strip_left = step.get("strip_left", True)
             strip_right = step.get("strip_right", True)
             if strip_left:
-                text = text.strip() if strip_right else text.lstrip()
+                text = (
+                    text.strip(_STRIP_SPACE)
+                    if strip_right
+                    else text.lstrip(_STRIP_SPACE)
+                )
             elif strip_right:
-                text = text.rstrip()
+                text = text.rstrip(_STRIP_SPACE)
         elif kind == "Prepend":
-            text = str(step.get("prepend", "")) + text
+            if text:
+                text = str(step.get("prepend", "")) + text
         elif kind == "Replace":
             pattern = step.get("pattern") or {}
             if "String" in pattern:
                 text = text.replace(pattern["String"], str(step.get("content", "")))
             elif "Regex" in pattern:
-                text = pcre.sub(str(pattern["Regex"]), str(step.get("content", "")), text)
+                replacement = str(step.get("content", ""))
+                text = pcre.sub(str(pattern["Regex"]), lambda _match: replacement, text)
             else:
                 raise ValueError(f"Tokenicer: unsupported Replace normalizer: {step}")
         elif kind in ("BertNormalizer", "Precompiled", "ByteLevel"):
@@ -249,9 +264,19 @@ def _bpe_requires_serialized(
             return True
     elif pre.get("type") not in ("ByteLevel", "Split"):
         return True
+    vocab = model.get("vocab") or {}
+    if pre.get("type") == "Split":
+        if any(not token.isascii() for token in vocab):
+            return True
+    elif any(char not in vocab for char in _BYTE_ENCODER.values()):
+        return True
+
     return (
         model.get("unk_token") is not None
         or model.get("ignore_merges", False)
+        or model.get("dropout")
+        or model.get("continuing_subword_prefix")
+        or model.get("end_of_word_suffix")
         or ("decoder" in graph and decoder.get("type") != "ByteLevel")
         or any(
             step.get("type")

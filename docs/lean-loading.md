@@ -85,6 +85,10 @@ current messages, configuration, and keyword arguments.
   NFC, Lowercase and BertNormalizer also use the saved pipeline to preserve
   Unicode table and case behavior. The lean wrapper applies checkpoint boundary tokens,
   padding and truncation around that pipeline.
+  Saved BPE graphs with dropout, subword boundary markers, partial
+  ByteLevel alphabets, or standalone Split stages over literal Unicode model
+  tokens use the serialized backend. Strip uses Unicode White_Space. Prepend
+  leaves empty segments empty, and regex replacement text is literal.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
   CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls

@@ -69,6 +69,7 @@
 - Preserve the Digits pre-tokenizer stage in serialized BPE graphs, including SmolLM2.
 - Preserve declared left and right BPE merge pairs by using the serialized backend when byte ranks cannot represent them exactly.
 - Stop inventing BPE merges for vocabulary-only entries in checkpoints that use the declared merge list. These entries remain decodable.
+- Honor remaining saved BPE model options, byte alphabets, and normalizer edge cases.
 - Preserve SentencePiece checkpoint selection, serialized Metaspace stages, and unknown surfaces after ID remapping.
 - Respect decoder-free BPE graphs and use the serialized implementation for Unicode-sensitive BPE normalization.
 - Prefer the SentencePiece engine when `byte_fallback` is set and a `tokenizer.model` exists, so Gemma/GRMR-style checkpoints load instead of raising a missing-byte `KeyError`.
