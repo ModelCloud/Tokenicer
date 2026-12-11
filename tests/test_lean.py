@@ -1162,18 +1162,40 @@ def test_load_unigram_graph_with_or_without_sibling_model(tmp_path, has_model):
     assert load(graph).encode("x") == load(tmp_path).encode("x") == expected
 
 
-def test_remapped_sentencepiece_preserves_unknown_surface(tmp_path):
-    from tokenicer import SentencePieceProcessor
+def test_saved_unigram_takes_precedence_over_matching_model(tmp_path):
+    from tokenicer.engines.sentencepiece_model_pb2 import NORMAL, UNKNOWN, ModelProto
 
-    proto_path = tmp_path / "tokenizer.model"
-    _write_sentencepiece_model(proto_path, ["x"])
-    reference = SentencePieceProcessor(model_file=proto_path)
-    graph = Tokenizer(models.Unigram([("x", -1.0), ("<unk>", 0.0)], unk_id=1))
-    graph.save(str(tmp_path / "tokenizer.json"))
+    proto = ModelProto()
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    for token, score in (("a", -1.0), ("b", -1.0), ("ab", -10.0)):
+        proto.pieces.add(piece=token, type=NORMAL, score=score)
+    proto.normalizer_spec.add_dummy_prefix = False
+    (tmp_path / "tokenizer.model").write_bytes(proto.SerializeToString())
+    reference = Tokenizer(
+        models.Unigram(
+            [("<unk>", 0.0), ("a", -10.0), ("b", -10.0), ("ab", -1.0)], unk_id=0
+        )
+    )
+    reference.normalizer = normalizers.Lowercase()
+    graph = tmp_path / "tokenizer.json"
+    reference.save(str(graph))
+
+    for path in (tmp_path, graph):
+        tokenizer = load(path)
+        for text in ("ab", "AB", "a?b"):
+            ids = reference.encode(text).ids
+            assert tokenizer.encode(text) == ids
+            assert tokenizer.decode(ids) == reference.decode(ids)
+
+
+def test_saved_unigram_preserves_unknown_token(tmp_path):
+    _write_sentencepiece_model(tmp_path / "tokenizer.model", ["x"])
+    reference = Tokenizer(models.Unigram([("x", -1.0), ("<unk>", 0.0)], unk_id=1))
+    reference.save(str(tmp_path / "tokenizer.json"))
 
     tokenizer = load(tmp_path)
     assert tokenizer.encode("x?x") == [0, 1, 0]
-    assert tokenizer.decode([0, 1, 0]) == reference.decode([1, 0, 1])
+    assert tokenizer.decode([0, 1, 0]) == reference.decode([0, 1, 0])
 
 
 def test_mismatched_sentencepiece_vocabulary_uses_saved_graph(tmp_path):

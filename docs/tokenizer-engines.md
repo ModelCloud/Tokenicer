@@ -5,6 +5,9 @@ Use `tokenicer.load` when you need a checkpoint's special tokens, chat template,
 ## SentencePiece
 
 Pass the checkpoint’s SentencePiece model file to the processor. It supports BPE and unigram models. Encoding returns token IDs by default. Pass `out_type=str` for token pieces.
+With whitespace collapsing enabled, decoding strips leading SentencePiece
+markers until a piece contributes text, including when a leading marker
+renders empty.
 
 ```python
 from tokenicer import SentencePieceProcessor
