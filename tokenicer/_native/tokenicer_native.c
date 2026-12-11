@@ -109,10 +109,16 @@ static void tc_shared_ids_build(TcEncoderObject *self) {
 
 /* Entries borrow from the output lists still owned by the current batch. */
 #define TC_BATCH_ID_SLOTS 1024u
+#define TC_LARGE_BATCH_ID_SLOTS 16384u
 typedef struct {
     uint32_t id;
     PyObject *value;
 } tc_batch_id_slot;
+
+typedef struct {
+    tc_batch_id_slot *slots;
+    size_t mask;
+} tc_batch_id_cache;
 
 static uint32_t tc_id_cache_count(TcEncoderObject *self, size_t length) {
 #ifdef Py_GIL_DISABLED
@@ -140,7 +146,7 @@ static uint32_t tc_id_cache_count(TcEncoderObject *self, size_t length) {
 
 static PyObject *tc_ids_to_list(TcEncoderObject *self, const uint32_t *ids,
                                 size_t length, uint32_t shared_count,
-                                tc_batch_id_slot *local) {
+                                const tc_batch_id_cache *local) {
     PyObject *list = PyList_New((Py_ssize_t)length);
     size_t index;
 
@@ -173,7 +179,7 @@ static PyObject *tc_ids_to_list(TcEncoderObject *self, const uint32_t *ids,
             Py_INCREF(item);
         } else {
             tc_batch_id_slot *slot =
-                local == NULL ? NULL : &local[id & (TC_BATCH_ID_SLOTS - 1)];
+                local == NULL ? NULL : &local->slots[id & local->mask];
             if (slot != NULL && slot->value != NULL && slot->id == id) {
                 item = Py_NewRef(slot->value);
             } else {
@@ -409,10 +415,12 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     const uint8_t **texts = NULL;
     size_t *lengths = NULL;
     tc_batch batch;
-    tc_batch_id_slot *batch_cache = NULL;
+    const tc_batch_id_cache *batch_cache = NULL;
     uint32_t shared_count;
 #ifdef Py_GIL_DISABLED
+    tc_batch_id_cache local_cache;
     tc_batch_id_slot local[TC_BATCH_ID_SLOTS];
+    tc_batch_id_slot *heap_cache = NULL;
 #endif
     PyObject *result = NULL;
     int status;
@@ -469,9 +477,17 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     }
     shared_count = tc_id_cache_count(self, batch.offsets[count]);
 #ifdef Py_GIL_DISABLED
-    if (shared_count == 0 && batch.offsets[count] >= 4 * TC_BATCH_ID_SLOTS) {
-        memset(local, 0, sizeof(local));
-        batch_cache = local;
+    if (shared_count == 0 && batch.offsets[count] >= TC_BATCH_ID_SLOTS) {
+        if (batch.offsets[count] >= 2 * TC_LARGE_BATCH_ID_SLOTS) {
+            heap_cache = calloc(TC_LARGE_BATCH_ID_SLOTS, sizeof(*heap_cache));
+        }
+        if (heap_cache != NULL) {
+            local_cache = (tc_batch_id_cache){heap_cache, TC_LARGE_BATCH_ID_SLOTS - 1};
+        } else {
+            memset(local, 0, sizeof(local));
+            local_cache = (tc_batch_id_cache){local, TC_BATCH_ID_SLOTS - 1};
+        }
+        batch_cache = &local_cache;
     }
 #endif
     for (index = 0; index < count; index++) {
@@ -485,6 +501,9 @@ static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
         PyList_SET_ITEM(result, index, ids);
     }
     tc_batch_free(&batch);
+#ifdef Py_GIL_DISABLED
+    free(heap_cache);
+#endif
 
 done:
     free(texts);
