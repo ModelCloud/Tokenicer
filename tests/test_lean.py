@@ -277,3 +277,14 @@ def test_regex_replace_normalizer(tmp_path):
     (tmp_path / "tokenizer_config.json").write_text("{}")
     tokenizer = load(tmp_path)
     assert tokenizer.encode("aaab", special_tokens=False) == [2, 1]
+
+
+def test_load_dispatches_legacy_qwen_assets(tmp_path, monkeypatch):
+    (tmp_path / "vocab.json").write_text("{}")
+    (tmp_path / "merges.txt").write_text("")
+    (tmp_path / "tokenizer_config.json").write_text("{}")
+    sentinel = object()
+    from tokenicer import local_asset
+
+    monkeypatch.setattr(local_asset, "load_qwen_bpe", lambda *args, **kwargs: sentinel)
+    assert load(tmp_path) is sentinel

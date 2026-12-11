@@ -52,18 +52,18 @@ def _plain_text(tokenizer, conversation, compiler, options):
         return None
 
 
-def render_chat(tokenizer, conversation, *, compile_template=None, **options):
+def render_chat(tokenizer, conversation, *, compile=None, **options):
     """Render a conversation with the tokenizer's own chat template.
 
-    ``compile_template`` may handle a simple single-line template without the
-    tokenizer's Jinja environment.  Every other request is forwarded to
-    ``tokenizer.apply_chat_template``.
+    ``compile`` is an optional ``source -> template`` callable that may render
+    a simple single-line template without the tokenizer's Jinja environment.
+    Every other request is forwarded to ``tokenizer.apply_chat_template``.
     """
     apply = getattr(tokenizer, "apply_chat_template", None)
     if apply is None:
         raise TypeError("render_chat expects an object with apply_chat_template()")
-    if compile_template is not None:
-        rendered = _plain_text(tokenizer, conversation, compile_template, options)
+    if compile is not None:
+        rendered = _plain_text(tokenizer, conversation, compile, options)
         if rendered is not None:
             return rendered
     return apply(conversation, **options)
