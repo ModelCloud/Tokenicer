@@ -17,6 +17,7 @@ import sys
 import sysconfig
 from pathlib import Path
 
+
 _SOURCE_DIR = Path(__file__).resolve().parent.parent / "_native"
 _PUBLIC_INCLUDE = _SOURCE_DIR.parent / "include"
 _SOURCES = (
@@ -43,8 +44,18 @@ def _pypcre_include() -> Path:
     return include
 
 
+def _split_tool_command(command: str) -> list[str]:
+    lexer = shlex.shlex(command, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if sys.platform == "win32":
+        # A backslash normally separates components of Windows tool paths.
+        lexer.escape = ""
+    return list(lexer)
+
+
 def _compiler() -> list[str]:
-    configured = shlex.split(os.environ.get("CC", ""))
+    configured = _split_tool_command(os.environ.get("CC", ""))
     return configured or [shutil.which("cc") or shutil.which("gcc") or "cc"]
 
 
@@ -106,6 +117,7 @@ def build(output: Path) -> None:
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        errors="replace",
     )
     if result.returncode != 0:
         raise RuntimeError("native tokenizer build failed:\n" + result.stdout[-2000:])

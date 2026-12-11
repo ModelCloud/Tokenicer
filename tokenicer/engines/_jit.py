@@ -30,6 +30,19 @@ _native_backend = None
 _native_failed = False
 _build_lock_fd = None
 _MACOS_BUILD_ENV = ("MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "DEVELOPER_DIR")
+_MSVC_BUILD_ENV = (
+    "CL",
+    "_CL_",
+    "LINK",
+    "_LINK_",
+    "DISTUTILS_USE_SDK",
+    "INCLUDE",
+    "LIB",
+    "LIBPATH",
+    "VCToolsInstallDir",
+    "WindowsSdkDir",
+    "WindowsSDKVersion",
+)
 
 
 def _after_fork():
@@ -165,6 +178,8 @@ def _executable_identity(program):
 
 def _build_environment(*tools):
     """Keep the caller's tool lookup when running from the build directory."""
+    from ._native_build import _split_tool_command
+
     env = os.environ.copy()
     path = env.get("PATH")
     if path:
@@ -174,7 +189,7 @@ def _build_environment(*tools):
         )
     for name in tools:
         try:
-            command = shlex.split(env.get(name, ""))
+            command = _split_tool_command(env.get(name, ""))
         except ValueError:
             # Let the build subprocess report malformed tool overrides.
             continue
@@ -185,9 +200,11 @@ def _build_environment(*tools):
 
 
 def _cython_build_tool_identity(name):
+    from ._native_build import _split_tool_command
+
     command = os.environ.get(name, sysconfig.get_config_var(name))
     try:
-        arguments = shlex.split(command or "")
+        arguments = _split_tool_command(command or "")
     except ValueError:
         # The build subprocess still interprets and reports its own options.
         return "", "", ""
@@ -201,6 +218,8 @@ def _native():
     digest.update((root / "_kernels.py").read_bytes())
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
     compiler_env = ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "ARCHFLAGS", "LDSHARED", *_MACOS_BUILD_ENV)
+    if sys.platform == "win32":
+        compiler_env += _MSVC_BUILD_ENV
     # Co-installed distributions load extensions in separate Python package namespaces.
     for value in (
         __package__,
@@ -229,6 +248,7 @@ def _native():
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
+                    errors="replace",
                 )
                 if result.returncode:
                     raise RuntimeError(result.stdout[-4000:])
@@ -309,6 +329,7 @@ def _build_native():
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
+                    errors="replace",
                 )
                 if result.returncode:
                     raise RuntimeError(result.stdout[-4000:])
