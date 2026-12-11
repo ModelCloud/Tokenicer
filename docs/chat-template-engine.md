@@ -71,6 +71,9 @@ string for undefined values. A replacement count of `none` is unlimited.
 `lower`, `capitalize`, string `reverse`, and `indent` filters preserve
 safe text. Indexing, slicing, and repetition also preserve the marker.
 Addition escapes an ordinary string operand when the other operand is safe.
+`strip`, `lstrip`, `rstrip`, `split`, `rsplit`, `upper`, `lower`, `title`,
+and `capitalize` methods also preserve safe text. Calling `join` or
+`replace` on safe text escapes the ordinary strings added by the method.
 Dotted filter selectors interpret Unicode decimal components as numeric
 indices. Selection, rejection, mapping, and uniqueness filters yield
 items on demand. Use `list` to collect all their results.

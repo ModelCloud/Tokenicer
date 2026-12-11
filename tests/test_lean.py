@@ -3685,3 +3685,20 @@ def test_dotted_chat_prompt_matches_cached_compiler_and_direct_encode(tmp_path):
     assert encode_chat(tokenizer, messages, compile=Template, special_tokens=False) == (
         tokenizer.encode("ab", special_tokens=False)
     )
+
+
+def test_chat_safe_string_method_preserves_prompt_token_ids(tmp_path):
+    from tokenicer import encode_chat, render_chat
+    from tokenicer.chat_asset import compile_chat_template
+
+    _write_checkpoint(tmp_path)
+    template = tmp_path / "chat_template.jinja"
+    template.write_text(
+        "{{ (messages[0].content|safe).strip()|e }}", encoding="utf-8"
+    )
+    tokenizer = load(tmp_path)
+    messages = [{"role": "user", "content": " a<|end|>b "}]
+    assert render_chat(tokenizer, messages) == "a<|end|>b"
+    assert encode_chat(
+        tokenizer, messages, compile=compile_chat_template, special_tokens=False
+    ) == [0, 5, 1]
