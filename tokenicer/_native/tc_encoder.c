@@ -522,28 +522,39 @@ int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
 /* ------------------------------------------------------------------ */
 
 typedef struct {
+    _Atomic size_t index;
+    atomic_flag lock;
+    int result;
     size_t length;
     uint8_t missing[TC_MAX_MISSING_SPAN];
 } tc_batch_error;
 
-static void tc_batch_record_error(_Atomic int *status, tc_batch_error *error,
-                                  int result) {
-    int expected = 0;
-    if (atomic_compare_exchange_strong_explicit(status, &expected, result,
-                                                memory_order_relaxed,
-                                                memory_order_relaxed) && result == -2) {
-        const uint8_t *missing = tc_bpe_last_missing(&error->length);
-        memcpy(error->missing, missing, error->length);
-    }
+static int tc_batch_should_run(const tc_batch_error *error, size_t index) {
+    return index < atomic_load_explicit(&error->index, memory_order_relaxed);
 }
 
-static int tc_batch_result(const _Atomic int *status, const tc_batch_error *error) {
-    int result = atomic_load_explicit(status, memory_order_relaxed);
+static void tc_batch_record_error(tc_batch_error *error, size_t index, int result) {
+    /* Serialize only failures. Earlier items may still replace this error
+     * even if a later item completed first. */
+    while (atomic_flag_test_and_set_explicit(&error->lock, memory_order_acquire)) {
+    }
+    if (tc_batch_should_run(error, index)) {
+        error->result = result;
+        if (result == -2) {
+            const uint8_t *missing = tc_bpe_last_missing(&error->length);
+            memcpy(error->missing, missing, error->length);
+        }
+        atomic_store_explicit(&error->index, index, memory_order_relaxed);
+    }
+    atomic_flag_clear_explicit(&error->lock, memory_order_release);
+}
+
+static int tc_batch_result(const tc_batch_error *error) {
     /* The worker pool has joined the job before reading its winner's bytes. */
-    if (result == -2) {
+    if (error->result == -2) {
         tc_bpe_set_missing(error->missing, error->length);
     }
-    return result;
+    return error->result;
 }
 
 /*
@@ -573,7 +584,6 @@ typedef struct {
     const uint8_t *const *texts;
     const size_t *lengths;
     tc_buffer *buffers;
-    _Atomic int *status;
     tc_batch_error *error;
 } tc_batch_context;
 
@@ -581,14 +591,14 @@ static void tc_batch_worker(void *raw, size_t index) {
     tc_batch_context *context = (tc_batch_context *)raw;
     int result;
 
-    if (atomic_load_explicit(context->status, memory_order_relaxed)) {
+    if (!tc_batch_should_run(context->error, index)) {
         return;
     }
     result = tc_encode_ordinary(context->encoder, context->texts[index],
                                 context->lengths[index],
                                 &context->buffers[index]);
     if (result != 0) {
-        tc_batch_record_error(context->status, context->error, result);
+        tc_batch_record_error(context->error, index, result);
     }
 }
 
@@ -723,7 +733,7 @@ static void tc_run_worker(void *raw, size_t index) {
                         0, run->end - run->start};
     size_t position = run->start;
 
-    if (atomic_load_explicit(&context->status, memory_order_relaxed)) {
+    if (!tc_batch_should_run(&context->error, index)) {
         return;
     }
     tc_cache_hint(tc_encoder_identity(context->encoder),
@@ -733,7 +743,7 @@ static void tc_run_worker(void *raw, size_t index) {
         size_t length = step & ~TC_RUN_GAP;
         int result;
         if (length == 0 || length > run->end - position) {
-            tc_batch_record_error(&context->status, &context->error, -1);
+            tc_batch_record_error(&context->error, index, -1);
             return;
         }
         if (step & TC_RUN_GAP) {
@@ -745,7 +755,7 @@ static void tc_run_worker(void *raw, size_t index) {
         result = tc_encode_single_piece(context->encoder, text + position,
                                          length, &buffer);
         if (result != 0) {
-            tc_batch_record_error(&context->status, &context->error, result);
+            tc_batch_record_error(&context->error, index, result);
             return;
         }
         position += length;
@@ -763,7 +773,7 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
                                      const size_t *lengths, size_t count,
                                      size_t total_bytes, int threads,
                                      tc_batch *out) {
-    tc_segmented_batch context = {0};
+    tc_segmented_batch context = {.error = {.lock = ATOMIC_FLAG_INIT}};
     size_t total_runs = 0;
     size_t write = 0;
     size_t doc;
@@ -811,9 +821,10 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
         total_runs += number;
     }
 
+    atomic_init(&context.error.index, total_runs);
     (void)tc_parallel_for(total_runs, threads, tc_run_worker, &context,
                           &context.status);
-    status = tc_batch_result(&context.status, &context.error);
+    status = tc_batch_result(&context.error);
     if (status != 0) {
         goto done;
     }
@@ -966,18 +977,18 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
 
     {
         _Atomic int batch_status;
-        tc_batch_error error = {0};
+        tc_batch_error error = {.lock = ATOMIC_FLAG_INIT};
         tc_batch_context context;
         atomic_init(&batch_status, 0);
+        atomic_init(&error.index, count);
         context.encoder = encoder;
         context.texts = texts;
         context.lengths = lengths;
         context.buffers = buffers;
-        context.status = &batch_status;
         context.error = &error;
         (void)tc_parallel_for(count, threads, tc_batch_worker, &context,
                               &batch_status);
-        status = tc_batch_result(&batch_status, &error);
+        status = tc_batch_result(&error);
     }
     if (status == 0) {
         for (index = 0; index < count; index++) {
