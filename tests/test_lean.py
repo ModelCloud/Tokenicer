@@ -697,6 +697,45 @@ def test_lean_batch_sides_match_saved_graph(
     assert tokenizer(texts)["input_ids"] == unpadded
 
 
+@pytest.mark.parametrize("saved_length", [0, 2])
+@pytest.mark.parametrize("serialized", [False, True])
+def test_batch_uses_saved_graph_truncation_length(tmp_path, saved_length, serialized):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab["ab"] = len(vocab)
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    if serialized:
+        reference.normalizer = normalizers.Lowercase()
+    reference.enable_truncation(saved_length, direction="left")
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    texts = ["aacab", "ab", "", " AACAB 🐱"]
+    tokenizer = load(tmp_path)
+    assert tokenizer(texts, truncation=True)["input_ids"] == [
+        row.ids for row in reference.encode_batch(texts)
+    ]
+
+    reference.no_truncation()
+    assert tokenizer(texts)["input_ids"] == [
+        row.ids for row in reference.encode_batch(texts)
+    ]
+
+    (tmp_path / "tokenizer_config.json").write_text('{"model_max_length": 3}')
+    tokenizer = load(tmp_path)
+    reference.enable_truncation(3, direction="left")
+    assert tokenizer(texts, truncation=True)["input_ids"] == [
+        row.ids for row in reference.encode_batch(texts)
+    ]
+
+    reference.enable_truncation(1, direction="left")
+    assert tokenizer(texts, truncation=True, max_length=1)["input_ids"] == [
+        row.ids for row in reference.encode_batch(texts)
+    ]
+
+
 def test_lean_resolves_named_bpe_boundary_tokens(tmp_path, monkeypatch):
     monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
     _write_checkpoint(tmp_path)
