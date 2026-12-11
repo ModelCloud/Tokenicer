@@ -169,6 +169,25 @@ def _special_tokens(graph: dict[str, Any], config: dict[str, Any]) -> dict[str, 
     return {token: token_id for token, token_id in special.items() if token_id >= 0}
 
 
+class _ByteLevelPrefixEncoding(Encoding):
+    """Apply standalone ByteLevel prefixing to each ordinary text segment."""
+
+    def _encode_ordinary_range(
+        self, text: str, start: int, end: int, output: list[int]
+    ) -> None:
+        if start < end and text[start] != " ":
+            segment = " " + text[start:end]
+            super()._encode_ordinary_range(segment, 0, len(segment), output)
+        else:
+            super()._encode_ordinary_range(text, start, end, output)
+
+    def encode_ordinary_batch(
+        self, text: list[str], *, threads: int | None = None
+    ) -> list[list[int]]:
+        prefixed = [" " + item if item and item[0] != " " else item for item in text]
+        return super().encode_ordinary_batch(prefixed, threads=threads)
+
+
 def _bpe_encoding(
     graph: dict[str, Any],
     config: dict[str, Any],
@@ -178,12 +197,13 @@ def _bpe_encoding(
     model = graph.get("model") or {}
     vocab: dict[str, int] = model.get("vocab") or {}
     merges = model.get("merges") or []
-    pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
+    pre_tokenizer = graph.get("pre_tokenizer")
+    pattern = _pre_tokenizer_pattern(pre_tokenizer)
     if pattern is None:
         raise ValueError(
             "Tokenicer: tokenizer.json has no usable pre-tokenizer pattern"
         )
-    split = _pre_tokenizer_split(graph.get("pre_tokenizer"))
+    split = _pre_tokenizer_split(pre_tokenizer)
     split_mode = "none"
     if split is not None and not split.get("invert", False):
         split_mode = (
@@ -215,7 +235,11 @@ def _bpe_encoding(
         token: rank for token, rank in merge_ranks.items() if token in token_ids
     }
 
-    return Encoding(
+    encoding_class = Encoding
+    if pre_tokenizer.get("type") == "ByteLevel" and pre_tokenizer.get("add_prefix_space"):
+        encoding_class = _ByteLevelPrefixEncoding
+
+    return encoding_class(
         name,
         pat_str=pattern,
         mergeable_ranks=merge_ranks,
