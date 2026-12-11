@@ -40,7 +40,9 @@ named by `pad_token`. The attention mask marks inserted padding with zeros.
 
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
   DeepSeek, GPT-2, and compatible checkpoints). A standalone ByteLevel
-  pre-tokenizer honors its saved `add_prefix_space` setting.
+  pre-tokenizer honors its saved `add_prefix_space` setting. BPE graphs with
+  `ignore_merges` disabled require a declared merge to encode a multi-byte
+  vocabulary entry. All vocabulary entries remain available for decoding.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
   CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls
