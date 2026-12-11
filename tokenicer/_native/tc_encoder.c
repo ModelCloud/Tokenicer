@@ -659,23 +659,27 @@ typedef struct {
     const tc_encoder *encoder;
     const uint8_t *const *texts;
     const size_t *lengths;
-    tc_buffer *buffers;
+    tc_batch *out;
     tc_batch_error *error;
 } tc_batch_context;
 
 static void tc_batch_worker(void *raw, size_t index) {
     tc_batch_context *context = (tc_batch_context *)raw;
+    size_t length = context->lengths[index];
     int result;
 
-    if (!tc_batch_should_run(context->error, index)) {
+    if (length == 0 || !tc_batch_should_run(context->error, index)) {
         return;
     }
+    tc_buffer buffer = {context->out->ids + context->out->offsets[index],
+                        0, length};
     result = tc_encode_ordinary(context->encoder, context->texts[index],
-                                context->lengths[index],
-                                &context->buffers[index]);
+                                length, &buffer);
     if (result != 0) {
         tc_batch_record_error(context->error, index, result);
+        return;
     }
+    context->out->counts[index] = buffer.length;
 }
 
 typedef struct {
@@ -685,14 +689,16 @@ typedef struct {
     size_t written;
 } tc_run;
 
+#define TC_SEGMENTED_MAX_DOCUMENTS 8
+
 typedef struct {
     const tc_encoder *encoder;
     const uint8_t *const *texts;
     const size_t *lengths;
     tc_batch *out;
     tc_run *runs;
-    size_t *run_offsets;
-    size_t *run_counts;
+    size_t documents[TC_SEGMENTED_MAX_DOCUMENTS];
+    size_t run_offsets[TC_SEGMENTED_MAX_DOCUMENTS + 1];
     size_t pieces_per_run;
     size_t bytes_per_run;
     _Atomic int status;
@@ -765,22 +771,22 @@ static int tc_record_piece(void *raw, size_t start, size_t end) {
     return 0;
 }
 
-static void tc_plan_document(void *raw, size_t doc) {
+static void tc_plan_document(void *raw, size_t slot) {
     tc_segmented_batch *context = (tc_segmented_batch *)raw;
+    size_t doc = context->documents[slot];
     tc_run_plan plan = {0};
     int result = -1;
 
-    if (atomic_load_explicit(&context->status, memory_order_relaxed) ||
-        context->lengths[doc] == 0) {
+    if (atomic_load_explicit(&context->status, memory_order_relaxed)) {
         return;
     }
-    plan.runs = context->runs + context->run_offsets[doc];
+    plan.runs = context->runs + context->run_offsets[slot];
     plan.steps = context->out->ids + context->out->offsets[doc];
     plan.doc = doc;
     plan.length = context->lengths[doc];
     plan.pieces_per_run = context->pieces_per_run;
     plan.bytes_per_run = context->bytes_per_run;
-    plan.max_runs = context->run_offsets[doc + 1] - context->run_offsets[doc];
+    plan.max_runs = context->run_offsets[slot + 1] - context->run_offsets[slot];
 
     if (context->encoder->fast_digits > 0) {
         result = tc_fast_for_each(context->encoder->classifier,
@@ -803,7 +809,7 @@ static void tc_plan_document(void *raw, size_t doc) {
         atomic_store_explicit(&context->status, -1, memory_order_relaxed);
         return;
     }
-    context->run_counts[doc] = plan.count;
+    context->out->counts[doc] = plan.count;
 }
 
 static void tc_run_worker(void *raw, size_t index) {
@@ -855,8 +861,9 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
                                      const uint8_t *const *texts,
                                      const size_t *lengths, size_t count,
                                      size_t total_bytes, int threads,
-                                     int plan_threads, tc_batch *out) {
+                                     tc_batch *out) {
     tc_segmented_batch context = {.error = {.lock = ATOMIC_FLAG_INIT}};
+    size_t planned = 0;
     size_t total_runs = 0;
     size_t write = 0;
     size_t doc;
@@ -879,34 +886,33 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
     }
     atomic_init(&context.status, 0);
 
-    context.run_offsets = (size_t *)calloc(count + 1, sizeof(size_t));
-    context.run_counts = (size_t *)calloc(count, sizeof(size_t));
-    if (context.run_offsets == NULL || context.run_counts == NULL) {
-        goto done;
-    }
+    /* The caller limits segmentation to TC_SEGMENTED_MAX_DOCUMENTS
+     * nonempty rows, so the planning index stays bounded even in sparse batches. */
     for (doc = 0; doc < count; doc++) {
-        context.run_offsets[doc + 1] = context.run_offsets[doc];
         if (lengths[doc] != 0) {
+            context.documents[planned] = doc;
             /* Each finished run has reached the piece or byte target. */
-            context.run_offsets[doc + 1] += lengths[doc] / context.pieces_per_run +
-                                            lengths[doc] / context.bytes_per_run + 1;
+            context.run_offsets[planned + 1] = context.run_offsets[planned] +
+                lengths[doc] / context.pieces_per_run +
+                lengths[doc] / context.bytes_per_run + 1;
+            planned++;
         }
     }
-    context.runs = (tc_run *)calloc(context.run_offsets[count], sizeof(tc_run));
+    context.runs = (tc_run *)calloc(context.run_offsets[planned], sizeof(tc_run));
     if (context.runs == NULL) {
         goto done;
     }
 
-    (void)tc_parallel_for(count, plan_threads, tc_plan_document, &context,
+    (void)tc_parallel_for(planned, (int)planned, tc_plan_document, &context,
                           &context.status);
     if (atomic_load_explicit(&context.status, memory_order_relaxed) != 0) {
         goto done;
     }
-    for (doc = 0; doc < count; doc++) {
-        size_t number = context.run_counts[doc];
-        if (number != 0 && total_runs != context.run_offsets[doc]) {
+    for (size_t slot = 0; slot < planned; slot++) {
+        size_t number = out->counts[context.documents[slot]];
+        if (number != 0 && total_runs != context.run_offsets[slot]) {
             memmove(context.runs + total_runs,
-                    context.runs + context.run_offsets[doc],
+                    context.runs + context.run_offsets[slot],
                     number * sizeof(*context.runs));
         }
         total_runs += number;
@@ -924,7 +930,7 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
     for (doc = 0; doc < count; doc++) {
         size_t source_offset = out->offsets[doc];
         size_t first = write;
-        size_t end = index + context.run_counts[doc];
+        size_t end = index + out->counts[doc];
 
         for (; index < end; index++) {
             const tc_run *run = &context.runs[index];
@@ -942,8 +948,6 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
 
 done:
     free(context.runs);
-    free(context.run_offsets);
-    free(context.run_counts);
     return status;
 }
 
@@ -973,7 +977,8 @@ static int tc_auto_threads(size_t count, size_t total_bytes) {
     }
     average = total_bytes / count;
     optimal = tc_default_threads();
-    if (average >= 32768 && !(average >= 65536 && count <= 8) && optimal > 4) {
+    if (average >= 32768 &&
+        !(average >= 65536 && count <= TC_SEGMENTED_MAX_DOCUMENTS) && optimal > 4) {
         /* Keep several large documents per worker unless splitting into runs. */
         optimal = 4;
     }
@@ -996,7 +1001,6 @@ void tc_batch_free(tc_batch *batch) {
 int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
                     const size_t *lengths, size_t count, int threads,
                     tc_batch *out) {
-    tc_buffer *buffers = NULL;
     size_t total_bytes = 0;
     size_t nonempty = 0;
     size_t index;
@@ -1016,7 +1020,7 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
         out->offsets = (size_t *)calloc(1, sizeof(*out->offsets));
         return out->offsets == NULL ? -1 : 0;
     }
-    if (count >= SIZE_MAX / sizeof(size_t) || count > SIZE_MAX / sizeof(*buffers)) {
+    if (count >= SIZE_MAX / sizeof(size_t)) {
         return -1;
     }
     for (index = 0; index < count; index++) {
@@ -1052,10 +1056,11 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
      * Empty rows have no matching work. Limit document planning by useful
      * rows and leave the requested fan-out available for piece runs.
      */
-    if (threads >= 2 && nonempty <= 8 && (size_t)threads > nonempty &&
+    if (threads >= 2 && nonempty <= TC_SEGMENTED_MAX_DOCUMENTS &&
+        (size_t)threads > nonempty &&
         total_bytes / nonempty >= 65536) {
         status = tc_encode_batch_segmented(encoder, texts, lengths, count,
-                                           total_bytes, threads, (int)nonempty, out);
+                                           total_bytes, threads, out);
         if (status == 0) {
             tc_batch_shrink_ids(out, total_bytes);
             return 0;
@@ -1064,28 +1069,11 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
             tc_batch_free(out);
             return status;
         }
-        /* Fall back to the per-document path on an internal failure. */
-        for (index = 0; index <= count; index++) {
-            out->offsets[index] = 0;
-        }
-        for (index = 0; index < count; index++) {
-            out->counts[index] = 0;
-            out->offsets[index + 1] = out->offsets[index] + lengths[index];
-        }
+        /* Discard the unpublished run counts before the per-document retry. */
+        memset(out->counts, 0, count * sizeof(*out->counts));
     }
     if ((size_t)threads > nonempty) {
         threads = (int)nonempty;
-    }
-
-    buffers = (tc_buffer *)calloc(count, sizeof(*buffers));
-    if (buffers == NULL) {
-        tc_batch_free(out);
-        return -1;
-    }
-    for (index = 0; index < count; index++) {
-        buffers[index].ids = out->ids + out->offsets[index];
-        buffers[index].length = 0;
-        buffers[index].capacity = lengths[index];
     }
 
     {
@@ -1097,20 +1085,16 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
         context.encoder = encoder;
         context.texts = texts;
         context.lengths = lengths;
-        context.buffers = buffers;
+        context.out = out;
         context.error = &error;
         (void)tc_parallel_for(count, threads, tc_batch_worker, &context,
                               &batch_status);
         status = tc_batch_result(&error);
     }
     if (status == 0) {
-        for (index = 0; index < count; index++) {
-            out->counts[index] = buffers[index].length;
-        }
         tc_batch_compact(out);
         tc_batch_shrink_ids(out, total_bytes);
     }
-    free(buffers);
     if (status != 0) {
         tc_batch_free(out);
     }
