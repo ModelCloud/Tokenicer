@@ -199,6 +199,21 @@ def test_maximum_merge_rank_matches_across_piece_lengths(jit):
         assert encoding.encode_single_piece(b"a" * length) == expected
 
 
+@pytest.mark.parametrize(
+    ("version", "expected"), [("0.8.0", False), ("0.9.0", True), ("unknown", False)]
+)
+def test_generic_native_streaming_checks_pypcre_version(monkeypatch, version, expected):
+    monkeypatch.setattr(pcre, "__version__", version)
+    encoding = Encoding(
+        "generic-interpreted",
+        pat_str=r"(*UTF)(*NO_JIT)\S+|\s+",
+        mergeable_ranks={b"a": 0, b" ": 1},
+        special_tokens={},
+    )
+    assert encoding._native_scan_is_linear is expected
+    assert encoding.encode_ordinary("a " * 4096) == [0, 1] * 4096
+
+
 def test_native_engine_is_active():
     encoding = Encoding(
         "native",

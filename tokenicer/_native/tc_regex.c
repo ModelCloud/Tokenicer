@@ -10,6 +10,10 @@
 
 #include "pypcre_abi.h"
 
+#if PYPCRE_ABI_VERSION < 2
+#error "Tokenicer requires PyPcre ABI version 2 or later"
+#endif
+
 struct tc_regex {
     pypcre_pattern *pattern;
 };
@@ -19,10 +23,11 @@ static const PyPcreApi *tc_api;
 int tc_regex_bind_api(const void *api) {
     const PyPcreApi *candidate = (const PyPcreApi *)api;
 
-    if (candidate == NULL || candidate->version < 1 ||
-        candidate->version > PYPCRE_ABI_VERSION ||
-        candidate->compile == NULL || candidate->free == NULL ||
-        candidate->next_match == NULL) {
+    /* PyPcre v3 appends iterator functions to the v2 prefix we consume. */
+    if (candidate == NULL || candidate->version < 2 ||
+        candidate->version > 3 || candidate->compile == NULL ||
+        candidate->free == NULL || candidate->next_match == NULL ||
+        candidate->for_each_match == NULL) {
         return -1;
     }
     tc_api = candidate;
@@ -79,34 +84,6 @@ int tc_regex_for_each(const tc_regex *regex, const uint8_t *subject,
     if (regex == NULL || tc_api == NULL || callback == NULL) {
         return -1;
     }
-#if PYPCRE_ABI_VERSION >= 2
-    if (tc_api->version >= 2 && tc_api->for_each_match != NULL) {
-        return tc_api->for_each_match(regex->pattern, subject, length, callback,
-                                      context);
-    }
-#endif
-    {
-        size_t offset = 0;
-        for (;;) {
-            size_t start = 0;
-            size_t end = 0;
-            int found = tc_api->next_match(regex->pattern, subject, length,
-                                           &offset, &start, &end);
-            if (found < 0) {
-                return -1;
-            }
-            if (found == 0) {
-                break;
-            }
-            if (end <= start) {
-                /* Defensive: never spin if an ABI ever returns an empty match. */
-                offset = start + 1;
-                continue;
-            }
-            if (callback(context, start, end) != 0) {
-                break;
-            }
-        }
-    }
-    return 0;
+    return tc_api->for_each_match(regex->pattern, subject, length, callback,
+                                  context);
 }
