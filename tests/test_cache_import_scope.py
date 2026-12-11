@@ -148,5 +148,5 @@ def test_windows_native_link_uses_cpython_import_library(
     command = _native_build._command(tmp_path / "_toknicer.pyd")
     assert str(import_library) in command
     assert "-pthread" not in command
-    assert "-static" in command
+    assert "-Wl,-Bstatic" in command
     assert "-static-libgcc" in command

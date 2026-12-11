@@ -77,7 +77,11 @@ def _command(output: Path) -> list[str]:
         library = f"python{version}{threading_suffix}{debug_suffix}.lib"
         # CPython's DLL search does not include the compiler's PATH.
         command.extend(
-            ["-static", "-static-libgcc", str(Path(sys.base_prefix) / "libs" / library)]
+            [
+                "-Wl,-Bstatic",
+                "-static-libgcc",
+                str(Path(sys.base_prefix) / "libs" / library),
+            ]
         )
     else:
         command.append("-pthread")
