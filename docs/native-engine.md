@@ -7,6 +7,12 @@ pure-Python wheel. Installing the required PyPcre dependency from its source
 distribution uses a C compiler and Python development headers. These build
 requirements apply even when Tokenicer's own JIT is disabled.
 
+Tokenicer uses `tokenizers` 0.23.1 or newer within the 0.23 series on
+Python 3.10 through 3.13. On Python 3.14 and newer the minimum is 0.23.3,
+which provides CPython 3.14 free-threaded wheels. The portable dependency
+markers identify Python versions, so both Python 3.14 ABIs use the same
+minimum. [Dependency markers](https://packaging.python.org/en/latest/specifications/dependency-specifiers/#environment-markers) · [Tokenizers 0.23.3 wheels](https://pypi.org/project/tokenizers/0.23.3/#files)
+
 Source builds honor `SOURCE_DATE_EPOCH` for archive timestamps. The release
 workflow sets it to the checked-out commit's timestamp so a rebuild on the
 same toolchain can reproduce the source artifact.

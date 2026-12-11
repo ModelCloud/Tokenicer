@@ -93,6 +93,7 @@
 - Keep lean BPE Split regexes within the ordinary text spans separated by special tokens.
 - Scan special tokens in Unicode text with UTF-8 byte offsets to avoid rescanning the subject prefix for every match.
 - Require PyPcre 0.8.0 so native BPE works on macOS with a PCRE2 build that lacks JIT support.
+- Require `tokenizers` 0.23.3 or a later 0.23 release on Python 3.14 and newer for free-threaded wheel compatibility.
 
 - Refresh the README with the Token Fold banner and add the matching WebP logo.
 - Release cached native Python token IDs when the encoder is destroyed, including allocations that lose concurrent publication.
