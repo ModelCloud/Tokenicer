@@ -123,3 +123,54 @@ def test_undefined_in_arithmetic_raises():
 def test_raise_exception():
     with pytest.raises(TemplateError, match="boom"):
         Template("{{ raise_exception('boom') }}").render({})
+
+
+class _Evil:
+    """An object whose dunders must never be reached by a template."""
+
+    def __str__(self):
+        raise AssertionError("__str__ reached")
+
+    def __repr__(self):
+        raise AssertionError("__repr__ reached")
+
+    def __getitem__(self, key):
+        raise AssertionError("__getitem__ reached")
+
+    def __add__(self, other):
+        raise AssertionError("__add__ reached")
+
+    def __sub__(self, other):
+        raise AssertionError("__sub__ reached")
+
+    def __iter__(self):
+        raise AssertionError("__iter__ reached")
+
+
+def test_non_json_context_is_never_called():
+    # A nested non-JSON object that is never rendered is harmless.
+    assert Template("{{ 'ok' }}").render({"unused": _Evil()}) == "ok"
+    # Rendering it raises before ``__str__`` can run.
+    with pytest.raises(TypeError):
+        Template("{{ x }}").render({"x": _Evil()})
+    # Indexing it yields undefined rather than invoking ``__getitem__``.
+    assert Template("{{ x['a'] }}").render({"x": _Evil()}) == ""
+    # Arithmetic is rejected rather than dispatching to a dunder.
+    for source in ("{{ x - 1 }}", "{{ x * 2 }}", "{{ x + 1 }}"):
+        with pytest.raises(TemplateError):
+            Template(source).render({"x": _Evil()})
+    # Rendering a container that holds a non-JSON object raises before
+    # ``str(list)`` can call its ``__repr__``.
+    with pytest.raises(TypeError):
+        Template("{{ x }}").render({"x": [_Evil()]})
+
+
+def test_top_level_context_must_be_json_like():
+    with pytest.raises(TypeError):
+        Template("{{ 'x' }}").render(_Evil())
+
+
+def test_attribute_set_copies_caller_data():
+    context = {"ns": {"n": 0}}
+    Template("{% set ns.n = 1 %}{{ ns.n }}").render(context)
+    assert context == {"ns": {"n": 0}}

@@ -155,9 +155,37 @@ _SEQUENCE_METHODS = frozenset({"index", "count"})
 def _to_text(value):
     if value is UNDEFINED:
         return ""
-    if isinstance(value, str):
+    kind = type(value)
+    if kind is str:
         return value
-    return str(value)
+    if value is None or kind in (bool, int, float):
+        return str(value)
+    if kind in (list, tuple, dict):
+        _check_json(value)
+        return str(value)
+    raise TypeError("Tokenicer chat templates accept only JSON-like data")
+
+
+def _check_json(value):
+    """Raise ``TypeError`` if ``value`` contains a non-JSON object."""
+    stack = [value]
+    while stack:
+        current = stack.pop()
+        kind = type(current)
+        if current is None or kind in (str, bool, int, float):
+            continue
+        if kind in (list, tuple):
+            stack.extend(current)
+            continue
+        if kind is dict:
+            for key, item in current.items():
+                if type(key) is not str:
+                    raise TypeError(
+                        "Tokenicer chat templates accept only JSON-like data"
+                    )
+                stack.append(item)
+            continue
+        raise TypeError("Tokenicer chat templates accept only JSON-like data")
 
 
 def _truthy(value):
@@ -172,8 +200,10 @@ def _get_attr(obj, name):
     if isinstance(obj, _Loop):
         return obj.get(name)
     if isinstance(obj, dict):
-        if name in obj:
+        try:
             return obj[name]
+        except KeyError:
+            pass
         if name in _MAPPING_METHODS:
             return _BoundMethod(obj, name)
         return UNDEFINED
@@ -190,6 +220,9 @@ def _get_attr(obj, name):
 
 def _get_item(obj, key):
     if obj is UNDEFINED:
+        return UNDEFINED
+    kind = type(obj)
+    if kind not in (dict, list, tuple, str):
         return UNDEFINED
     try:
         return obj[key]
@@ -962,18 +995,34 @@ _BUILTINS = {
 _CALLABLE_BUILTINS = frozenset(_BUILTINS.values())
 
 
-def _template_data(value):
+_SCALARS = (str, bool, int, float)
+_CONTAINERS = (dict, list, tuple)
+
+
+def _template_data(value, copy=True):
+    """Accept a JSON-like context.
+
+    The top level is checked here; nested values are checked as they are
+    accessed by ``_get_attr``/``_get_item``/``_to_text``.  That keeps the same
+    safety boundary (a non-JSON object can never be called or have a method
+    invoked) without walking the whole context on every render.
+    """
     kind = type(value)
-    if value is None or kind in (str, bool, int, float):
+    if value is None or kind in _SCALARS:
         return value
-    if kind in (list, tuple):
-        return [_template_data(item) for item in value]
-    if kind is dict and all(type(key) is str for key in value):
-        return {key: _template_data(item) for key, item in value.items()}
+    if kind in _CONTAINERS:
+        if copy:
+            if kind is dict:
+                return {key: _template_data(item, True) for key, item in value.items()}
+            return [_template_data(item, True) for item in value]
+        return value
     raise TypeError("Tokenicer chat templates accept only JSON-like data")
 
 
 def _run_block(steps, frame, out):
+    if len(steps) == 1:
+        steps[0](frame, out)
+        return
     for step in steps:
         step(frame, out)
 
@@ -1008,16 +1057,32 @@ def _binary(op, left, right):
             return left + right
         raise TemplateError("unsupported operands for '+'")
     if op == "-":
+        if not (_is_number(left) and _is_number(right)):
+            raise TemplateError("unsupported operands for '-'")
         return left - right
     if op == "*":
-        return left * right
+        if _is_number(left) and _is_number(right):
+            return left * right
+        if isinstance(left, (str, list, tuple)) and type(right) is int:
+            return left * right
+        if type(left) is int and isinstance(right, (str, list, tuple)):
+            return left * right
+        raise TemplateError("unsupported operands for '*'")
     if op == "/":
+        if not (_is_number(left) and _is_number(right)):
+            raise TemplateError("unsupported operands for '/'")
         return left / right
     if op == "//":
+        if not (_is_number(left) and _is_number(right)):
+            raise TemplateError("unsupported operands for '//'")
         return left // right
     if op == "%":
+        if not (_is_number(left) and _is_number(right)):
+            raise TemplateError("unsupported operands for '%'")
         return left % right
     if op == "**":
+        if not (_is_number(left) and _is_number(right)):
+            raise TemplateError("unsupported operands for '**'")
         return left**right
     if op == "==":
         return left == right
@@ -1055,10 +1120,21 @@ def _compile_expr(expr):
         name = expr[1]
         return lambda frame: frame.get(name, UNDEFINED)
     if kind == "attr":
+        if expr[1][0] == "name":
+            base = expr[1][1]
+            name = expr[2]
+            return lambda frame: _get_attr(frame.get(base, UNDEFINED), name)
         obj = _compile_expr(expr[1])
         name = expr[2]
         return lambda frame: _get_attr(obj(frame), name)
     if kind == "item":
+        if expr[2][0] == "const":
+            key = expr[2][1]
+            if expr[1][0] == "name":
+                base = expr[1][1]
+                return lambda frame: _get_item(frame.get(base, UNDEFINED), key)
+            obj = _compile_expr(expr[1])
+            return lambda frame: _get_item(obj(frame), key)
         obj = _compile_expr(expr[1])
         key = _compile_expr(expr[2])
         return lambda frame: _get_item(obj(frame), key(frame))
@@ -1112,9 +1188,26 @@ def _compile_expr(expr):
         return run_filter
     if kind == "test":
         value = _compile_expr(expr[1])
-        function = _TESTS[expr[2]]
+        test_name = expr[2]
+        function = _TESTS[test_name]
         args = [_compile_expr(item) for item in expr[3]]
         negated = expr[4]
+        if not args:
+            if test_name == "defined":
+                if negated:
+                    return lambda frame: value(frame) is UNDEFINED
+                return lambda frame: value(frame) is not UNDEFINED
+            if test_name == "undefined":
+                if negated:
+                    return lambda frame: value(frame) is not UNDEFINED
+                return lambda frame: value(frame) is UNDEFINED
+            if test_name == "none":
+                if negated:
+                    return lambda frame: value(frame) is not None
+                return lambda frame: value(frame) is None
+            if negated:
+                return lambda frame: not function(value(frame))
+            return lambda frame: function(value(frame))
 
         def run_test(frame):
             result = function(value(frame), *[arg(frame) for arg in args])
@@ -1126,9 +1219,94 @@ def _compile_expr(expr):
         left = _compile_expr(expr[2])
         right = _compile_expr(expr[3])
         if op == "and":
-            return lambda frame: right(frame) if _truthy(left(frame)) else left(frame)
+
+            def run_and(frame):
+                a = left(frame)
+                if a is not UNDEFINED and a:
+                    return right(frame)
+                return a
+
+            return run_and
         if op == "or":
-            return lambda frame: left(frame) if _truthy(left(frame)) else right(frame)
+
+            def run_or(frame):
+                a = left(frame)
+                if a is not UNDEFINED and a:
+                    return a
+                return right(frame)
+
+            return run_or
+        if op == "==":
+            if expr[3][0] == "const" and expr[3][1] is not UNDEFINED:
+                const = expr[3][1]
+                return lambda frame: left(frame) == const
+
+            def run_eq(frame):
+                a = left(frame)
+                b = right(frame)
+                if a is UNDEFINED or b is UNDEFINED:
+                    return a is b
+                return a == b
+
+            return run_eq
+        if op == "!=":
+            if expr[3][0] == "const" and expr[3][1] is not UNDEFINED:
+                const = expr[3][1]
+                return lambda frame: left(frame) != const
+
+            def run_ne(frame):
+                a = left(frame)
+                b = right(frame)
+                if a is UNDEFINED or b is UNDEFINED:
+                    return a is not b
+                return a != b
+
+            return run_ne
+        if op == "~":
+            return lambda frame: _to_text(left(frame)) + _to_text(right(frame))
+        if op == "+":
+            if expr[2][0] == "const" and type(expr[2][1]) is str:
+                const = expr[2][1]
+
+                def run_add_const(frame):
+                    b = right(frame)
+                    if type(b) is str:
+                        return const + b
+                    return _binary("+", const, b)
+
+                return run_add_const
+            # Flatten a left-associative string-concatenation chain so it costs
+            # one closure call and one join instead of one call per ``+``.
+            operands = []
+            node = expr
+            while node[0] == "bin" and node[1] == "+":
+                operands.append(node[3])
+                node = node[2]
+            operands.append(node)
+            if len(operands) > 2:
+                operands.reverse()
+                parts = [_compile_expr(item) for item in operands]
+
+                def run_concat(frame, parts=parts):
+                    values = [part(frame) for part in parts]
+                    for value in values:
+                        if type(value) is not str:
+                            result = values[0]
+                            for item in values[1:]:
+                                result = _binary("+", result, item)
+                            return result
+                    return "".join(values)
+
+                return run_concat
+
+            def run_add(frame):
+                a = left(frame)
+                b = right(frame)
+                if type(a) is str and type(b) is str:
+                    return a + b
+                return _binary("+", a, b)
+
+            return run_add
         return lambda frame: _binary(op, left(frame), right(frame))
     if kind == "un":
         operand = _compile_expr(expr[2])
@@ -1243,6 +1421,25 @@ def _compile_for(node):
     return run_for
 
 
+def _mutates_context(nodes):
+    for node in nodes:
+        kind = node[0]
+        if kind == "set" and node[1][0] == "attr":
+            return True
+        if kind == "if":
+            if _mutates_context(node[2]) or _mutates_context(node[3]):
+                return True
+        elif kind == "for":
+            if _mutates_context(node[4]) or _mutates_context(node[5]):
+                return True
+        elif kind == "macro":
+            if _mutates_context(node[4]):
+                return True
+        elif kind == "gen" and _mutates_context(node[1]):
+            return True
+    return False
+
+
 def _compile_block(nodes):
     steps = []
     for node in nodes:
@@ -1256,15 +1453,33 @@ def _compile_block(nodes):
                 lambda frame, out, value=value: out.append(_to_text(value(frame)))
             )
         elif kind == "if":
-            condition = _compile_expr(node[1])
-            body = _compile_block(node[2])
-            otherwise = _compile_block(node[3])
+            # Flatten an ``elif`` chain into one closure so a long chain does not
+            # recurse through nested ``run_if`` calls.
+            branches = []
+            current = node
+            while True:
+                branches.append((_compile_expr(current[1]), _compile_block(current[2])))
+                otherwise = current[3]
+                if len(otherwise) == 1 and otherwise[0][0] == "if":
+                    current = otherwise[0]
+                    continue
+                break
+            fallback = _compile_block(otherwise)
 
-            def run_if(frame, out, condition=condition, body=body, otherwise=otherwise):
-                if _truthy(condition(frame)):
-                    _run_block(body, frame, out)
-                else:
-                    _run_block(otherwise, frame, out)
+            def run_if(frame, out, branches=branches, fallback=fallback):
+                for condition, body in branches:
+                    result = condition(frame)
+                    if result is not UNDEFINED and result:
+                        if len(body) == 1:
+                            body[0](frame, out)
+                        else:
+                            _run_block(body, frame, out)
+                        return
+                if fallback:
+                    if len(fallback) == 1:
+                        fallback[0](frame, out)
+                    else:
+                        _run_block(fallback, frame, out)
 
             steps.append(run_if)
         elif kind == "for":
@@ -1300,7 +1515,7 @@ def _compile_block(nodes):
 class Template:
     """A compiled chat template.  Immutable after construction."""
 
-    __slots__ = ("steps",)
+    __slots__ = ("copies", "steps")
 
     def __init__(self, source):
         if type(source) is not str:
@@ -1310,13 +1525,16 @@ class Template:
         if parser.peek()[0] != "eof":
             raise Unsupported("unexpected trailing tokens")
         self.steps = _compile_block(nodes)
+        # A template can only mutate caller data through ``{% set x.attr = ... %}``.
+        # Copy the context only in that case; otherwise validate it in place.
+        self.copies = _mutates_context(nodes)
 
     def render(self, context=None, **variables):
         frame = dict(_BUILTINS)
         if context:
-            frame.update(_template_data(context))
+            frame.update(_template_data(context, self.copies))
         if variables:
-            frame.update(_template_data(variables))
+            frame.update(_template_data(variables, self.copies))
         out = []
         _run_block(self.steps, frame, out)
         return "".join(out)
