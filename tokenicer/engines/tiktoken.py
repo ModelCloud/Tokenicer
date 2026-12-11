@@ -20,6 +20,7 @@ from collections.abc import Collection, Sequence
 from collections.abc import Set as AbstractSet
 from functools import lru_cache
 from itertools import groupby
+from operator import index as integer_index
 from threading import Lock
 from typing import NamedTuple
 from urllib.request import urlopen
@@ -38,6 +39,18 @@ def byte_pair_encode(
     engine_config: EngineConfig = EngineConfig(),
 ) -> list[int]:
     return kernels(engine_config).byte_pair_encode(piece, ranks)
+
+
+_cache_fork_lock = Lock()
+
+
+def _reset_cache_fork_lock() -> None:
+    global _cache_fork_lock
+    _cache_fork_lock = Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_cache_fork_lock)
 
 
 _CACHE_LIMIT = 1 << 14
@@ -375,6 +388,7 @@ class Encoding:
         self._append_matches = None
         self._decode_bytes = None
         self._cache_lock = Lock()
+        self._cache_lock_epoch = _cache_fork_lock
         if self._native_encoder is None:
             self._ensure_backend()
         self.name = name
@@ -422,11 +436,22 @@ class Encoding:
     def __repr__(self) -> str:
         return f"<Encoding {self.name!r}>"
 
+    def _fallback_lock(self):
+        # A lock acquired by a vanished parent thread cannot be reused in
+        # the child. Publish its replacement under the child's new guard.
+        epoch = _cache_fork_lock
+        if self._cache_lock_epoch is not epoch:
+            with epoch:
+                if self._cache_lock_epoch is not epoch:
+                    self._cache_lock = Lock()
+                    self._cache_lock_epoch = epoch
+        return self._cache_lock
+
     def _ensure_backend(self) -> None:
         """Build the Cython fallback only when a non-native path needs it."""
         if self._backend is not None:
             return
-        with self._cache_lock:
+        with self._fallback_lock():
             if self._backend is not None:
                 return
             backend = kernels(self._engine_config)
@@ -495,7 +520,7 @@ class Encoding:
                 self._bpe_cache,
                 self._mergeable_ranks,
                 self._merge,
-                self._cache_lock,
+                self._fallback_lock(),
                 _CACHE_LIMIT,
                 self._fallback_ids,
             )
@@ -715,6 +740,10 @@ class Encoding:
 
     def decode_bytes(self, tokens: Sequence[int]) -> bytes:
         if self._native_encoder is not None:
+            # The native attempt may consume an iterable before requesting
+            # the special-token-capable fallback.
+            if type(tokens) not in (list, tuple):
+                tokens = tuple(tokens)
             try:
                 return self._native_encoder.decode_bytes(tokens)
             except KeyError:
@@ -723,10 +752,12 @@ class Encoding:
 
     def _decode_fallback(self, tokens: Sequence[int]) -> bytes:
         self._ensure_backend()
-        return self._decode_bytes(tokens, self._decoder)
+        return self._decode_bytes(map(integer_index, tokens), self._decoder)
 
     def decode(self, tokens: Sequence[int], errors: str = "replace") -> str:
         if self._native_encoder is not None:
+            if type(tokens) not in (list, tuple):
+                tokens = tuple(tokens)
             try:
                 return self._native_encoder.decode_str(tokens, errors)
             except KeyError:

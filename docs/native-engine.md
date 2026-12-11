@@ -66,6 +66,16 @@ If the engine needs a new low-level regex operation, the operation is added to
 PyPcre and the ABI version is bumped; Tokenicer does not grow a second regex
 compiler.
 
+Decoding snapshots non-list and non-tuple inputs before attempting native
+decoding, so a retry for special IDs sees the same input. Both native and
+fallback decoding accept objects that implement Python's integer index
+protocol. Native scalar scratch has one thread-local key per process, with
+per-thread ownership and teardown.
+
+A forked child replaces an inherited fallback cache lock before first use.
+This also covers lazy fallback initialization when a parent thread held the
+lock at the time of the fork.
+
 Special-token decoding can initialize the fallback backend on demand. An
 encoding publishes the backend only after its helpers are bound, so concurrent
 calls share the initialized fallback. If binding fails, a subsequent call can

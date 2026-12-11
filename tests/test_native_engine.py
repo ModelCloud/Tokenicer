@@ -166,6 +166,93 @@ def test_native_decode_supports_reentrant_error_handler():
     assert encoding.decode([0, 1, 0, 1], errors=name) == "?x?x"
 
 
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "native"])
+def test_decode_special_tokens_with_iterators_and_index_only_ids(jit):
+    class TokenID:
+        def __init__(self, value):
+            self.value = value
+
+        def __index__(self):
+            return self.value
+
+    encoding = Encoding(
+        "decode-special-index",
+        pat_str=".",
+        mergeable_ranks={b"a": 0},
+        special_tokens={"<eos>": 1},
+        engine_config=EngineConfig(jit=jit),
+    )
+    if jit and encoding._native_encoder is None:
+        pytest.skip("native engine unavailable")
+    for decode, expected in (
+        (encoding.decode, "a<eos>"),
+        (encoding.decode_bytes, b"a<eos>"),
+    ):
+        assert decode(iter([0, 1])) == expected
+        assert decode([TokenID(0), TokenID(1)]) == expected
+        assert decode(iter([TokenID(0), TokenID(1)])) == expected
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs POSIX fork")
+@pytest.mark.filterwarnings("ignore:This process.*is multi-threaded:DeprecationWarning")
+def test_fork_during_fallback_cache_write():
+    import multiprocessing
+    from threading import Event, Thread
+
+    encoding = Encoding(
+        "fallback-fork",
+        pat_str=".",
+        mergeable_ranks={b"a": 0, b"b": 1},
+        special_tokens={},
+        engine_config=EngineConfig(jit=False),
+    )
+    held = Event()
+    release = Event()
+
+    class PausedCache(dict):
+        def __setitem__(self, key, value):
+            if key == "a":
+                held.set()
+                assert release.wait(timeout=10)
+            super().__setitem__(key, value)
+
+    def encode_in_child():
+        assert encoding.encode_ordinary("b") == [1]
+
+    encoding._bpe_cache = PausedCache()
+    worker = Thread(target=encoding.encode_ordinary, args=("a",))
+    child = multiprocessing.get_context("fork").Process(target=encode_in_child)
+    worker.start()
+    try:
+        assert held.wait(timeout=5)
+        child.start()
+        child.join(timeout=3)
+        assert child.exitcode == 0
+    finally:
+        release.set()
+        worker.join(timeout=5)
+        if child.is_alive():
+            child.kill()
+            child.join(timeout=5)
+
+
+def test_native_scalar_scratch_from_concurrent_threads():
+    encoding = Encoding(
+        "scalar-scratch", pat_str=".", mergeable_ranks={b"a": 0}, special_tokens={}
+    )
+    barrier = Barrier(8)
+
+    def run(size):
+        text = "a" * size
+        ids = [0] * size
+        barrier.wait(timeout=5)
+        assert encoding.encode_ordinary(text) == ids
+        assert encoding.decode(ids) == text
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(run, range(1024, 8193, 1024)))
+
+
 def test_decode_fallback_does_not_repeat_native_decode():
     class Decoder:
         def decode_str(self, ids, errors):
