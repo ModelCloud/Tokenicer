@@ -152,6 +152,28 @@ def test_bpe_checkpoint_split_uses_literal_and_behavior(tmp_path, behavior, samp
     assert load(path).encode(sample) == reference.encode(sample).ids
 
 
+@pytest.mark.parametrize("behavior", ["isolated", "removed"])
+@pytest.mark.parametrize("pattern", [r"(?<=>)a", r"\Aa"])
+def test_bpe_checkpoint_split_isolates_regex_context_at_special_tokens(
+    tmp_path, behavior, pattern
+):
+    from tokenizers import Regex
+
+    vocab = {"a": 0, "b": 1, ">": 2, "ab": 3}
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    reference.add_special_tokens(["<S>"])
+    reference.pre_tokenizer = pre_tokenizers.Split(Regex(pattern), behavior=behavior)
+    reference.decoder = decoders.ByteLevel()
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+
+    tokenizer = load(path)
+    subjects = [">ab", "<S>ab", "ab<S>ab", "<S><S>ab"]
+    expected = [reference.encode(text).ids for text in subjects]
+    assert [tokenizer.encode(text) for text in subjects] == expected
+    assert tokenizer(subjects)["input_ids"] == expected
+
+
 def test_bpe_checkpoint_whole_piece_lookup_keeps_declared_inner_merges(tmp_path):
     vocab = {"a": 0, "b": 1, "ab": 2}
     reference = Tokenizer(models.BPE(vocab, [], ignore_merges=True))

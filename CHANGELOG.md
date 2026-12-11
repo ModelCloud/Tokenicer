@@ -38,6 +38,7 @@
 - Speed Han scanning and avoid quadratic generic matching when PCRE2 JIT is unavailable.
 - Let forked workers initialize native tokenizers while a parent thread is building the JIT extension.
 - Use the linear native regex path with PyPcre 0.9 or later and accept the same ABI prefix from PyPcre v2 and v3 runtimes.
+- Keep lean BPE Split regexes within the ordinary text spans separated by special tokens.
 - Require PyPcre 0.8.0 so native BPE works on macOS with a PCRE2 build that lacks JIT support.
 
 - Refresh the README with the Token Fold banner and add the matching WebP logo.
