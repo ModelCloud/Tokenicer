@@ -182,6 +182,41 @@ def test_jit_cache_separates_tools_updated_in_place(tmp_path, monkeypatch, build
     assert len(cache_dirs) == 2
 
 
+@pytest.mark.parametrize("setting", ["CC", "PATH", "TOKENICER_NATIVE_MODULE"])
+def test_native_jit_retries_after_configuration_changes(monkeypatch, setting):
+    import tokenicer
+    from tokenicer.engines import _jit
+
+    calls = []
+
+    class Backend:
+        _abi = object()
+
+    backend = Backend()
+
+    def build_native():
+        calls.append("build")
+        if len(calls) == 1:
+            raise RuntimeError("native compiler unavailable")
+        return backend
+
+    monkeypatch.delenv("TOKENICER_NATIVE_MODULE", raising=False)
+    monkeypatch.setattr(_jit, "_native_backend", None)
+    monkeypatch.setattr(_jit, "_native_failed_config", None)
+    monkeypatch.setattr(_jit, "_build_native", build_native)
+    monkeypatch.setattr(_jit, "_load_extension", lambda *args: backend)
+
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="C ABI needs a working JIT build"):
+            tokenicer.abi()
+    assert calls == ["build"]
+
+    monkeypatch.setenv(setting, "recovered-toolchain")
+    assert tokenicer.abi() is backend._abi
+    expected_builds = 1 if setting == "TOKENICER_NATIVE_MODULE" else 2
+    assert calls == ["build"] * expected_builds
+
+
 @pytest.mark.parametrize("backend", ["native", "kernels"])
 def test_jit_falls_back_after_non_utf8_compiler_error(tmp_path, monkeypatch, caplog, backend):
     from tokenicer.engines import _jit
@@ -196,7 +231,7 @@ def test_jit_falls_back_after_non_utf8_compiler_error(tmp_path, monkeypatch, cap
     monkeypatch.setattr(_jit.subprocess, "run", run_utf8)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(_jit, "_native_backend", None)
-    monkeypatch.setattr(_jit, "_native_failed", False)
+    monkeypatch.setattr(_jit, "_native_failed_config", None)
     monkeypatch.setattr(_jit, "_backend", None)
     config = _jit.EngineConfig()
 
