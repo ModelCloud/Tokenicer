@@ -3,6 +3,7 @@
 """The lean loader reads checkpoint files without Transformers tokenizer APIs."""
 
 import json
+import pickle
 import subprocess
 import sys
 
@@ -462,6 +463,29 @@ def test_nested_character_class_is_flattened():
     from tokenicer.engines.tiktoken import _flatten_nested_classes
 
     assert _flatten_nested_classes(r" ?[^(\s|[.,!?])]+") == r" ?[^(\s|.,!?)]+"
+
+
+@pytest.mark.parametrize("behavior", ["isolated", "removed"])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_bpe_split_whitespace_preserves_unmatched_text(
+    tmp_path, monkeypatch, behavior, fallback
+):
+    from tokenizers import Regex
+
+    if fallback:
+        monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
+    vocab = {"a": 0, "b": 1, "ab": 2, " ": 3, "\t": 4, "\n": 5}
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\s+"), behavior=behavior)
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    texts = ["a b", "ab", "\na \tb ", "", " \t\n"]
+    expected = [reference.encode(text).ids for text in texts]
+    assert [tokenizer.encode(text) for text in texts] == expected
+    assert tokenizer(texts)["input_ids"] == expected
+    encoder = pickle.loads(pickle.dumps(tokenizer._backend))
+    assert encoder.encode_ordinary_batch(texts, threads=2) == expected
 
 
 def test_split_isolated_emits_the_gaps():
