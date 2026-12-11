@@ -178,7 +178,13 @@ def test_decode_preserves_leading_whitespace_rules(
         model_proto=proto.SerializeToString(), engine_config=EngineConfig(jit=jit)
     )
 
+    class ArrayLikeIds(tuple):
+        def __bool__(self):
+            raise ValueError("array truth values are ambiguous")
+
     assert processor.decode([1, 1, 2]) == expected
+    assert processor.decode(ArrayLikeIds((1, 1, 2))) == expected
+    assert processor.decode(ArrayLikeIds()) == ""
     assert processor.decode(["▁", "▁", "▁a"]) == expected
     assert processor.decode([2, 1, 2]) == (
         "a  a" if dummy_prefix or remove_extra else " a  a"

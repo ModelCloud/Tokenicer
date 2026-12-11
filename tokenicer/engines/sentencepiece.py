@@ -353,7 +353,7 @@ class SentencePieceProcessor:
     def _decode(self, model, tokens):
         if isinstance(tokens, int):
             tokens = [tokens]
-        if not tokens:
+        if tokens is None or len(tokens) == 0:
             return ""
         if isinstance(tokens[0], list):
             return [self._decode(model, item) for item in tokens]

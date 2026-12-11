@@ -20,6 +20,7 @@
 - Prefer versioned tokenizer graphs over sibling vocabularies and model files. Preserve saved Split and Replace behavior, including unknown symbols in sparse BPE vocabularies.
 - Apply serialized post-processors once and preserve repeated or empty input slots with special tokens disabled.
 - Honor configured padding precedence, infer pad IDs for vocabulary-only WordPiece and standalone SentencePiece, and preserve fixed-width empty NumPy batches.
+- Decode SentencePiece ID rows directly from NumPy arrays or PyTorch tensors.
 - Skip configured additional specials during decode and resolve integer-like token IDs before filtering. Honor vocabulary-only BERT added-token IDs and matching flags, the Han-splitting option, and the reference Unicode tables.
 - Match Jinja whitespace modifiers, string escapes, macro scoping, and `dictsort` behavior.
 - Preserve SentencePiece constructor defaults for `None` call options, support the `return_type` alias, and validate batch worker overrides. Respect reserved BPE pieces and leading whitespace following empty unknown pieces.
