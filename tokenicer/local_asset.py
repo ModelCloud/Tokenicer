@@ -218,7 +218,7 @@ def _load_wordpiece_backend(processor, *, added_tokens=None, post_processor=None
 
 def _load_fast_llama_model(proto, config, *, add_prefix_space, legacy_added=None):
     """Reconstruct a compatible Llama fast pipeline from local files."""
-    from .engines.sentencepiece_model_pb2 import CONTROL, USER_DEFINED
+    from .engines.sentencepiece_model_pb2 import CONTROL, UNKNOWN, USER_DEFINED
 
     vocab = {piece.piece: index for index, piece in enumerate(proto.pieces)}
     merges = []
@@ -242,10 +242,15 @@ def _load_fast_llama_model(proto, config, *, add_prefix_space, legacy_added=None
         )
 
     merges.sort(key=merge_priority)
+    added_types = (
+        (CONTROL, USER_DEFINED)
+        if legacy_added is None
+        else (CONTROL, UNKNOWN, USER_DEFINED)
+    )
     tokens = {
-        index: {"content": piece.piece, "special": piece.type == CONTROL}
+        index: {"content": piece.piece, "special": piece.type != USER_DEFINED}
         for index, piece in enumerate(proto.pieces)
-        if piece.type in (CONTROL, USER_DEFINED)
+        if piece.type in added_types
     }
     declarations = config.get("added_tokens_decoder")
     for key, entry in (declarations if isinstance(declarations, dict) else {}).items():

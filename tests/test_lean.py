@@ -2774,8 +2774,8 @@ def test_chat_helpers_request_text_and_forward_external_encode_options():
 
 
 @pytest.mark.parametrize("prefix", [True, False])
-@pytest.mark.parametrize("legacy", [False, True], ids=["non-legacy", "legacy"])
-def test_model_only_fast_llama_honors_added_tokens(tmp_path, prefix, legacy):
+@pytest.mark.parametrize("selection", ["non-legacy", "legacy-flag", "legacy-class"])
+def test_model_only_fast_llama_honors_added_tokens(tmp_path, prefix, selection):
     from tokenicer.engines.sentencepiece_model_pb2 import (
         CONTROL,
         NORMAL,
@@ -2807,9 +2807,13 @@ def test_model_only_fast_llama_honors_added_tokens(tmp_path, prefix, legacy):
         "1": {"content": "<s>", "special": True, "normalized": False},
         "2": {"content": "</s>", "special": True, "normalized": False, "rstrip": True},
         "9": {"content": "<img>", "special": True, "normalized": False},
+        "10": {"content": "<tag>", "special": False, "normalized": False},
     }
+    legacy = selection != "non-legacy"
     checkpoint = {
-        "tokenizer_class": "LlamaTokenizer",
+        "tokenizer_class": (
+            "LlamaTokenizerFast" if selection == "legacy-class" else "LlamaTokenizer"
+        ),
         "legacy": legacy,
         "add_prefix_space": prefix,
         "bos_token": "<s>",
@@ -2817,8 +2821,10 @@ def test_model_only_fast_llama_honors_added_tokens(tmp_path, prefix, legacy):
         "add_bos_token": True,
         "added_tokens_decoder": descriptors,
     }
+    if selection == "legacy-flag":
+        checkpoint["use_fast"] = True
     if legacy:
-        checkpoint.update(use_fast=True, additional_special_tokens=["<img>"])
+        checkpoint["additional_special_tokens"] = ["<img>"]
         checkpoint["added_tokens_decoder"] = {
             key: (entry | {"special": False} if key == "2" else entry)
             for key, entry in descriptors.items()
@@ -2854,14 +2860,15 @@ def test_model_only_fast_llama_honors_added_tokens(tmp_path, prefix, legacy):
         decoder.append(decoders.Strip(" ", 1, 0))
     reference.decoder = decoders.Sequence(decoder)
     reference.add_special_tokens(
-        [AddedToken(**entry) for entry in descriptors.values()]
+        [AddedToken(**entry) for entry in descriptors.values() if entry["special"]]
     )
+    reference.add_tokens([AddedToken(**descriptors["10"])])
     reference.post_processor = processors.TemplateProcessing(
         single="<s> $A", special_tokens=[("<s>", 1)]
     )
 
     tokenizer = load(tmp_path)
-    lines = ["", "aa aa", "  aa", "<img> aa", "a</s> aa", "<s>a</s><img>"]
+    lines = ["", "aa aa", "  aa", "<img> aa", "a</s> aa", "<s>a</s><img>", "a<tag>a"]
     expected = [item.ids for item in reference.encode_batch(lines)]
     assert tokenizer(lines)["input_ids"] == expected
     for text, ids in zip(lines, expected, strict=True):
@@ -2873,7 +2880,9 @@ def test_model_only_fast_llama_honors_added_tokens(tmp_path, prefix, legacy):
 
 
 @pytest.mark.parametrize("add_boundaries", [False, True])
-def test_model_only_sentencepiece_uses_boundary_ids_from_model(tmp_path, add_boundaries):
+def test_model_only_sentencepiece_uses_boundary_ids_from_model(
+    tmp_path, add_boundaries
+):
     sentencepiece = pytest.importorskip("sentencepiece")
     from tokenicer.engines.sentencepiece_model_pb2 import (
         CONTROL,
@@ -2912,6 +2921,77 @@ def test_model_only_sentencepiece_uses_boundary_ids_from_model(tmp_path, add_bou
         config.update(bos_token="[stop]", eos_token_id=1)
         config_path.write_text(json.dumps(config), encoding="utf-8")
         assert load(tmp_path).encode("a") == [2, *reference.encode("a"), 1]
+
+
+@pytest.mark.parametrize("prefix", [False, True])
+def test_model_only_legacy_fast_llama_preserves_model_specials(tmp_path, prefix):
+    from tokenicer import SentencePieceProcessor, encode_chat
+    from tokenicer.engines.sentencepiece_model_pb2 import (
+        CONTROL,
+        NORMAL,
+        UNKNOWN,
+        ModelProto,
+        TrainerSpec,
+    )
+
+    proto = ModelProto()
+    proto.trainer_spec.model_type = TrainerSpec.BPE
+    proto.normalizer_spec.name = "identity"
+    proto.normalizer_spec.remove_extra_whitespaces = False
+    pieces = [
+        ("<unk>", UNKNOWN),
+        ("<s>", CONTROL),
+        ("</s>", CONTROL),
+        ("▁", NORMAL),
+        ("a", NORMAL),
+        ("▁a", NORMAL),
+        ("界", NORMAL),
+    ]
+    for piece, kind in pieces:
+        proto.pieces.add(piece=piece, type=kind)
+    data = proto.SerializeToString()
+    (tmp_path / "tokenizer.model").write_bytes(data)
+    config = {
+        "tokenizer_class": "LlamaTokenizer",
+        "legacy": True,
+        "use_fast": True,
+        "add_prefix_space": prefix,
+        "add_bos_token": True,
+        "add_eos_token": True,
+        "chat_template": "{{ bos_token }}{{ messages[0].content }}{{ eos_token }}",
+    }
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(config), encoding="utf-8"
+    )
+
+    vocab = {piece: i for i, (piece, _) in enumerate(pieces)}
+    reference = Tokenizer(models.BPE(vocab, [("▁", "a")], unk_token="<unk>"))
+    prefix_steps = [normalizers.Prepend("▁")] if prefix else []
+    reference.normalizer = normalizers.Sequence(
+        [*prefix_steps, normalizers.Replace(" ", "▁")]
+    )
+    decoder_steps = [decoders.Replace("▁", " "), decoders.Fuse()]
+    if prefix:
+        decoder_steps.append(decoders.Strip(" ", 1, 0))
+    reference.decoder = decoders.Sequence(decoder_steps)
+    reference.add_special_tokens(["<unk>", "<s>", "</s>"])
+
+    tokenizer = load(tmp_path)
+    texts = ["", "a 界", "<s>a 界</s>", "  </s> a  ", "<unk>", "<s></s>"]
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    for text, ids in zip(texts, expected, strict=True):
+        assert tokenizer.encode(text, special_tokens=False) == ids
+        for skip in (True, False):
+            assert tokenizer.decode(ids, skip_special_tokens=skip) == reference.decode(
+                ids, skip_special_tokens=skip
+            )
+    prompt = [{"role": "user", "content": "a 界"}]
+    assert encode_chat(tokenizer, prompt, special_tokens=False) == expected[2]
+    assert tokenizer.encode("a 界") == [1, *expected[1], 2]
+
+    raw = SentencePieceProcessor(model_proto=data)
+    assert 1 not in raw.encode("<s>")
+    assert raw.decode([1, 2]) == ""
 
 
 def test_model_only_legacy_fast_llama_can_disable_the_model_prefix(tmp_path):
