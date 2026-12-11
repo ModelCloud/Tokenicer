@@ -196,36 +196,23 @@ def test_bpe_graph_keeps_special_token_matching_options(tmp_path, strip):
     assert load(path).encode(text) == reference.encode(text).ids
 
 
-def test_nfc_bpe_keeps_native_ordinary_text_and_raw_specials(tmp_path, monkeypatch):
-    sample = "ordinary e\u0301"
-    normal = "ordinary é"
-    adjacent_special = "a<x>\u0338b"
-    vocab = {
-        token: index
-        for index, token in enumerate(sorted(pre_tokenizers.ByteLevel.alphabet()))
-    }
-    reference = Tokenizer(models.BPE(vocab, []))
+@pytest.mark.parametrize(
+    "model_options, second_token",
+    [({"continuing_subword_prefix": "##"}, "##a"), ({"end_of_word_suffix": "</w>"}, "a</w>")],
+)
+def test_nfc_bpe_with_raw_specials_keeps_saved_model_options(tmp_path, model_options, second_token):
+    reference = Tokenizer(models.BPE({"a": 0, second_token: 1}, [], **model_options))
     reference.normalizer = normalizers.NFC()
     reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     reference.decoder = decoders.ByteLevel()
     reference.add_special_tokens([AddedToken("<x>", normalized=False)])
     path = tmp_path / "tokenizer.json"
     reference.save(str(path))
-    tokenizer = load(path)
-    native = tokenizer._nfc_ordinary
-    assert native is not None
-
-    calls = []
-    encode = native.encode_ordinary
-
-    def track(text):
-        calls.append(text)
-        return encode(text)
-
-    monkeypatch.setattr(native, "encode_ordinary", track)
-    for text in (sample, adjacent_special):
-        assert tokenizer.encode(text) == reference.encode(text).ids
-    assert calls == [normal]
+    actual = load(path)
+    for text in ("aa", "aa<x>\u0338aa"):
+        assert actual.encode(text, special_tokens=False) == reference.encode(
+            text, add_special_tokens=False
+        ).ids
 
 
 def test_bpe_split_then_bytelevel_applies_prefix_space_per_piece(tmp_path):

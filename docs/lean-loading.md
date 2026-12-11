@@ -70,9 +70,7 @@ current messages, configuration, and keyword arguments.
   additional pre-tokenization stages, ordinary added tokens, matching flags,
   unknown-token rules, `ignore_merges`, or custom decoders use the exact
   serialized pipeline. The lean wrapper applies checkpoint boundary tokens,
-  padding and truncation around that pipeline. For supported BPE graphs with
-  NFC and raw special tokens, text without their common prefix uses lean BPE.
-  The serialized pipeline handles text that could contain a registered token.
+  padding and truncation around that pipeline.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
   CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls

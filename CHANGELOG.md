@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- Keep ordinary NFC-normalized BPE text on the lean path when raw special tokens cannot match.
 - Keep segmented encoding parallel beyond 1 MiB with compact match metadata and one shared output buffer.
 - Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.
 - Match checkpoint BPE splits, added-token options, unknown-token rules, whole-piece lookup, and decoder stages. Preserve WordPiece added-token rules and BERT Unicode normalization.
