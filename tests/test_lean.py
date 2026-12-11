@@ -2218,7 +2218,7 @@ def test_saved_bytelevel_bpe_decode_skips_gaps(tmp_path, monkeypatch, fallback):
 
     if fallback:
         monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
-    vocab = {char: byte * 2 for byte, char in _bytes_to_unicode().items()}
+    vocab = {char: byte * 2 + 1 for byte, char in _bytes_to_unicode().items()}
     reference = Tokenizer(models.BPE(vocab, []))
     reference.pre_tokenizer = pre_tokenizers.ByteLevel(
         add_prefix_space=False, use_regex=False
@@ -2230,13 +2230,38 @@ def test_saved_bytelevel_bpe_decode_skips_gaps(tmp_path, monkeypatch, fallback):
     tokenizer = load(tmp_path)
     assert isinstance(tokenizer._backend, Encoding)
     pad_id = reference.token_to_id("<pad>")
-    for row in ([390, 7, 338], [1, 3], [pad_id, 390, 7, 338, 1]):
+    for row in ([391, 6, 339], [2, 4], [pad_id, 391, 6, 339, 2]):
         for skip in (False, True):
             expected = reference.decode(row, skip_special_tokens=skip)
             assert tokenizer.decode(row, skip_special_tokens=skip) == expected
             assert tokenizer.decode(iter(row), skip_special_tokens=skip) == expected
     with pytest.raises(KeyError):
-        tokenizer._backend.decode([7])
+        tokenizer._backend.decode([6])
+
+
+def test_saved_bytelevel_bpe_decodes_added_token_that_shares_model_id(tmp_path):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte * 2 for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens(["<pad>"])
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    reference = Tokenizer.from_file(str(path))
+    tokenizer = load(path)
+
+    added_id = reference.token_to_id("<pad>")
+    assert added_id in vocab.values()
+    assert tokenizer.encode("<pad>") == reference.encode("<pad>").ids
+    for skip in (False, True):
+        ids = [vocab["a"], added_id, vocab["b"]]
+        assert tokenizer.decode(ids, skip_special_tokens=skip) == reference.decode(
+            ids, skip_special_tokens=skip
+        )
 
 
 @pytest.mark.parametrize("special", ["<Ġx>", "<é>", "<你好>", "<s>"])

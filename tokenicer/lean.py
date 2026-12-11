@@ -458,9 +458,18 @@ def _bpe_encoding(
             "isolated" if split.get("behavior", "Isolated") != "Removed" else "removed"
         )
 
+    added_ids = {
+        int(entry["id"])
+        for entry in graph.get("added_tokens", [])
+        if entry.get("special") and vocab.get(entry["content"]) != entry["id"]
+    }
     token_ids: dict[bytes, int] = {}
     for token, token_id in vocab.items():
-        token_ids.setdefault(_token_bytes(token), int(token_id))
+        token_id = int(token_id)
+        if token_id in added_ids:
+            # The saved decoder gives the added piece precedence over the model.
+            return _load_serialized_content(graph, content)
+        token_ids.setdefault(_token_bytes(token), token_id)
     if len(token_ids) != len(vocab):
         # Distinct saved pieces with the same decoded bytes still have distinct IDs.
         return _load_serialized_content(graph, content)
