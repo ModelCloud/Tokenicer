@@ -794,6 +794,30 @@ def test_segmented_large_batch_matches_sequential():
     assert encoding.encode_ordinary_batch(texts) == expected
 
 
+def test_native_decode_accepts_integer_index_protocol():
+    class TokenID:
+        def __init__(self, value):
+            self.value = value
+
+        def __index__(self):
+            return self.value
+
+    encoding = Encoding(
+        "index-protocol",
+        pat_str=".",
+        mergeable_ranks={b"a": 0, b"b": 1},
+        special_tokens={},
+    )
+    ids = [TokenID(0), TokenID(1)]
+    assert encoding.decode(ids) == "ab"
+    assert encoding.decode_bytes(ids) == b"ab"
+    assert encoding.decode_batch([ids, ids], threads=2) == ["ab", "ab"]
+    with pytest.raises(OverflowError):
+        encoding.decode([TokenID(1 << 32)])
+    with pytest.raises(TypeError):
+        encoding.decode([0.0])
+
+
 def test_native_special_tokens_round_trip():
     ranks = {bytes([value]): value for value in range(256)}
     encoding = Encoding(
@@ -810,6 +834,53 @@ def test_native_special_tokens_round_trip():
     with pytest.raises(ValueError):
         encoding.encode("hi<|im_end|>")
     assert encoding.decode([ord("h"), ord("i"), 1001]) == "hi<|im_end|>"
+
+
+@pytest.mark.parametrize("jit", [False, True])
+def test_tied_merge_priorities_preserve_emitted_ids(jit, monkeypatch):
+    if jit:
+        monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
+    encoding = Encoding(
+        "equal priorities",
+        pat_str=r"\S+",
+        mergeable_ranks={b"a": 0, b"b": 0, b"c": 0, b"ab": 1, b"bc": 1},
+        token_ids={b"a": 10, b"b": 11, b"c": 12, b"ab": 13, b"bc": 14},
+        special_tokens={},
+        engine_config=EngineConfig(jit=jit),
+    )
+    assert encoding.encode_ordinary("a b c ab bc abc") == [10, 11, 12, 13, 14, 13, 12]
+    assert encoding.encode_single_piece(b"abc") == [13, 12]
+    assert encoding.encode_ordinary("abc" * 256) == [13, 12] * 256
+
+
+def test_compiled_fallback_accepts_wide_rank(monkeypatch):
+    monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
+    ranks = {i.to_bytes(2, "big"): i + 256 for i in range(65536)}
+    ranks.update({bytes([i]): i for i in range(256)})
+    ranks[b"a"] = 1 << 31
+    ids = {token: index for index, token in enumerate(ranks)}
+    encoding = Encoding(
+        "wide priority",
+        pat_str=r"\S+",
+        mergeable_ranks=ranks,
+        token_ids=ids,
+        special_tokens={},
+    )
+    assert encoding.encode_ordinary("a") == [ids[b"a"]]
+    assert encoding.encode_ordinary("a" * 4096) == [ids[b"aa"]] * 2048
+
+
+def test_fallback_piece_cache_skips_large_matches():
+    encoding = Encoding(
+        "cache admission",
+        pat_str=r"(?s).+",
+        mergeable_ranks={b"a": 0, b"b": 1},
+        special_tokens={},
+        engine_config=EngineConfig(jit=False),
+    )
+    assert encoding.encode_ordinary("a") == [0]
+    assert encoding.encode_ordinary("a" * 4096 + "b") == [0] * 4096 + [1]
+    assert list(encoding._bpe_cache) == ["a"]
 
 
 def test_native_separate_merge_priority_and_token_ids():

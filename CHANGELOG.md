@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Include standalone checkpoint chat templates in benchmarks and Jinja parity tests, and explain BPE benchmark checkpoint requirements.
+- Require CPython 3.10 or newer at import.
+
 - Keep segmented encoding parallel beyond 1 MiB with compact match metadata and one shared output buffer.
 - Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.
 - Match checkpoint BPE splits, added-token options, unknown-token rules, whole-piece lookup, and decoder stages. Preserve WordPiece added-token rules and BERT Unicode normalization.
@@ -14,7 +17,10 @@
 
 - Refresh the README with the Token Fold banner and add the matching WebP logo.
 - Release cached native Python token IDs when the encoder is destroyed, including allocations that lose concurrent publication.
+- Preserve distinct emitted IDs for tied fallback BPE priorities and accept unsigned priorities above the signed 32-bit range.
+- Bound the fallback BPE cache and skip caching long pieces and token lists.
 - Preserve ordinary BPE added tokens by using the serialized graph for their normalization, word-boundary and whitespace rules.
+- Accept integer index objects such as NumPy scalar IDs in native decoding.
 - Reject out-of-range IDs during native decoding and report unknown IDs by value.
 - Accept compiler arguments in `CC` for native JIT builds and fall back to the normal build when a testing override has an unsupported extension filename.
 - Make dependencies from the enabled Python user site available to both isolated JIT builders.
@@ -30,10 +36,12 @@
 - Reuse compiled checkpoint chat templates in a bounded cache. File edits and replacements refresh the cached template.
 - Use PyPcre for regular expressions in Tokenicer's Python and native code, tests, and tools.
 - Publish the lazy tiktoken fallback only after it is initialized so concurrent special-token decoding can share it safely.
+- Match Jinja chat behavior for collection, sorting, escaping, indentation, and numeric filters. Normalize template source line endings.
 - Add the repository agent guide (`AGENTS.md`), the `$tokenicer-contracts` skill (`.agents/skills/tokenicer-contracts/`), and `docs/contracts.md`: the eight contracts for C ABI reachability, GIL=0 thread safety, memory safety, bounded retention, accuracy-first, release accuracy, model-scoped normalization, and the Hugging Face file-only boundary. Add `tests/test_abi.py` checks that the header and live table agree on the ABI version and that every advertised capability is present.
 - Preserve the caller’s C ABI encode buffer and its existing IDs if encoding fails.
 - **C ABI version change:** append `encode_single_piece` in ABI v2 for BPE encoding a pre-split byte sequence. The v1 table prefix stays compatible. Consumers with an exact version check must accept v2.
 - Correct the C ABI examples to use `tokenicer.abi()` and provide the documented terminal zero offset in successful empty batches.
+- Report missing configured chat template files and accept unhashable compiler callables.
 - Add `encode_chat(tokenizer, messages, *, compile=None, special_tokens=True, **options)`, which renders the checkpoint's chat template and encodes the prompt in one call. `render_chat` keeps returning the prompt string.
 - `load()` now also accepts the legacy Qwen2/Dream `vocab.json` + `merges.txt` + `tokenizer_config.json` layout, so callers no longer need `load_qwen_bpe` for a normal checkpoint directory.
 - **Breaking:** rename `render_chat(..., compile_template=...)` to `render_chat(..., compile=...)`. The hook is an optional `source -> template` compiler for simple templates; it is not the template source.
@@ -54,6 +62,7 @@
 - Preserve the Digits pre-tokenizer stage in serialized BPE graphs, including SmolLM2.
 - Preserve declared left and right BPE merge pairs by using the serialized backend when byte ranks cannot represent them exactly.
 - Stop inventing BPE merges for vocabulary-only entries in checkpoints that use the declared merge list. These entries remain decodable.
+- Preserve SentencePiece checkpoint selection, serialized Metaspace stages, and unknown surfaces after ID remapping.
 - Prefer the SentencePiece engine when `byte_fallback` is set and a `tokenizer.model` exists, so Gemma/GRMR-style checkpoints load instead of raising a missing-byte `KeyError`.
 - Repair surrogate code points in tiktoken ordinary batches the same way as in scalar encoding.
 - Honor the maximum unsigned 32-bit merge rank in both native BPE merge paths.

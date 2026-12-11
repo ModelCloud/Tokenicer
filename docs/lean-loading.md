@@ -48,6 +48,9 @@ a path to a `.jinja` file. Relative paths resolve from the checkpoint directory.
 `bos_token` and `eos_token` available to the template. Explicit keyword
 arguments override those values.
 
+A configured `.jinja` filename must resolve to a local file. A missing file
+raises `FileNotFoundError`.
+
 Tokenicer caches up to 16 compiled checkpoint templates across tokenizers.
 Inline templates longer than 65,536 characters bypass the cache. Inline source
 changes and file metadata changes trigger recompilation. Each render uses its
@@ -81,11 +84,15 @@ current messages, configuration, and keyword arguments.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
   the continuation prefix on the first decoded token. The processor builds its
   ID-to-token lookup once when it loads the vocabulary.
-- SentencePiece BPE and unigram models loaded from `tokenizer.model`
+- SentencePiece BPE and unigram models loaded from a model file
   (Llama-2, Mistral, TinyLlama, Gemma, T5, BART, XLM-R, and compatible
-  checkpoints). Unigram ids are remapped onto the `tokenizer.json`
-  vocabulary when the checkpoint ships both, so ids match the serialized
-  tokenizer exactly.
+  checkpoints). Unigram graphs also load through the serialized backend
+  without a model file. A directory or an explicit graph path can use a
+  compatible sibling model with the same piece names. Tokenicer remaps the
+  IDs by piece name and preserves the model's unknown surface. A graph with
+  a different vocabulary uses its own serialized pipeline. A WordPiece
+  graph takes precedence over an unrelated SentencePiece file. Saved
+  Metaspace graphs use their declared normalization and decode stages.
 - `TemplateProcessing`, `BertProcessing`, and `RobertaProcessing`
   post-processors, including
   `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`. A template

@@ -7,7 +7,7 @@ from __future__ import annotations
 import heapq
 import struct
 from array import array
-from functools import lru_cache
+from functools import lru_cache, partial
 from math import isfinite
 
 import cython
@@ -1079,9 +1079,11 @@ class _BytePairs:
         return byte_pair_encode(piece, ranks, pairs=self)
 
 
-def bind_byte_pair_encoder(ranks):
+def bind_byte_pair_encoder(ranks, output_ids=None):
+    if output_ids is not None:
+        return partial(byte_pair_encode, output_ids=output_ids)
     # A two-byte lookup table is worthwhile for full byte-level vocabularies.
-    if cython.compiled and len(ranks) >= 65536 and min(ranks.values()) >= 0 and max(ranks.values()) < 0xffffffff:
+    if cython.compiled and len(ranks) >= 65536 and min(ranks.values()) >= 0 and max(ranks.values()) <= 0x7fffffff:
         return _BytePairs(ranks)
     return byte_pair_encode
 
@@ -1090,12 +1092,12 @@ def bind_byte_pair_encoder(ranks):
                offsets=cython.int[257], priorities=cython.longlong[257],
                i=cython.int, best=cython.int, neighbor=cython.int, minimum_parts=cython.int,
                priority=cython.longlong, lowest=cython.longlong, missing=cython.longlong, pairs=_BytePairs, raw=cython.p_const_uchar, start=cython.int, rank=cython.int)
-def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None, minimum_parts=1) -> list[int]:
+def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None, minimum_parts=1, output_ids=None) -> list[int]:
     """Merge pieces up to 256 bytes using compact boundary and rank arrays."""
     if not piece:
         return []
     if len(piece) > 256:
-        return _byte_pair_merge_large(piece, ranks)
+        return _byte_pair_merge_large(piece, ranks, output_ids)
     size = len(piece)
     missing = _MAX_RANK
     if not cython.compiled:
@@ -1147,10 +1149,11 @@ def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None, mi
                 raise KeyError(piece[offsets[i]:offsets[i + 1]])
             output.append(rank)
         return output
-    return [ranks[piece[offsets[i]:offsets[i + 1]]] for i in range(count)]
+    emitted = ranks if output_ids is None else output_ids
+    return [emitted[piece[offsets[i]:offsets[i + 1]]] for i in range(count)]
 
 
-def _byte_pair_merge_large(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
+def _byte_pair_merge_large(piece: bytes, ranks: dict[bytes, int], output_ids=None) -> list[int]:
     """Heap-based merge for long runs (e.g. whitespace or truncated UTF-8)."""
 
     size = len(piece)
@@ -1187,35 +1190,37 @@ def _byte_pair_merge_large(piece: bytes, ranks: dict[bytes, int]) -> list[int]:
         add(prev[left], left)
         add(left, nxt[left])
 
+    emitted = ranks if output_ids is None else output_ids
     output = []
     index = 0
     while index >= 0:
         if alive[index]:
-            output.append(ranks[piece[starts[index]:ends[index]]])
+            output.append(emitted[piece[starts[index]:ends[index]]])
         index = nxt[index]
     return output
 
 
-def byte_pair_encode(piece: bytes, ranks: dict[bytes, int], *, pairs=None) -> list[int]:
+def byte_pair_encode(piece: bytes, ranks: dict[bytes, int], *, pairs=None, output_ids=None) -> list[int]:
     if not piece:
         return []
+    emitted = ranks if output_ids is None else output_ids
     if len(piece) == 1:
-        return [ranks[piece]]
+        return [emitted[piece]]
     if piece in ranks:
-        return [ranks[piece]]
+        return [emitted[piece]]
     if len(piece) < 100 or (pairs is not None and len(piece) <= 256):
         try:
-            return _byte_pair_merge_small(piece, ranks, pairs)
+            return _byte_pair_merge_small(piece, ranks, pairs, output_ids=output_ids)
         except OverflowError:
             # Python callers can supply ranks wider than native tiktoken's u32.
             from . import _kernels
-            return _kernels._byte_pair_merge_small(piece, ranks)
-    return _byte_pair_merge_large(piece, ranks)
+            return _kernels._byte_pair_merge_small(piece, ranks, output_ids=output_ids)
+    return _byte_pair_merge_large(piece, ranks, output_ids)
 
 
 @cython.locals(cache=dict, output=list, ranks=dict, match=str, pairs=_BytePairs,
                raw=cython.p_const_uchar, size=cython.Py_ssize_t, token_id=cython.int)
-def append_matches(matches, output, cache, ranks, merge, lock, limit):
+def append_matches(matches, output, cache, ranks, merge, lock, limit, output_ids=None):
     pairs = merge if cython.compiled and isinstance(merge, _BytePairs) else None
     for match in matches:
         if match:
@@ -1230,8 +1235,12 @@ def append_matches(matches, output, cache, ranks, merge, lock, limit):
                         ids = tuple(_byte_pair_merge_small(match.encode("utf-8"), ranks, pairs))
                 else:
                     piece = match.encode("utf-8")
-                    rank = ranks.get(piece)
-                    ids = (rank,) if rank is not None else tuple(merge(piece, ranks))
+                    emitted = ranks if output_ids is None else output_ids
+                    token = emitted.get(piece)
+                    ids = (token,) if token is not None else tuple(merge(piece, ranks))
+                if len(match) > 64 or len(ids) > 64:
+                    output.extend(ids)
+                    continue
                 if cython.compiled:
                     with cython.critical_section(cache):
                         if len(cache) >= limit:

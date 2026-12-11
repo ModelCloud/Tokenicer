@@ -718,7 +718,44 @@ def test_relative_chat_template_cache_detects_file_replacement(tmp_path, monkeyp
     assert len(loaded_paths) == 2
 
     template.unlink()
-    assert tokenizer.apply_chat_template(messages) == "cache-me.jinja"
+    with pytest.raises(FileNotFoundError, match="cache-me.jinja"):
+        tokenizer.apply_chat_template(messages)
+
+
+def test_missing_configured_chat_template_reports_file(tmp_path):
+    (tmp_path / "vocab.txt").write_text("[UNK]\na\n")
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"chat_template": "missing.jinja"})
+    )
+    tokenizer = load(tmp_path)
+    with pytest.raises(FileNotFoundError, match="missing.jinja"):
+        tokenizer.apply_chat_template([{"role": "user", "content": "a"}])
+
+
+def test_render_chat_accepts_unhashable_compiler():
+    from dataclasses import dataclass
+
+    from tokenicer import render_chat
+    from tokenicer.chat_asset import compile_chat_template
+
+    @dataclass
+    class Compiler:
+        calls: int = 0
+
+        def __call__(self, source):
+            self.calls += 1
+            return compile_chat_template(source)
+
+    class Checkpoint:
+        chat_template = "{{ messages[0].content }}"
+
+        def apply_chat_template(self, messages, **kwargs):
+            raise AssertionError("expected the compiler path")
+
+    compiler = Compiler()
+    messages = [{"role": "user", "content": "hello"}]
+    assert render_chat(Checkpoint(), messages, compile=compiler) == "hello"
+    assert compiler.calls == 1
 
 
 def test_render_chat_preserves_custom_options_when_compiler_is_supplied():
@@ -1049,6 +1086,82 @@ def test_load_sentencepiece_only_directory(tmp_path, filename, model_type):
     tokenizer = load(tmp_path)
     assert tokenizer.encode("x") == [1]
     assert tokenizer.decode([1]) == "x"
+
+
+def _write_sentencepiece_model(path, tokens):
+    from tokenicer.engines.sentencepiece_model_pb2 import NORMAL, UNKNOWN, ModelProto
+
+    proto = ModelProto()
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    for token in tokens:
+        proto.pieces.add(piece=token, type=NORMAL)
+    proto.normalizer_spec.add_dummy_prefix = False
+    path.write_bytes(proto.SerializeToString())
+
+
+@pytest.mark.parametrize("has_model", [False, True])
+def test_load_unigram_graph_with_or_without_sibling_model(tmp_path, has_model):
+    reference = Tokenizer(models.Unigram([("<unk>", 0.0), ("x", -1.0)], unk_id=0))
+    graph = tmp_path / "tokenizer.json"
+    reference.save(str(graph))
+    if has_model:
+        _write_sentencepiece_model(tmp_path / "tokenizer.model", ["x"])
+
+    expected = reference.encode("x").ids
+    assert load(graph).encode("x") == load(tmp_path).encode("x") == expected
+
+
+def test_remapped_sentencepiece_preserves_unknown_surface(tmp_path):
+    from tokenicer import SentencePieceProcessor
+
+    proto_path = tmp_path / "tokenizer.model"
+    _write_sentencepiece_model(proto_path, ["x"])
+    reference = SentencePieceProcessor(model_file=proto_path)
+    graph = Tokenizer(models.Unigram([("x", -1.0), ("<unk>", 0.0)], unk_id=1))
+    graph.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("x?x") == [0, 1, 0]
+    assert tokenizer.decode([0, 1, 0]) == reference.decode([1, 0, 1])
+
+
+def test_mismatched_sentencepiece_vocabulary_uses_saved_graph(tmp_path):
+    _write_sentencepiece_model(tmp_path / "tokenizer.model", ["x", "y"])
+    reference = Tokenizer(
+        models.Unigram([("<unk>", 0.0), ("q", -1.0), ("x", -2.0)], unk_id=0)
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    for text in ("y", "x", "q"):
+        ids = reference.encode(text).ids
+        assert tokenizer.encode(text) == ids
+        assert tokenizer.decode(ids) == reference.decode(ids)
+
+
+def test_wordpiece_graph_takes_precedence_over_sibling_sentencepiece(tmp_path):
+    _write_sentencepiece_model(tmp_path / "tokenizer.model", ["x"])
+    reference = Tokenizer(models.WordPiece({"[UNK]": 0, "X": 1}))
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    assert load(tmp_path).encode("X") == reference.encode("X").ids
+
+
+def test_sentencepiece_reconstruction_respects_saved_metaspace_normalizer(tmp_path):
+    reference = Tokenizer(
+        models.BPE(
+            {"<unk>": 0, "a": 1, "▁": 2, "▁a": 3}, [("▁", "a")], unk_token="<unk>"
+        )
+    )
+    reference.normalizer = normalizers.Lowercase()
+    reference.pre_tokenizer = pre_tokenizers.Metaspace()
+    reference.decoder = decoders.Metaspace()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    assert tokenizer.encode("A") == reference.encode("A").ids
 
 
 def test_sentencepiece_bpe_from_tokenizer_json(tmp_path):

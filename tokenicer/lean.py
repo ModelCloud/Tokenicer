@@ -336,6 +336,18 @@ def _bpe_encoding(
     )
 
 
+def _has_legacy_metaspace_pipeline(graph: dict[str, Any]) -> bool:
+    return (
+        graph.get("pre_tokenizer") is None
+        and graph.get("decoder") is None
+        and _normalizer_chain(graph.get("normalizer"))
+        == [
+            {"type": "Prepend", "prepend": "▁"},
+            {"type": "Replace", "pattern": {"String": " "}, "content": "▁"},
+        ]
+    )
+
+
 def _sentencepiece_bpe_encoding(
     graph: dict[str, Any],
     config: dict[str, Any],
@@ -527,11 +539,6 @@ class _RemappedSentencePiece:
             if sp_id is not None:
                 self.to_json[int(sp_id)] = int(json_id)
                 self.to_sp[int(json_id)] = int(sp_id)
-        self.unk_id = vocab.get("<unk>")
-        self.sp_unk_id = (
-            self.to_sp.get(self.unk_id) if self.unk_id is not None else None
-        )
-
     def encode(self, text: str, **kwargs) -> list[int]:
         return [
             self.to_json.get(int(i), int(i))
@@ -539,9 +546,7 @@ class _RemappedSentencePiece:
         ]
 
     def decode(self, ids, **kwargs) -> str:
-        mapped = [self.to_sp.get(int(i), int(i)) for i in ids]
-        if self.sp_unk_id is not None:
-            mapped = [i for i in mapped if i != self.sp_unk_id]
+        mapped = [self.to_sp.get(int(i), -1) for i in ids]
         return self.backend.decode(mapped, **kwargs)
 
 
@@ -834,17 +839,16 @@ def load(
                 tokenizer_config_file=qwen_config,
             )
     model_file = None
-    if root.is_dir():
-        for candidate in (
-            "tokenizer.model",
-            "spiece.model",
-            "sentencepiece.bpe.model",
-            "sentencepiece.model",
-        ):
-            candidate_path = root / candidate
-            if candidate_path.is_file():
-                model_file = candidate_path
-                break
+    for candidate in (
+        "tokenizer.model",
+        "spiece.model",
+        "sentencepiece.bpe.model",
+        "sentencepiece.model",
+    ):
+        candidate_path = config_path.parent / candidate
+        if candidate_path != graph_path and candidate_path.is_file():
+            model_file = candidate_path
+            break
     if (
         not graph_path.is_file()
         and model_file is None
@@ -876,19 +880,23 @@ def load(
     elif (
         model_file is not None
         and model_file.is_file()
-        and (model_type != "BPE" or pattern is None or model.get("byte_fallback"))
+        and (
+            not graph
+            or model_type == "Unigram"
+            or (model_type == "BPE" and (pattern is None or model.get("byte_fallback")))
+        )
     ):
         backend = SentencePieceProcessor(model_file=model_file, runtime=runtime)
         if json_vocab:
-            backend = _RemappedSentencePiece(backend, json_vocab)
+            if backend._model.vocab.piece_to_id.keys() == json_vocab.keys():
+                backend = _RemappedSentencePiece(backend, json_vocab)
+            else:
+                backend = _load_serialized_content(graph)
         normalizer = None
     elif model_type == "BPE":
         split_node = _find_pre_tokenizer(graph.get("pre_tokenizer"), "Split")
-        string_split = split_node is not None and "String" in (
-            split_node.get("pattern") or {}
-        )
-        if any("\u2581" in token for token in json_vocab) and (
-            pattern is None or string_split
+        if any("▁" in token for token in json_vocab) and _has_legacy_metaspace_pipeline(
+            graph
         ):
             backend = _sentencepiece_bpe_encoding(graph, config, runtime)
             normalizer = None
@@ -904,13 +912,7 @@ def load(
         backend = _wordpiece_encoding(graph, config, label)
         normalizer = None
     elif model_type == "Unigram":
-        if model_file is None or not model_file.is_file():
-            raise ValueError(
-                "Tokenicer: Unigram tokenizer.json requires tokenizer.model"
-            )
-        backend = SentencePieceProcessor(model_file=model_file, runtime=runtime)
-        if json_vocab:
-            backend = _RemappedSentencePiece(backend, json_vocab)
+        backend = _load_serialized_content(graph)
         normalizer = None
     elif vocab_file is not None and vocab_file.is_file():
         backend = _wordpiece_from_vocab(vocab_file, config, label)

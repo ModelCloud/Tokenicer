@@ -22,15 +22,24 @@ DEFAULT_ROOT = Path("/monster/data/model")
 
 
 def templates(root: Path) -> dict[str, str]:
+    if not root.is_dir():
+        return {}
     found: dict[str, str] = {}
-    for config in sorted(root.glob("*/tokenizer_config.json")):
+    for checkpoint in sorted(root.iterdir()):
+        if not checkpoint.is_dir():
+            continue
+        standalone = checkpoint / "chat_template.jinja"
         try:
-            data = json.loads(config.read_text(encoding="utf-8"))
+            if standalone.is_file():
+                template = standalone.read_bytes().decode("utf-8")
+            else:
+                config = checkpoint / "tokenizer_config.json"
+                data = json.loads(config.read_text(encoding="utf-8"))
+                template = data.get("chat_template") if isinstance(data, dict) else None
         except (OSError, ValueError):
             continue
-        template = data.get("chat_template")
         if isinstance(template, str) and template.strip():
-            found.setdefault(template, config.parent.name)
+            found.setdefault(template, checkpoint.name)
     return found
 
 

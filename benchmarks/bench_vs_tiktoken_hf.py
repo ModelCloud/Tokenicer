@@ -18,6 +18,7 @@ import time
 import unicodedata
 from pathlib import Path
 
+from tokenicer.engines.tiktoken import Encoding
 from tokenicer.lean import load
 
 # Match Tokenicer's default fan-out so the batched comparison is like-for-like.
@@ -63,7 +64,10 @@ def main(argv: list[str]) -> int:
         return 2
     checkpoint = Path(argv[1])
     lean = load(checkpoint)
-    ours = lean._backend
+    ours = getattr(lean, "_backend", None)
+    if not isinstance(ours, Encoding):
+        print("This benchmark requires a checkpoint using Tokenicer's tiktoken-compatible BPE engine.")
+        return 2
     print(f"native engine active: {getattr(ours, '_native_encoder', None) is not None}")
 
     import tiktoken
