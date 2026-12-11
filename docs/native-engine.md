@@ -158,6 +158,11 @@ ID and is used when that maximum is below 1,048,576. The encoder releases
 its cached references on destruction. Returned lists hold their own references
 and can outlive the encoder.
 
+On systems using the interpreted regex fallback for long generic inputs, a
+mixed batch still uses native batching for runs of short rows. Automatic
+Python worker selection on Linux reads topology only until it reaches the
+eight-core cap, using the process affinity for the current request.
+
 ### Adaptive piece cache
 
 The thread-local piece cache starts at 4k slots (~160 KiB per thread) so a

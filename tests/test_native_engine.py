@@ -810,6 +810,30 @@ def test_segmented_large_batch_matches_sequential():
     assert encoding.encode_ordinary_batch(texts) == expected
 
 
+def test_mixed_generic_batch_keeps_short_rows_batched():
+    encoding = Encoding(
+        "mixed",
+        pat_str=r"\S+|\s+",
+        mergeable_ranks={bytes([i]): i for i in range(256)},
+        special_tokens={},
+    )
+    encoding._native_scan_is_linear = False
+    native_encoder = encoding._native_encoder
+    calls = []
+
+    class RecordingEncoder:
+        def encode_batch(self, texts, threads):
+            calls.append((texts, threads))
+            return native_encoder.encode_batch(texts, threads)
+
+    encoding._native_encoder = RecordingEncoder()
+    texts = ["first", "second", "long " * 1024, "third", "fourth"]
+    assert encoding.encode_ordinary_batch(texts, threads=2) == [
+        list(text.encode()) for text in texts
+    ]
+    assert calls == [(["first", "second"], 2), (["third", "fourth"], 2)]
+
+
 def test_native_decode_accepts_integer_index_protocol():
     class TokenID:
         def __init__(self, value):
