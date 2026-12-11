@@ -127,7 +127,7 @@ def _pre_tokenizer_pattern(node: Any) -> str | None:
         if "Regex" in pattern:
             return pattern["Regex"]
         if "String" in pattern:
-            return pattern["String"]
+            return pcre.escape(pattern["String"])
         return None
     if kind == "ByteLevel":
         return _GPT2_PATTERN if node.get("use_regex", True) else r"(?s).+"
@@ -214,9 +214,52 @@ def _can_flatten_bpe_merges(
     return True
 
 
+def _complex_added_tokens(graph: dict[str, Any], *, before_normalization: bool) -> bool:
+    return any(
+        not token.get("special")
+        or any(token.get(flag) for flag in ("lstrip", "rstrip", "single_word"))
+        or (
+            graph.get("normalizer") is not None
+            and "normalized" in token
+            and bool(token["normalized"]) == before_normalization
+        )
+        for token in graph.get("added_tokens", [])
+    )
+
+
 def _load_serialized_content(graph: dict[str, Any]) -> _SerializedTokenizer:
     """Load a graph for a facade that applies padding and truncation per call."""
     return _load_serialized_graph(graph | {"padding": None, "truncation": None})
+
+
+def _bpe_requires_serialized(
+    graph: dict[str, Any], model: dict[str, Any], split: dict[str, Any] | None
+) -> bool:
+    pre = graph.get("pre_tokenizer") or {}
+    decoder = graph.get("decoder") or {}
+    if pre.get("type") == "Sequence":
+        stages = pre.get("pretokenizers", [])
+        if (
+            len(stages) != 2 or stages[0] is not split
+            or stages[1].get("type") != "ByteLevel"
+            or stages[1].get("use_regex", True)
+            or stages[1].get("add_prefix_space", False)
+        ):
+            return True
+    elif pre.get("type") not in ("ByteLevel", "Split"):
+        return True
+    return (
+        model.get("unk_token") is not None
+        or model.get("ignore_merges", False)
+        or decoder.get("type") not in (None, "ByteLevel")
+        or (
+            split is not None and (
+                split.get("behavior", "Isolated") not in ("Isolated", "Removed")
+                or split.get("invert", False)
+                or (split.get("pattern") or {}).get("String") == ""
+            )
+        )
+    )
 
 
 def _bpe_encoding(
@@ -231,7 +274,7 @@ def _bpe_encoding(
     pre_tokenizer = graph.get("pre_tokenizer")
     if _find_pre_tokenizer(pre_tokenizer, "Digits") is not None:
         # Digits changes the text spans seen by each following stage.
-        return _load_serialized_content(graph)
+        return _load_serialized_graph(graph | {"padding": None, "truncation": None})
     pattern = _pre_tokenizer_pattern(pre_tokenizer)
     if pattern is None:
         raise ValueError(
@@ -275,11 +318,6 @@ def _bpe_encoding(
         merge_ranks.setdefault(merged, 256 + index)
     if requires_pairs or not _can_flatten_bpe_merges(declared, merge_ranks):
         return _load_serialized_content(graph)
-
-    if model.get("ignore_merges"):
-        # These checkpoints can emit a whole piece directly from the vocabulary.
-        for raw in token_ids:
-            merge_ranks.setdefault(raw, 256 + len(merges) + len(merge_ranks))
 
     encoding_class = Encoding
     if pre_tokenizer.get("type") == "ByteLevel" and pre_tokenizer.get("add_prefix_space"):
@@ -520,6 +558,7 @@ def _wordpiece_encoding(
         or pre_tokenizer.get("type") != "BertPreTokenizer"
         or decoder.get("type") != "WordPiece"
         or decoder.get("prefix", "##") != prefix
+        or _complex_added_tokens(graph, before_normalization=True)
     ):
         return _load_serialized_content(graph)
     vocab = {
@@ -732,6 +771,8 @@ class LeanTokenizer:
         from .chat_asset import _checkpoint_template
 
         template_file = self.config.get("chat_template")
+        if (self._checkpoint_dir / "chat_template.jinja").is_file():
+            template_file = "chat_template.jinja"
         if not isinstance(template_file, str):
             raise TypeError("Tokenicer: checkpoint does not declare a chat template")
         template = _checkpoint_template(template_file, self._checkpoint_dir)
@@ -827,12 +868,7 @@ def load(
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
     json_vocab = _json_vocab(graph)
     special_ids = _special_tokens(graph, config).values()
-    if model_type == "BPE" and any(
-        not entry.get("special") for entry in graph.get("added_tokens", [])
-    ):
-        # Added-token matching depends on the graph's normalization, word
-        # boundaries and whitespace rules. The lean wrapper still owns
-        # batching, padding, truncation and boundary-token insertion.
+    if model_type == "BPE" and _complex_added_tokens(graph, before_normalization=False):
         backend = _load_serialized_content(graph)
         normalizer = None
     elif (
@@ -853,6 +889,9 @@ def load(
             pattern is None or string_split
         ):
             backend = _sentencepiece_bpe_encoding(graph, config, runtime)
+            normalizer = None
+        elif _bpe_requires_serialized(graph, model, split_node):
+            backend = _load_serialized_content(graph)
             normalizer = None
         else:
             backend = _bpe_encoding(graph, config, label, runtime)
@@ -878,9 +917,7 @@ def load(
         # A serialized graph whose model type the lean engines do not
         # implement (for example WordLevel).  Fall back to the graph backend,
         # which reads the same file with the ``tokenizers`` runtime.
-        from .local_asset import load_serialized
-
-        return load_serialized(graph_path)
+        return _load_serialized_graph(graph)
     tokenizer = LeanTokenizer(
         backend,
         config,

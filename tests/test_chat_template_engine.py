@@ -14,6 +14,36 @@ import pytest
 
 from tokenicer.chat_template import Template, TemplateError, Unsupported
 
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ -2|string }}", "-2"),
+        ("{{ 2 ** 3 ** 2 }} {{ 2 ** (3 ** 2) }}", "64 512"),
+        ("{{ 1 < 2 < 2 }} {{ 1 < 2 <= 3 }}", "False True"),
+        ("{{ 2 < 1 < raise_exception('must short circuit') }}", "False"),
+        ("{% for a in [1] %}{% continue %}{% else %}empty{% endfor %}", "empty"),
+        ("{% for a in [1] %}{% break %}{% else %}empty{% endfor %}", "empty"),
+        (
+            "{% for a in [] %}{% else %}{% set x='b' %}{% endfor %}{{ x|default('c') }}",
+            "c",
+        ),
+        ("{% macro m(a) %}{{ a }}:{{ varargs[0] }}{% endmacro %}{{ m(1,2) }}", "1:2"),
+        ("{% macro m(a) %}{{ a }}:{{ kwargs.x }}{% endmacro %}{{ m(a=1,x=2) }}", "1:2"),
+    ],
+)
+def test_template_expression_and_scope_regressions(source, expected):
+    assert Template(source).render() == expected
+
+
+@pytest.mark.parametrize("arguments", ["1, 2", "1, x=2", "1, a=2"])
+def test_macro_rejects_unexpected_arguments(arguments):
+    with pytest.raises(TypeError):
+        Template(
+            "{% macro m(a) %}{{ a }}{% endmacro %}{{ m(" + arguments + ") }}"
+        ).render()
+
+
 _CASES = [
     (
         "for/if/loop",

@@ -70,6 +70,148 @@ def test_lean_loader_does_not_import_transformers_or_tokenizers(tmp_path):
     assert result.stdout.strip() == "False False"
 
 
+def test_wordpiece_checkpoint_normalization_unicode(tmp_path):
+    vocab = {
+        "[UNK]": 0,
+        "ος": 1,
+        "οσ": 2,
+        "a": 3,
+        "b": 4,
+        "a\u0378b": 5,
+        "ab": 6,
+        "i\u0307": 7,
+    }
+    reference = Tokenizer(models.WordPiece(vocab))
+    reference.normalizer = normalizers.BertNormalizer(strip_accents=False)
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load(path)
+    for sample in ("ΟΣ", "İ", "a\u2028b", "a\u2029b", "a\u0378b", "a\u0085b"):
+        assert actual.encode(sample) == reference.encode(sample).ids
+
+
+@pytest.mark.parametrize("special", [False, True])
+def test_wordpiece_checkpoint_added_token_matching(tmp_path, special):
+    reference = Tokenizer(
+        models.WordPiece({"[UNK]": 0, "x": 1, "foo": 2, "xfoo": 3, "foox": 4})
+    )
+    reference.normalizer = normalizers.BertNormalizer()
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
+    if special:
+        reference.add_special_tokens([AddedToken("foo", single_word=True)])
+    else:
+        reference.add_tokens(["<tag>"])
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load(path)
+    for text in ("xfoo", "foox", "x foo", "x<tag>foo"):
+        assert actual.encode(text) == reference.encode(text).ids
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_checkpoint_discovers_standalone_chat_template(tmp_path, inline):
+    (tmp_path / "vocab.txt").write_text("[UNK]\na\n", encoding="utf-8")
+    if inline:
+        (tmp_path / "tokenizer_config.json").write_text(
+            json.dumps({"chat_template": "embedded"}), encoding="utf-8"
+        )
+    (tmp_path / "chat_template.jinja").write_text(
+        "{{ messages[0].content }}", encoding="utf-8"
+    )
+    tokenizer = load(tmp_path)
+    assert tokenizer.apply_chat_template([{"role": "user", "content": "hi"}]) == "hi"
+
+
+def test_nonlean_graph_with_explicit_basename(tmp_path):
+    reference = Tokenizer(models.WordLevel({"[UNK]": 0, "a": 1}, unk_token="[UNK]"))
+    path = tmp_path / "custom.json"
+    reference.save(str(path))
+    assert load(path).encode("a") == [1]
+
+
+@pytest.mark.parametrize(
+    ("behavior", "sample"),
+    [
+        ("removed", "a.b"),
+        ("merged_with_next", "a.b"),
+        ("merged_with_previous", "a.b"),
+        ("contiguous", "a..b"),
+    ],
+)
+def test_bpe_checkpoint_split_uses_literal_and_behavior(tmp_path, behavior, sample):
+    vocab = {"a": 0, "b": 1, ".": 2, "a.": 3, ".b": 4, "..": 5}
+    reference = Tokenizer(models.BPE(vocab, [("a", "."), (".", "b"), (".", ".")]))
+    reference.pre_tokenizer = pre_tokenizers.Split(".", behavior=behavior)
+    reference.decoder = decoders.ByteLevel()
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    assert load(path).encode(sample) == reference.encode(sample).ids
+
+
+def test_bpe_checkpoint_whole_piece_lookup_keeps_declared_inner_merges(tmp_path):
+    vocab = {"a": 0, "b": 1, "ab": 2}
+    reference = Tokenizer(models.BPE(vocab, [], ignore_merges=True))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    reference.decoder = decoders.ByteLevel()
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load(path)
+    for text in ("ab", "aba"):
+        assert actual.encode(text) == reference.encode(text).ids
+
+
+def test_bpe_checkpoint_uses_saved_unknown_and_decoder(tmp_path):
+    reference = Tokenizer(
+        models.BPE({"a": 0, "[UNK]": 1}, [], unk_token="[UNK]", fuse_unk=True)
+    )
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.Sequence(
+        [decoders.ByteLevel(), decoders.Replace("a", "X")]
+    )
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load(path)
+    assert actual.encode("abc") == reference.encode("abc").ids
+    assert actual.decode([0]) == reference.decode([0]) == "X"
+
+
+@pytest.mark.parametrize("strip", [False, True])
+def test_bpe_graph_keeps_special_token_matching_options(tmp_path, strip):
+    reference = Tokenizer(models.BPE({"a": 0, "Ġ": 1, "<": 2, "s": 3, ">": 4}, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    if strip:
+        reference.add_special_tokens([AddedToken("<s>", lstrip=True, rstrip=True)])
+        text = "a <s> a"
+    else:
+        reference.normalizer = normalizers.Lowercase()
+        reference.add_special_tokens([AddedToken("<S>", normalized=False)])
+        text = "A<S>A"
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    assert load(path).encode(text) == reference.encode(text).ids
+
+
+def test_bpe_split_then_bytelevel_applies_prefix_space_per_piece(tmp_path):
+    vocab = {"a": 0, "Ġ": 1, "Ġa": 2, "b": 3, "Ġb": 4, ".": 5, "Ġ.": 6}
+    merges = [("Ġ", "a"), ("Ġ", "b"), ("Ġ", ".")]
+    reference = Tokenizer(models.BPE(vocab, merges))
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(".", "isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space=True, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    assert load(path).encode("a.b") == reference.encode("a.b").ids
+
+
 def test_lean_load_wordpiece_checkpoint(tmp_path):
     vocab = {
         "[PAD]": 0,
@@ -239,7 +381,7 @@ def test_lean_resolves_named_bpe_boundary_tokens(tmp_path, monkeypatch):
 def test_wordpiece_checkpoint_normalization_matches_serialized_graph(
     tmp_path, normalizer_kind, text
 ):
-    from tokenizers import Tokenizer, models, normalizers, pre_tokenizers, processors
+    from tokenizers import Tokenizer, models, normalizers, pre_tokenizers
 
     vocab = {
         "[UNK]": 0,
@@ -363,10 +505,10 @@ def test_lean_load_accepts_a_tokenizer_json_file(tmp_path):
 
 @pytest.mark.parametrize("add_prefix_space", [True, False])
 @pytest.mark.parametrize("use_regex", [True, False])
-def test_standalone_bytelevel_respects_prefix_space(tmp_path, add_prefix_space, use_regex):
-    reference = Tokenizer(
-        models.BPE({"a": 0, "Ġ": 1, "Ġa": 2, "ĉ": 3}, [("Ġ", "a")])
-    )
+def test_standalone_bytelevel_respects_prefix_space(
+    tmp_path, add_prefix_space, use_regex
+):
+    reference = Tokenizer(models.BPE({"a": 0, "Ġ": 1, "Ġa": 2, "ĉ": 3}, [("Ġ", "a")]))
     reference.pre_tokenizer = pre_tokenizers.ByteLevel(
         add_prefix_space=add_prefix_space, use_regex=use_regex
     )
@@ -573,7 +715,10 @@ def test_render_chat_preserves_custom_options_when_compiler_is_supplied():
     tokenizer = TokenizerWithChat()
     messages = [{"role": "user", "content": "hi"}]
     assert render_chat(tokenizer, messages, label="ABC") == "ABC"
-    assert render_chat(tokenizer, messages, compile=compile_chat_template, label="ABC") == "ABC"
+    assert (
+        render_chat(tokenizer, messages, compile=compile_chat_template, label="ABC")
+        == "ABC"
+    )
 
 
 def test_encode_chat_renders_and_encodes(tmp_path):
@@ -602,9 +747,10 @@ def test_load_chat_template_renders_a_local_file(tmp_path):
     )
     template = load_chat_template(path)
     assert template.render([{"role": "user", "content": "hi"}]) == "hi"
-    assert template.render(
-        [{"role": "user", "content": "hi"}], add_generation_prompt=True
-    ) == "hi<assistant>"
+    assert (
+        template.render([{"role": "user", "content": "hi"}], add_generation_prompt=True)
+        == "hi<assistant>"
+    )
 
 
 @pytest.mark.parametrize(
@@ -675,7 +821,9 @@ def test_flattenable_bpe_pairs_keep_lean_engine(tmp_path):
 
     from tokenicer.engines.tiktoken import Encoding
 
-    vocab = {token: i for i, token in enumerate(("a", "b", "c", "d", "bc", "ab", "abc"))}
+    vocab = {
+        token: i for i, token in enumerate(("a", "b", "c", "d", "bc", "ab", "abc"))
+    }
     reference = Tokenizer(models.BPE(vocab, [("b", "c"), ("a", "b"), ("a", "bc")]))
     reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
     reference.save(str(tmp_path / "tokenizer.json"))
@@ -694,7 +842,11 @@ def test_bpe_branching_graphs_match_serialized_reference(tmp_path):
 
     random = Random(191)
     alphabet = "abcd"
-    texts = ["".join(chars) for size in range(1, 6) for chars in product(alphabet, repeat=size)]
+    texts = [
+        "".join(chars)
+        for size in range(1, 6)
+        for chars in product(alphabet, repeat=size)
+    ]
     path = tmp_path / "tokenizer.json"
     for _ in range(8):
         tokens = list(alphabet)
@@ -706,8 +858,12 @@ def test_bpe_branching_graphs_match_serialized_reference(tmp_path):
             merges.append((left, right))
             if left + right not in tokens:
                 tokens.append(left + right)
-        reference = Tokenizer(models.BPE({token: i for i, token in enumerate(tokens)}, merges))
-        reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
+        reference = Tokenizer(
+            models.BPE({token: i for i, token in enumerate(tokens)}, merges)
+        )
+        reference.pre_tokenizer = pre_tokenizers.Split(
+            Regex(r"\S+"), behavior="isolated"
+        )
         reference.save(str(path))
 
         tokenizer = load(path)
@@ -775,6 +931,19 @@ def test_wordpiece_decode_matches_serialized_graph(
 
     assert tokenizer.decode(ids, skip_special_tokens=skip_special_tokens) == (
         reference.decode(ids, skip_special_tokens=skip_special_tokens)
+    )
+
+
+def test_wordpiece_long_word_uses_longest_compatible_continuation():
+    from tokenicer.engines.wordpiece import WordPieceProcessor
+
+    vocab = {"[UNK]": 0, "a": 1, "##aa": 2, "##a": 3}
+    reference = Tokenizer(models.WordPiece(vocab, max_input_chars_per_word=4000))
+    processor = WordPieceProcessor(vocab, max_input_chars_per_word=4000)
+
+    word = "a" * 3200
+    assert (
+        processor.encode(word) == reference.encode(word).ids == [1] + [2] * 1599 + [3]
     )
 
 
@@ -859,7 +1028,12 @@ def test_split_isolated_emits_the_gaps():
 
 @pytest.mark.parametrize(
     "filename",
-    ["tokenizer.model", "spiece.model", "sentencepiece.bpe.model", "sentencepiece.model"],
+    [
+        "tokenizer.model",
+        "spiece.model",
+        "sentencepiece.bpe.model",
+        "sentencepiece.model",
+    ],
 )
 @pytest.mark.parametrize("model_type", [1, 2], ids=["unigram", "bpe"])
 def test_load_sentencepiece_only_directory(tmp_path, filename, model_type):

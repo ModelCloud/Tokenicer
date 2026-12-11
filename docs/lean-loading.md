@@ -57,26 +57,27 @@ current messages, configuration, and keyword arguments.
 
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
   DeepSeek, GPT-2, and compatible checkpoints). A standalone ByteLevel
-  pre-tokenizer honors its saved `add_prefix_space` setting. BPE graphs with
-  `ignore_merges` disabled require a declared merge to encode a multi-byte
-  vocabulary entry. All vocabulary entries remain available for decoding.
+  pre-tokenizer honors its saved `add_prefix_space` setting. Lean byte-level
+  BPE requires a declared merge to encode a multi-byte vocabulary entry.
+  All vocabulary entries remain available for decoding.
   The loader verifies that its byte-rank representation preserves the exact
   declared merge pairs. Graphs that need pair-specific ranks use the
   serialized backend. BPE graphs with a `Digits` stage also use the serialized
   backend so each subsequent stage sees the split spans specified by the graph.
   Non-inverted `Split` graphs with `Isolated` or `Removed` behavior encode
   unmatched spans separately. `Isolated` also encodes the delimiters.
-  Graphs that declare ordinary added tokens use the serialized backend for
-  content encoding and decoding. This preserves the tokens' IDs, word-boundary,
-  normalization and whitespace settings. The lean wrapper still applies
-  checkpoint boundary tokens, padding and truncation.
+  String patterns match literal delimiters. Graphs with other Split behaviors,
+  additional pre-tokenization stages, ordinary added tokens, matching flags,
+  unknown-token rules, `ignore_merges`, or custom decoders use the exact
+  serialized pipeline. The lean wrapper applies checkpoint boundary tokens,
+  padding and truncation around that pipeline.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
   CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls
   normalization, including Han character splitting through `handle_chinese_chars`.
   The lean path handles a BERT pre-tokenizer and a WordPiece decoder whose
-  prefix matches the model. The serialized backend handles other pre-tokenizers
-  or decoders, missing pre-tokenizers or decoders, and other normalizers.
+  prefix matches the model. Other stages and graphs with added-token matching
+  rules use the serialized backend.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
   the continuation prefix on the first decoded token. The processor builds its
   ID-to-token lookup once when it loads the vocabulary.
@@ -91,8 +92,10 @@ current messages, configuration, and keyword arguments.
   uses its declared token ID lists, including IDs outside the model vocabulary.
 - NFC/NFKC/NFD/NFKD, lowercase, strip, prepend, and simple replace
   normalizers. Strip honors the checkpoint’s left and right flags.
-- Added and special tokens, padding, truncation, and chat templates through
-  `tokenicer.chat_asset`.
+- Padding and truncation use the checkpoint's configured side. Truncation
+  applies to content before insertion of boundary tokens. Chat rendering
+  uses `chat_template.jinja` when present and otherwise reads the template
+  declared in `tokenizer_config.json`.
 
 Unsupported normalizers, pre-tokenizers, or model types raise a descriptive
 `ValueError` instead of silently producing different ids.

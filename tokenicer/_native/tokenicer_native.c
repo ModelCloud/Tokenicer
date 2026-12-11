@@ -59,6 +59,7 @@ static int tc_decode_scratch_reserve(tc_decode_scratch *scratch,
                                      size_t capacity);
 static int tc_scratch_ids_reserve(tc_decode_scratch *scratch,
                                   size_t capacity);
+static void tc_scratch_trim(tc_decode_scratch *scratch);
 
 static void tc_shared_ids_clear(TcEncoderObject *self) {
     uint32_t index;
@@ -280,6 +281,7 @@ static PyObject *TcEncoder_encode_ordinary(TcEncoderObject *self,
     tc_buffer buffer;
     int result;
     PyObject *list;
+    tc_decode_scratch *scratch;
 
     if (!PyArg_ParseTuple(args, "O", &text_obj)) {
         return NULL;
@@ -296,25 +298,25 @@ static PyObject *TcEncoder_encode_ordinary(TcEncoderObject *self,
     if (text == NULL) {
         return NULL;
     }
-    {
-        tc_decode_scratch *scratch = tc_decode_scratch_get();
-        if (scratch == NULL ||
-            tc_scratch_ids_reserve(scratch, length ? (size_t)length : 1) != 0) {
-            PyErr_NoMemory();
-            return NULL;
-        }
-        buffer.ids = scratch->ids;
-        buffer.length = 0;
-        buffer.capacity = length ? (size_t)length : 1;
+    scratch = tc_decode_scratch_get();
+    if (scratch == NULL ||
+        tc_scratch_ids_reserve(scratch, length ? (size_t)length : 1) != 0) {
+        PyErr_NoMemory();
+        return NULL;
     }
+    buffer.ids = scratch->ids;
+    buffer.length = 0;
+    buffer.capacity = length ? (size_t)length : 1;
     Py_BEGIN_ALLOW_THREADS
     result = tc_encode_ordinary(self->encoder, (const uint8_t *)text,
                                 (size_t)length, &buffer);
     Py_END_ALLOW_THREADS
     if (result != 0) {
+        tc_scratch_trim(scratch);
         return tc_error_from_code(result);
     }
     list = tc_ids_to_list(self, buffer.ids, buffer.length);
+    tc_scratch_trim(scratch);
     return list;
 }
 
@@ -577,6 +579,9 @@ static int tc_scratch_ids_reserve(tc_decode_scratch *scratch,
     if (capacity <= scratch->ids_capacity) {
         return 0;
     }
+    if (capacity > SIZE_MAX / sizeof(uint32_t)) {
+        return -1;
+    }
     grown = (uint32_t *)realloc(scratch->ids,
                                 capacity * sizeof(uint32_t));
     if (grown == NULL) {
@@ -587,8 +592,23 @@ static int tc_scratch_ids_reserve(tc_decode_scratch *scratch,
     return 0;
 }
 
+/* Retain small buffers for repeated calls and release large requests promptly. */
+static void tc_scratch_trim(tc_decode_scratch *scratch) {
+    const size_t reuse_limit = 1u << 20;
+    if (scratch->capacity > reuse_limit) {
+        free(scratch->bytes);
+        scratch->bytes = NULL;
+        scratch->capacity = 0;
+    }
+    if (scratch->ids_capacity > reuse_limit / sizeof(uint32_t)) {
+        free(scratch->ids);
+        scratch->ids = NULL;
+        scratch->ids_capacity = 0;
+    }
+}
+
 static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
-                              size_t *length) {
+                              size_t *length, tc_decode_scratch **scratch_out) {
     uint32_t *ids = NULL;
     uint32_t unknown_id;
     Py_ssize_t count = 0;
@@ -603,7 +623,7 @@ static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
         return NULL;
     }
     scratch = tc_decode_scratch_get();
-    if (scratch == NULL ||
+    if (scratch == NULL || (size_t)count > (SIZE_MAX - 16) / 4 ||
         tc_decode_scratch_reserve(scratch, (size_t)count * 4 + 16) != 0) {
         free(ids);
         PyErr_NoMemory();
@@ -617,13 +637,17 @@ static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
         if (result != -3) {
             break;
         }
-        if (tc_decode_scratch_reserve(scratch, scratch->capacity * 2) != 0) {
+        if (scratch->capacity > SIZE_MAX / 2 ||
+            tc_decode_scratch_reserve(scratch, scratch->capacity * 2) != 0) {
             result = -1;
             break;
         }
     }
     Py_END_ALLOW_THREADS
     free(ids);
+    if (result != 0 || *length > PY_SSIZE_T_MAX) {
+        tc_scratch_trim(scratch);
+    }
     if (result == -2) {
         PyObject *key = PyLong_FromUnsignedLong(unknown_id);
         if (key != NULL) {
@@ -636,6 +660,11 @@ static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
         tc_error_from_code(result);
         return NULL;
     }
+    if (*length > PY_SSIZE_T_MAX) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+    *scratch_out = scratch;
     return scratch->bytes;
 }
 
@@ -644,15 +673,17 @@ static PyObject *TcEncoder_decode_bytes(TcEncoderObject *self, PyObject *args) {
     uint8_t *bytes;
     size_t length = 0;
     PyObject *output;
+    tc_decode_scratch *scratch;
 
     if (!PyArg_ParseTuple(args, "O", &tokens_obj)) {
         return NULL;
     }
-    bytes = tc_decode_ids(self, tokens_obj, &length);
+    bytes = tc_decode_ids(self, tokens_obj, &length, &scratch);
     if (bytes == NULL) {
         return NULL;
     }
     output = PyBytes_FromStringAndSize((const char *)bytes, (Py_ssize_t)length);
+    tc_scratch_trim(scratch);
     return output;
 }
 
@@ -661,17 +692,30 @@ static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
     const char *errors = "replace";
     uint8_t *bytes;
     size_t length = 0;
+    size_t capacity;
     PyObject *output;
+    tc_decode_scratch *scratch;
 
     if (!PyArg_ParseTuple(args, "O|s", &tokens_obj, &errors)) {
         return NULL;
     }
-    bytes = tc_decode_ids(self, tokens_obj, &length);
+    bytes = tc_decode_ids(self, tokens_obj, &length, &scratch);
     if (bytes == NULL) {
         return NULL;
     }
+    /* A registered error handler can invoke this decoder again. */
+    capacity = scratch->capacity;
+    scratch->bytes = NULL;
+    scratch->capacity = 0;
     output = PyUnicode_DecodeUTF8((const char *)bytes, (Py_ssize_t)length,
                                   errors);
+    if (scratch->bytes == NULL) {
+        scratch->bytes = bytes;
+        scratch->capacity = capacity;
+    } else {
+        free(bytes);
+    }
+    tc_scratch_trim(scratch);
     return output;
 }
 

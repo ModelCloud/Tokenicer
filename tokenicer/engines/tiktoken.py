@@ -16,9 +16,11 @@ import hashlib
 import logging
 import os
 from array import array
+from collections.abc import Collection, Sequence
+from collections.abc import Set as AbstractSet
 from functools import lru_cache
 from threading import Lock
-from typing import AbstractSet, Collection, NamedTuple, Sequence
+from typing import NamedTuple
 from urllib.request import urlopen
 
 import pcre
@@ -38,6 +40,7 @@ def byte_pair_encode(
 
 
 _CACHE_LIMIT = 1 << 18
+_INTERPRETED_SCAN_LIMIT = 4096
 _CLASS_INTERSECTION = pcre.compile(r"\[(.*?)&&\[\^(.*?)\]\]", pcre.DOTALL)
 
 # These are the Qwen and Llama patterns recognized by the native scanner.
@@ -369,6 +372,9 @@ class Encoding:
         # Kimi's vocabulary uses Rust-style class intersection
         # (``[\p{Lu}&&[^\p{Han}]]``), which is rewritten for PCRE2.
         self._pat = pcre.compile(translated)
+        self._native_scan_is_linear = (
+            self._pat.jit or translated in _FULL_COVERAGE_SPLITS
+        )
         self._split_mode = split_mode
         self._split_gaps = split_mode == "removed" or (
             split_mode == "isolated" and translated not in _FULL_COVERAGE_SPLITS
@@ -443,24 +449,35 @@ class Encoding:
             if position < end:
                 output.extend(self.encode_single_piece(text[position:end]))
             return
-        if self._native_encoder is not None:
+        if self._native_encoder is not None and (
+            self._native_scan_is_linear or end - start < _INTERPRETED_SCAN_LIMIT
+        ):
             output.extend(self._native_encoder.encode_ordinary(text[start:end]))
             return
         self._ensure_backend()
         offset = len(output)
-        if self._findall_full_matches:
-            matches = self._pat.findall(text[start:end])
-        else:
-            matches = (match.group() for match in self._pat.finditer(text[start:end]))
-        self._append_matches(
-            matches,
-            output,
-            self._bpe_cache,
-            self._mergeable_ranks,
-            self._merge,
-            self._cache_lock,
-            _CACHE_LIMIT,
-        )
+        try:
+            if self._findall_full_matches:
+                matches = self._pat.findall(text[start:end])
+            else:
+                matches = (
+                    match.group() for match in self._pat.finditer(text[start:end])
+                )
+            self._append_matches(
+                matches,
+                output,
+                self._bpe_cache,
+                self._mergeable_ranks,
+                self._merge,
+                self._cache_lock,
+                _CACHE_LIMIT,
+            )
+        except pcre.PcreError as error:
+            if self._native_encoder is None:
+                raise
+            raise MemoryError(
+                "Tokenicer native encoder could not complete the request"
+            ) from error
         if self._id_by_rank is not None:
             output[offset:] = [self._id_by_rank[rank] for rank in output[offset:]]
 
@@ -488,7 +505,17 @@ class Encoding:
         self, text: list[str], *, threads: int | None = None
     ) -> list[list[int]]:
         threads = self._threads(threads)
-        if self._native_encoder is not None and not self._split_gaps:
+        if (
+            self._native_encoder is not None
+            and not self._split_gaps
+            and (
+                self._native_scan_is_linear
+                or all(
+                    isinstance(row, str) and len(row) < _INTERPRETED_SCAN_LIMIT
+                    for row in text
+                )
+            )
+        ):
             try:
                 return self._native_encoder.encode_batch(text, threads)
             except UnicodeEncodeError:
@@ -562,11 +589,12 @@ class Encoding:
             disallowed_special == "all"
             and self._special_ascii_prefix
             and self._special_ascii_prefix not in text
+            and (
+                allowed_special == "all"
+                or isinstance(allowed_special, (set, frozenset))
+            )
         ):
-            if allowed_special == "all" or isinstance(
-                allowed_special, (set, frozenset)
-            ):
-                return self.encode_ordinary(text)
+            return self.encode_ordinary(text)
         if allowed_special == "all":
             allowed_special = self._all_special_tokens
         if disallowed_special == "all":
@@ -599,24 +627,25 @@ class Encoding:
 
     def _encode(self, text: str, allowed_special) -> list[int]:
         output: list[int] = []
-        if self._special_regex is None or not allowed_special:
+        allowed = self._all_special_tokens.intersection(allowed_special)
+        pattern = (
+            self._special_regex
+            if allowed == self._all_special_tokens
+            else _special_regex(allowed)
+        )
+        if pattern is None:
             self._encode_ordinary_range(text, 0, len(text), output)
             return output
         start = 0
-        start_find = 0
         size = len(text)
         while True:
-            match = self._special_regex.search(text, start_find)
-            while match is not None and match.group() not in allowed_special:
-                start_find = match.start() + 1
-                match = self._special_regex.search(text, start_find)
+            match = pattern.search(text, start)
             end = size if match is None else match.start()
             self._encode_ordinary_range(text, start, end, output)
             if match is None:
                 break
             output.append(self._special_tokens[match.group()])
             start = match.end()
-            start_find = start
         return output
 
     def encode_single_token(self, text_or_bytes: str | bytes) -> int:
@@ -653,6 +682,9 @@ class Encoding:
                 return self._native_encoder.decode_bytes(tokens)
             except KeyError:
                 pass  # Special and decode-only tokens use the Python decoder.
+        return self._decode_fallback(tokens)
+
+    def _decode_fallback(self, tokens: Sequence[int]) -> bytes:
         self._ensure_backend()
         return self._decode_bytes(tokens, self._decoder)
 
@@ -662,7 +694,7 @@ class Encoding:
                 return self._native_encoder.decode_str(tokens, errors)
             except KeyError:
                 pass  # Special and decode-only tokens use the Python decoder.
-        return self.decode_bytes(tokens).decode("utf-8", errors=errors)
+        return self._decode_fallback(tokens).decode("utf-8", errors=errors)
 
     def decode_single_token_bytes(self, token: int) -> bytes:
         return self._decoder[token]
