@@ -27,6 +27,7 @@
 - Preserve legacy fast Llama's external added-token IDs and explicit prefix settings.
 - Honor model-defined legacy fast Llama control tokens and an explicit fast class.
 - Preserve model-defined non-legacy fast Llama specials and resolve added-token IDs for BERT boundary roles.
+- Batch serialized checkpoint encoding while honoring explicit worker counts and call-time limits.
 - Expose resolved raw SentencePiece and WordPiece boundary names to chat templates.
 - Match Jinja `join`, loop metadata, macro defaults, and namespace truthiness in chat templates.
 - Match Jinja rounding, iterable filters, type tests, namespace initialization, and chat loop validation.
