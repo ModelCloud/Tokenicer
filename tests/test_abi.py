@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 
+import pcre
 import pytest
 
 import tokenicer
@@ -707,3 +708,66 @@ def test_abi_table_is_complete(probe):
     version, *present = probe.table()
     assert version == native(EngineConfig()).abi_version()
     assert all(present), present
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("cc") is None,
+    reason="requires a POSIX C11 compiler",
+)
+def test_pypcre_v2_consumer_accepts_append_only_v3(tmp_path):
+    source = tmp_path / "pypcre_prefix.c"
+    source.write_text(
+        r"""
+#include "pypcre_abi.h"
+#include "tc_regex.h"
+
+static pypcre_pattern *compile(const char *pattern, size_t len,
+                             uint32_t flags, char *err, size_t errlen) {
+    return (pypcre_pattern *)pattern;
+}
+static void free_pattern(pypcre_pattern *pattern) {}
+static int next_match(pypcre_pattern *pattern, const uint8_t *subject, size_t len,
+                      size_t *off, size_t *start, size_t *end) { return 0; }
+static int each_match(pypcre_pattern *pattern, const uint8_t *subject, size_t len,
+                      pypcre_match_callback callback, void *context) { return 0; }
+
+int main(void) {
+    struct {
+        PyPcreApi prefix;
+        void *new_fields[3];
+    } extended = {
+        .prefix = {.version = 3, .compile = compile, .free = free_pattern,
+                   .next_match = next_match, .for_each_match = each_match},
+    };
+    if (tc_regex_bind_api(&extended) != 0) return 1;
+    extended.prefix.version = 2;
+    if (tc_regex_bind_api(&extended) != 0) return 2;
+    extended.prefix.version = 1;
+    if (tc_regex_bind_api(&extended) == 0) return 3;
+    extended.prefix.version = 3;
+    extended.prefix.for_each_match = NULL;
+    if (tc_regex_bind_api(&extended) == 0) return 4;
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    native = Path(__file__).resolve().parents[1] / "tokenicer" / "_native"
+    include = Path(pcre.__file__).resolve().parent / "include"
+    executable = tmp_path / "pypcre_prefix"
+    subprocess.run(
+        [
+            "cc",
+            "-std=c11",
+            "-I",
+            str(native),
+            "-I",
+            str(include),
+            str(source),
+            str(native / "tc_regex.c"),
+            "-o",
+            str(executable),
+        ],
+        check=True,
+    )
+    subprocess.run([str(executable)], check=True, timeout=10)

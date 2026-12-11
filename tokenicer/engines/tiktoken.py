@@ -53,6 +53,15 @@ _FULL_COVERAGE_SPLITS = frozenset(
 )
 
 
+def _pypcre_streaming_is_linear() -> bool:
+    """PyPcre 0.9 validates each streaming UTF subject once."""
+    try:
+        version = tuple(int(part) for part in pcre.__version__.split(".")[:2])
+    except (AttributeError, ValueError):
+        return False
+    return version >= (0, 9)
+
+
 def _pack_vocabulary(
     ranks: dict[bytes, int], token_ids: dict[bytes, int] | None = None
 ) -> tuple[bytes, array, array, array]:
@@ -380,7 +389,9 @@ class Encoding:
         # (``[\p{Lu}&&[^\p{Han}]]``), which is rewritten for PCRE2.
         self._pat = pcre.compile(translated)
         self._native_scan_is_linear = (
-            self._pat.jit or translated in _FULL_COVERAGE_SPLITS
+            self._pat.jit
+            or translated in _FULL_COVERAGE_SPLITS
+            or _pypcre_streaming_is_linear()
         )
         self._split_mode = split_mode
         self._split_gaps = split_mode == "removed" or (

@@ -13,9 +13,11 @@ from any number of threads at once.
 PyPcre 0.8.0 or newer is required. It supplies the native matcher and
 supports interpreted matching on macOS builds of PCRE2 without JIT. If the
 native extension cannot build, Tokenicer falls back to the Cython kernels.
-When a generic pattern runs without PCRE2 JIT, the Python `Encoding` entry
-points use PyPcre's iterator and Cython BPE for spans of at least 4,096
-characters. The specialized Qwen and Llama scanners keep their native path.
+With PyPcre 0.8, generic patterns without PCRE2 JIT use PyPcre's Python
+iterator and Cython BPE for spans of at least 4,096 characters. The specialized
+Qwen and Llama scanners keep their native path. With PyPcre 0.9 or later,
+both Python `Encoding` and direct C ABI callers use the native streaming
+matcher, which validates the UTF-8 subject once per call.
 
 Both JIT builders run in isolated subprocesses. If the parent interpreter has
 its user site enabled and on its import path, the builders can also load build
@@ -41,7 +43,7 @@ merges. A graph that fails this check uses the serialized implementation.
 | --- | --- | --- |
 | ABI | `pcre/include/pypcre_abi.h` (from PyPcre) | The stable C ABI the engine consumes. Tokenicer never links PCRE2 or compiles its own regex binding. |
 | BPE table | `tc_bpe.c` | Immutable open-addressed vocabulary index, direct one- and two-byte rank tables, heap and short-piece mergers. |
-| Pre-tokenizer | `tc_regex.c` | Thin wrapper over PyPcre's `compile`/`next_match` ABI. PyPcre owns PCRE2, JIT, and per-thread match state. |
+| Pre-tokenizer | `tc_regex.c` | Thin wrapper over the PyPcre ABI v2 prefix, accepted from v2 and v3 runtimes. PyPcre owns PCRE2, JIT, and per-thread match state. |
 | Cache | `tc_cache.c` | Thread-local bounded piece cache keyed by an encoder id. |
 | Fan-out | `tc_parallel.c` | Persistent POSIX worker pool with dynamic work claiming; the calling thread participates. Threads are created lazily once, never per batch. |
 | Binding | `tokenicer_native.c` | Immutable `Encoder` type, GIL release, batch API, error mapping. |
