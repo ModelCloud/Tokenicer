@@ -403,6 +403,20 @@ int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
     return 0;
 }
 
+/* A whole-piece vocabulary hit needs one output slot and no merge space. */
+static int tc_append_exact_token(const tc_encoder *encoder, const uint8_t *piece,
+                                 size_t length, tc_buffer *out) {
+    uint32_t id;
+    if (!tc_bpe_lookup_id(encoder->bpe, piece, length, &id)) {
+        return 0;
+    }
+    if (tc_buffer_reserve(out, out->length + 1) != 0) {
+        return -1;
+    }
+    out->ids[out->length++] = id;
+    return 1;
+}
+
 typedef struct {
     const tc_encoder *encoder;
     const uint8_t *text;
@@ -410,6 +424,7 @@ typedef struct {
     tc_cache *cache;
     size_t cache_hint;
     int cache_checked;
+    int grow_output;
     int error;
 } tc_encode_context;
 
@@ -423,6 +438,22 @@ static inline int tc_encode_piece(void *raw, size_t start, size_t end) {
         return 0;
     }
     piece_length = end - start;
+    if (context->grow_output &&
+        piece_length > context->out->capacity - context->out->length) {
+        if (piece_length > 2) {
+            int exact = tc_append_exact_token(context->encoder,
+                                              context->text + start,
+                                              piece_length, context->out);
+            if (exact != 0) {
+                context->error = exact < 0 ? exact : 0;
+                return exact < 0;
+            }
+        }
+        if (tc_buffer_reserve(context->out, context->out->length + piece_length) != 0) {
+            context->error = -1;
+            return 1;
+        }
+    }
     /* Single- and two-byte pieces are direct table lookups. */
     if (piece_length <= 2 &&
         tc_bpe_encode_trivial(context->encoder->bpe, context->text + start,
@@ -441,7 +472,7 @@ static inline int tc_encode_piece(void *raw, size_t start, size_t end) {
         }
         cache = context->cache;
     }
-    /* The caller reserved room for the whole subject, so no per-piece grow. */
+    /* The fixed path has subject-sized storage. The staged path grew above. */
     if (tc_cache_get_on(cache, context->text + start, piece_length,
                         context->out->ids + context->out->length,
                         context->out->capacity - context->out->length,
@@ -465,12 +496,13 @@ static inline int tc_encode_piece(void *raw, size_t start, size_t end) {
     return 0;
 }
 
-int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
-                       size_t length, tc_buffer *out) {
+static int tc_encode_ordinary_impl(const tc_encoder *encoder, const uint8_t *text,
+                                   size_t length, tc_buffer *out, int grow_output) {
     tc_encode_context context = {0};
     int result;
 
-    if (encoder == NULL || out == NULL || (length && text == NULL)) {
+    if (encoder == NULL || out == NULL || (length && text == NULL) ||
+        length > SIZE_MAX - out->length) {
         return -1;
     }
     if (length == 0) {
@@ -480,7 +512,8 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
     context.text = text;
     context.out = out;
     context.cache_hint = length;
-    if (tc_buffer_reserve(out, out->length + length) != 0) {
+    context.grow_output = grow_output;
+    if (!grow_output && tc_buffer_reserve(out, out->length + length) != 0) {
         return -1;
     }
     if (encoder->fast_digits > 0) {
@@ -503,15 +536,35 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
     return context.error;
 }
 
+int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
+                       size_t length, tc_buffer *out) {
+    return tc_encode_ordinary_impl(encoder, text, length, out, 0);
+}
+
+int tc_encode_ordinary_growing(const tc_encoder *encoder, const uint8_t *text,
+                               size_t length, tc_buffer *out) {
+    return tc_encode_ordinary_impl(encoder, text, length, out, 1);
+}
+
 int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
                            size_t length, tc_buffer *out) {
     size_t produced = 0;
     tc_cache *cache;
 
-    if (encoder == NULL || out == NULL || (length && piece == NULL)) {
+    if (encoder == NULL || out == NULL || (length && piece == NULL) ||
+        length > SIZE_MAX - out->length) {
         return -1;
     }
-    if (length <= 2 &&
+    if (length == 0) {
+        return 0;
+    }
+    if (length > TC_CACHE_MAX_KEY && length > out->capacity - out->length) {
+        int exact = tc_append_exact_token(encoder, piece, length, out);
+        if (exact != 0) {
+            return exact < 0 ? exact : 0;
+        }
+    }
+    if (length <= 2 && out->ids != NULL &&
         tc_bpe_encode_trivial(encoder->bpe, piece, length,
                               out->ids + out->length,
                               out->capacity - out->length, &produced)) {

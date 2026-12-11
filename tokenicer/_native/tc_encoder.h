@@ -48,6 +48,10 @@ uint64_t tc_encoder_identity(const tc_encoder *encoder);
 int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
                        size_t length, tc_buffer *out);
 
+/* Grow owned storage as pieces are emitted. Never pass a borrowed slice. */
+int tc_encode_ordinary_growing(const tc_encoder *encoder, const uint8_t *text,
+                               size_t length, tc_buffer *out);
+
 int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
                            size_t length, tc_buffer *out);
 

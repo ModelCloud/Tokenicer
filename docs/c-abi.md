@@ -104,7 +104,9 @@ Rules the implementation guarantees:
 - `create` rejects a `NULL` pattern, a zero-length vocabulary, and
   inconsistent `offsets`/`ranks`/`token_ids` lengths.
 - On failure, `encode` preserves the buffer pointer, capacity, length and all IDs
-  in the original length.
+  in the original length. A growing large encode stages IDs as pieces are
+  emitted. On success the caller's allocation is reused when the appended IDs
+  fit. A large exact pre-split token needs one output slot.
 - `encode_batch` zeroes `out` on failure. A successful empty batch has one
   zero offset and no IDs or counts. An empty item inside a batch can use a
   NULL text pointer with length zero and retains its position in the result.

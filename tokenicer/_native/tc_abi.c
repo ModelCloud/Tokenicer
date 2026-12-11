@@ -39,10 +39,10 @@ static void tc_abi_destroy(tokenicer_encoder *encoder) {
 
 static int tc_abi_append(const tokenicer_encoder *encoder, const uint8_t *text,
                          size_t length, tokenicer_buffer *out,
-                         int (*encode)(const tc_encoder *, const uint8_t *,
-                                       size_t, tc_buffer *)) {
-    tc_buffer buffer;
-    int grow;
+                         int single_piece) {
+    const tc_encoder *native = (const tc_encoder *)encoder;
+    tc_buffer pending = {0};
+    size_t available;
     int result;
 
     if (encoder == NULL || out == NULL || (length != 0 && text == NULL) ||
@@ -52,48 +52,70 @@ static int tc_abi_append(const tokenicer_encoder *encoder, const uint8_t *text,
         length > SIZE_MAX - out->length) {
         return -1;
     }
-
     if (length == 0) {
         return 0;
     }
 
-    /* Each input byte produces at most one ID. If that allowance needs more
-     * storage, keep the caller's original allocation until encoding succeeds. */
-    grow = length > out->capacity - out->length;
-    buffer.ids = grow ? NULL : out->ids;
-    buffer.length = out->length;
-    buffer.capacity = grow ? 0 : out->capacity;
-    if (grow && tc_buffer_reserve(&buffer, buffer.length + length) != 0) {
-        return -1;
-    }
-    result = encode((const tc_encoder *)encoder, text, length, &buffer);
-    if (result != 0) {
-        if (grow) {
-            tc_buffer_free(&buffer);
+    available = out->capacity - out->length;
+    if (length <= available) {
+        /* The borrowed tail can hold every possible ID for this input. */
+        tc_buffer borrowed = {out->ids, out->length, out->capacity};
+        result = single_piece
+            ? tc_encode_single_piece(native, text, length, &borrowed)
+            : tc_encode_ordinary(native, text, length, &borrowed);
+        if (result == 0) {
+            out->length = borrowed.length;
         }
         return result;
     }
-    if (grow) {
-        if (out->length != 0) {
-            memcpy(buffer.ids, out->ids, out->length * sizeof(*out->ids));
-        }
-        free(out->ids);
-        out->ids = buffer.ids;
-        out->capacity = buffer.capacity;
+
+    /* Stage output until success so a failure preserves the caller's buffer. */
+    if (single_piece) {
+        result = tc_encode_single_piece(native, text, length, &pending);
+    } else if (length >= 65536) {
+        result = tc_encode_ordinary_growing(native, text, length, &pending);
+    } else {
+        result = tc_encode_ordinary(native, text, length, &pending);
     }
-    out->length = buffer.length;
+    if (result != 0) {
+        tc_buffer_free(&pending);
+        return result;
+    }
+    if (pending.length <= available) {
+        if (pending.length != 0) {
+            memcpy(out->ids + out->length, pending.ids,
+                   pending.length * sizeof(*out->ids));
+        }
+        out->length += pending.length;
+        tc_buffer_free(&pending);
+        return 0;
+    }
+
+    if (out->length != 0) {
+        if (tc_buffer_reserve(&pending, out->length + pending.length) != 0) {
+            tc_buffer_free(&pending);
+            return -1;
+        }
+        memmove(pending.ids + out->length, pending.ids,
+                pending.length * sizeof(*out->ids));
+        memcpy(pending.ids, out->ids, out->length * sizeof(*out->ids));
+    }
+    free(out->ids);
+    out->ids = pending.ids;
+    out->capacity = pending.capacity;
+    out->length += pending.length;
     return 0;
 }
 
 static int tc_abi_encode(const tokenicer_encoder *encoder, const uint8_t *text,
                          size_t length, tokenicer_buffer *out) {
-    return tc_abi_append(encoder, text, length, out, tc_encode_ordinary);
+    return tc_abi_append(encoder, text, length, out, 0);
 }
 
 static int tc_abi_encode_single_piece(const tokenicer_encoder *encoder,
                                      const uint8_t *piece, size_t length,
                                      tokenicer_buffer *out) {
-    return tc_abi_append(encoder, piece, length, out, tc_encode_single_piece);
+    return tc_abi_append(encoder, piece, length, out, 1);
 }
 
 static int tc_abi_encode_batch(const tokenicer_encoder *encoder,
