@@ -45,7 +45,10 @@ modifier preserves it.
 Operators: `or`, `and`, `not`, comparisons, `in` / `not in`, `is` tests, `~`,
 `+ - * / // % **`, conditional expressions. A conditional without `else`
 returns undefined when its condition is false. Tuple literals preserve their
-type for rendering, comparison, and concatenation. Tests and filters bind
+type for rendering, comparison, and concatenation. Numeric dotted access
+such as `messages.0.content` selects the same item as an integer bracket
+index. Missing bracket keys can use the same attribute whitelist as dot
+access. Tests and filters bind
 before binary operators, and `~` binds between addition and multiplication.
 Boolean values work as integer operands in arithmetic and sequence repetition.
 
@@ -64,6 +67,10 @@ Filters: `tojson`, `default`, `trim`, `length`, `string`, `safe`, `upper`,
 `namespace` accepts a mapping followed by keyword overrides.
 `replace` converts both replacement arguments to text, including an empty
 string for undefined values. A replacement count of `none` is unlimited.
+`trim` accepts an optional `chars` argument. The `trim`, `upper`,
+`lower`, `capitalize`, string `reverse`, and `indent` filters preserve
+safe text. Dotted filter selectors interpret Unicode decimal components
+as numeric indices.
 
 Tests: `defined`, `undefined`, `none`, `string`, `number`, `integer`, `float`,
 `boolean`, `mapping`, `sequence`, `iterable`, `callable`, `true`, `false`,
