@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Validate the installed source and release version before PyPI publication. Document compiler requirements for a clean PyPcre install.
+
 - Preserve saved BPE decoder and added-token behavior, including ByteLevel special tokens and decoder-free graphs.
 - Validate the truncation budget for empty batches and honor the saved `only_second` strategy for single inputs.
 - Honor explicit WordPiece role IDs and named added-token matching flags. Apply BERT decoder cleanup before joining pieces.
