@@ -76,6 +76,62 @@ def test_macros_resolve_names_in_their_defining_scope():
     assert Template(source).render() == "outer:outer"
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            (
+                "{% macro m(a=b, b='fallback') %}{{ a|default('missing') }}:{{ b }}"
+                "{% endmacro %}{{ m(b='passed') }}"
+            ),
+            "passed:passed",
+        ),
+        (
+            (
+                "{% set b='outer' %}{% macro m(a=b, b='fallback') %}"
+                "{{ a|default('missing') }}:{{ b }}{% endmacro %}{{ m() }}"
+            ),
+            "missing:fallback",
+        ),
+        (
+            "{% macro m(a='fallback', b=a) %}{{ a }}:{{ b }}{% endmacro %}{{ m() }}",
+            "fallback:fallback",
+        ),
+        (
+            (
+                "{% macro m(a='fallback') %}{{ a|default('missing') }}{% endmacro %}"
+                "{{ m(missing) }}"
+            ),
+            "missing",
+        ),
+        (
+            (
+                "{% macro m(a=kwargs.label) %}{{ a }}|{{ kwargs.label }}{% endmacro %}"
+                "{{ m(label='x') }}"
+            ),
+            "x|x",
+        ),
+        (
+            (
+                "{% macro m(a=varargs is defined) %}{{ a }}|{{ varargs|length }}"
+                "{% endmacro %}{{ m() }}"
+            ),
+            "True|0",
+        ),
+    ],
+)
+def test_macro_default_bindings(source, expected):
+    assert Template(source).render() == expected
+
+
+def test_empty_namespace_is_truthy_and_keeps_aliases():
+    source = (
+        "{% set ns=namespace() %}{{ 'ready' if ns else 'empty' }}"
+        "{% set alias=ns %}{% set alias.value=3 %}:{{ ns.value }}"
+    )
+    assert Template(source).render() == "ready:3"
+
+
 _CASES = [
     (
         "for/if/loop",
@@ -91,6 +147,31 @@ _CASES = [
             ]
         },
         "1:a3:c",
+    ),
+    (
+        "loop-depth",
+        "{% for x in items %}{{ loop.depth }}:{{ loop.depth0 }}={{ x }};{% endfor %}",
+        {"items": ["a", "b"]},
+        "1:0=a;1:0=b;",
+    ),
+    (
+        "nested-loop-depth",
+        (
+            "{% for x in items %}{{ loop.depth0 }}{{ x }}:"
+            "{% for y in [1, 2] %}{{ loop.depth }}:{{ loop.depth0 }}={{ y }};{% endfor %}"
+            "{% endfor %}"
+        ),
+        {"items": ["a", "b"]},
+        "0a:1:0=1;1:0=2;0b:1:0=1;1:0=2;",
+    ),
+    (
+        "loop-bracket-access",
+        (
+            "{% for x in items %}{{ loop['index'] }}:{{ loop['depth0'] }}="
+            "{{ x }}({{ loop['previtem']|default('none') }});{% endfor %}"
+        ),
+        {"items": ["a", "b"]},
+        "1:0=a(none);2:0=b(a);",
     ),
     (
         "namespace",
@@ -203,6 +284,25 @@ def test_template_filter_reference_parity(source, expected):
         )
         == expected
     )
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("content{{ missing|join(', ', attribute='name') }}", "content"),
+        ("{{ ['x','y']|join(1) }}", "x1y"),
+        ("{{ [{'name':'x'},{'name':'y'}]|join(d=',', attribute='name') }}", "x,y"),
+        ("{{ ['x','y']|join(separator=',') }}", "x,y"),
+        ("{{ ['x','y']|join(d=missing) }}", "xy"),
+    ],
+)
+def test_join_filter_delimiters_and_missing_input(source, expected):
+    assert Template(source).render() == expected
+
+
+def test_join_filter_rejects_a_null_input():
+    with pytest.raises(TypeError):
+        Template("{{ none|join }}").render()
 
 
 @pytest.mark.parametrize(

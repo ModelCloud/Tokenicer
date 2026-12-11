@@ -40,6 +40,10 @@ class _Model:
     normalizer: _kernels._Normalizer | None = None
     denormalizer: _kernels._Normalizer | None = None
     encoder: _kernels._BPEEncoder | _kernels._UnigramEncoder | None = None
+    unk_id: int = -1
+    bos_id: int = -1
+    eos_id: int = -1
+    pad_id: int = -1
 
 
 class SentencePieceProcessor:
@@ -113,25 +117,48 @@ class SentencePieceProcessor:
     def _load_proto(self, proto: ModelProto, raw: bytes) -> None:
         impl = kernels(self._engine_config)
         vocab = impl._Vocab(proto)
+        trainer = proto.trainer_spec
         user_defined = [
             piece.piece.encode() for piece in proto.pieces if piece.type == USER_DEFINED
         ]
-        normalizer = impl._Normalizer(
-            proto.normalizer_spec, proto.trainer_spec, user_defined
-        )
+        normalizer = impl._Normalizer(proto.normalizer_spec, trainer, user_defined)
         denormalizer = (
-            impl._Normalizer(proto.denormalizer_spec, proto.trainer_spec)
+            # The trainer's suffix flag applies only to the encoder's normalizer.
+            impl._Normalizer(proto.denormalizer_spec, TrainerSpec())
             if proto.denormalizer_spec.precompiled_charsmap
             else None
         )
-        model_type = proto.trainer_spec.model_type
+        model_type = trainer.model_type
         if model_type == 2:
             encoder = impl._BPEEncoder(vocab)
         elif model_type == 1:
             encoder = impl._UnigramEncoder(vocab)
         else:
             raise RuntimeError(f"unsupported SentencePiece model type {model_type}")
-        self._model = _Model(raw, proto, vocab, normalizer, denormalizer, encoder)
+
+        # SentencePiece resolves the configured piece names against the loaded
+        # vocabulary. The numeric trainer IDs can be stale in converted models.
+        def special_id(piece, expected_type):
+            piece_id = vocab.piece_to_id.get(piece, vocab.unk_id)
+            if (
+                0 <= piece_id < len(vocab.types)
+                and vocab.types[piece_id] == expected_type
+            ):
+                return piece_id
+            return -1
+
+        self._model = _Model(
+            raw,
+            proto,
+            vocab,
+            normalizer,
+            denormalizer,
+            encoder,
+            unk_id=special_id(trainer.unk_piece or TrainerSpec.unk_piece, UNKNOWN),
+            bos_id=special_id(trainer.bos_piece or TrainerSpec.bos_piece, CONTROL),
+            eos_id=special_id(trainer.eos_piece or TrainerSpec.eos_piece, CONTROL),
+            pad_id=special_id(trainer.pad_piece or TrainerSpec.pad_piece, CONTROL),
+        )
 
     def serialized_model_proto(self) -> bytes:
         return self._model.raw
@@ -169,16 +196,16 @@ class SentencePieceProcessor:
     id_to_piece = IdToPiece
 
     def unk_id(self) -> int:
-        return self._model.proto.trainer_spec.unk_id
+        return self._model.unk_id
 
     def bos_id(self) -> int:
-        return self._model.proto.trainer_spec.bos_id
+        return self._model.bos_id
 
     def eos_id(self) -> int:
-        return self._model.proto.trainer_spec.eos_id
+        return self._model.eos_id
 
     def pad_id(self) -> int:
-        return self._model.proto.trainer_spec.pad_id
+        return self._model.pad_id
 
     def IsUnknown(self, index: int) -> bool:
         return self._model.vocab.types[self._checked_piece_index(index)] == UNKNOWN
@@ -272,21 +299,15 @@ class SentencePieceProcessor:
         if kwargs["reverse"]:
             result.reverse()
         if kwargs["add_bos"]:
-            bos = model.proto.trainer_spec.bos_id
-            if (
-                not 0 <= bos < len(model.vocab.pieces)
-                or model.vocab.types[bos] != CONTROL
-            ):
+            bos = model.bos_id
+            if bos < 0:
                 raise ValueError(
                     "BOS token is not defined as a control symbol in this model"
                 )
             result = [model.vocab.pieces[bos].piece if as_pieces else bos] + result
         if kwargs["add_eos"]:
-            eos = model.proto.trainer_spec.eos_id
-            if (
-                not 0 <= eos < len(model.vocab.pieces)
-                or model.vocab.types[eos] != CONTROL
-            ):
+            eos = model.eos_id
+            if eos < 0:
                 raise ValueError(
                     "EOS token is not defined as a control symbol in this model"
                 )

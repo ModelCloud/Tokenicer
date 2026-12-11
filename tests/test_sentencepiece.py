@@ -9,6 +9,7 @@ from tokenicer.engines.sentencepiece_model_pb2 import (
     NORMAL,
     UNKNOWN,
     ModelProto,
+    NormalizerSpec,
 )
 
 
@@ -185,13 +186,20 @@ def test_decode_preserves_leading_whitespace_rules(
 
 
 @pytest.mark.parametrize("jit", [False, True], ids=["python", "jit"])
-def test_decode_empty_unknown_surface_preserves_bos_whitespace_handling(jit):
+@pytest.mark.parametrize(
+    ("unk_piece", "remove_extra", "expected"),
+    [("<unk>", False, "a"), ("▁[unk]", False, " a"), ("▁[unk]", True, "a")],
+)
+def test_decode_empty_unknown_surface_preserves_bos_whitespace_handling(
+    jit, unk_piece, remove_extra, expected
+):
     sentencepiece = pytest.importorskip("sentencepiece")
     proto = ModelProto()
+    proto.trainer_spec.unk_piece = unk_piece
     proto.trainer_spec.unk_surface = ""
     proto.normalizer_spec.add_dummy_prefix = True
-    proto.normalizer_spec.remove_extra_whitespaces = False
-    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    proto.normalizer_spec.remove_extra_whitespaces = remove_extra
+    proto.pieces.add(piece=unk_piece, type=UNKNOWN)
     proto.pieces.add(piece="▁a", type=NORMAL)
     content = proto.SerializeToString()
     reference = sentencepiece.SentencePieceProcessor(model_proto=content)
@@ -199,7 +207,62 @@ def test_decode_empty_unknown_surface_preserves_bos_whitespace_handling(jit):
         model_proto=content, engine_config=EngineConfig(jit=jit)
     )
 
-    for pieces in ([0, 1], ["<unk>", "▁a"], ["", "▁a"]):
-        assert ours.decode(pieces) == reference.decode(pieces) == "a"
+    for pieces in ([0, 1], [unk_piece, "▁a"]):
+        assert ours.decode(pieces) == reference.decode(pieces) == expected
+    assert ours.decode(["", "▁a"]) == reference.decode(["", "▁a"]) == "a"
     assert ours.decode(["☃", "▁a"]) == reference.decode(["☃", "▁a"]) == "☃ a"
     assert ours.decode(["▁a", "", "▁a"]) == reference.decode(["▁a", "", "▁a"]) == "a a"
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "jit"])
+def test_processor_resolves_special_ids_by_piece_name_and_type(jit):
+    sentencepiece = pytest.importorskip("sentencepiece")
+    proto = ModelProto()
+    trainer = proto.trainer_spec
+    trainer.unk_piece, trainer.bos_piece, trainer.eos_piece = "[unk]", "[bos]", "[eos]"
+    trainer.pad_piece = "a"
+    trainer.unk_id, trainer.bos_id, trainer.eos_id, trainer.pad_id = 2, 0, 1, 0
+    for piece, kind in (
+        ("a", NORMAL),
+        ("[bos]", CONTROL),
+        ("[eos]", CONTROL),
+        ("[unk]", UNKNOWN),
+        ("▁", NORMAL),
+    ):
+        proto.pieces.add(piece=piece, type=kind, score=-1)
+    content = proto.SerializeToString()
+    reference = sentencepiece.SentencePieceProcessor(model_proto=content)
+    ours = SentencePieceProcessor(
+        model_proto=content, engine_config=EngineConfig(jit=jit)
+    )
+
+    for method in ("unk_id", "bos_id", "eos_id", "pad_id"):
+        assert getattr(ours, method)() == getattr(reference, method)()
+    for out_type in (int, str):
+        options = {"add_bos": True, "add_eos": True, "out_type": out_type}
+        assert ours.encode("a", **options) == reference.encode("a", **options)
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "jit"])
+def test_denormalizer_uses_its_own_whitespace_flags(jit):
+    sentencepiece = pytest.importorskip("sentencepiece")
+    proto = ModelProto()
+    proto.trainer_spec.treat_whitespace_as_suffix = True
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    proto.pieces.add(piece="a", type=NORMAL)
+    proto.pieces.add(piece="▁", type=NORMAL)
+    denormalizer = sentencepiece.SentencePieceNormalizer(
+        norm_map=[("a", "A")], add_dummy_prefix=True, escape_whitespaces=False
+    )
+    proto.denormalizer_spec = NormalizerSpec.FromString(
+        denormalizer.serialized_normalizer_spec()
+    )
+    content = proto.SerializeToString()
+    reference = sentencepiece.SentencePieceProcessor(model_proto=content)
+    ours = SentencePieceProcessor(
+        model_proto=content, engine_config=EngineConfig(jit=jit)
+    )
+
+    assert ours.encode("a") == reference.encode("a") == [1, 2]
+    for pieces in ([1], ["a"]):
+        assert ours.decode(pieces) == reference.decode(pieces) == " A"

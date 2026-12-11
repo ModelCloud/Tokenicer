@@ -228,26 +228,29 @@ class WordPieceProcessor:
             token = self._id_to_token.get(int(token_id))
             if token is None:
                 continue
-            if pieces and token.startswith(self.prefix):
-                pieces.append(token[len(self.prefix) :])
-            else:
-                if pieces:
-                    pieces.append(" ")
-                pieces.append(token)
-        text = "".join(pieces)
-        if self.cleanup:
-            text = (
-                text.replace(" .", ".")
-                .replace(" ?", "?")
-                .replace(" !", "!")
-                .replace(" ,", ",")
-                .replace(" n't", "n't")
-                .replace(" 'm", "'m")
-                .replace(" 's", "'s")
-                .replace(" 've", "'ve")
-                .replace(" 're", "'re")
-            )
-        return text
+            if pieces:
+                token = (
+                    token.removeprefix(self.prefix)
+                    if token.startswith(self.prefix)
+                    else " " + token
+                )
+            # Cleanup follows the serialized decoder's token boundaries.
+            if self.cleanup:
+                token = (
+                    token.replace(" .", ".")
+                    .replace(" ?", "?")
+                    .replace(" !", "!")
+                    .replace(" ,", ",")
+                    .replace(" ' ", "'")
+                    .replace(" n't", "n't")
+                    .replace(" 'm", "'m")
+                    .replace(" do not", " don't")
+                    .replace(" 's", "'s")
+                    .replace(" 've", "'ve")
+                    .replace(" 're", "'re")
+                )
+            pieces.append(token)
+        return "".join(pieces)
 
 
 __all__ = ["WordPieceProcessor"]

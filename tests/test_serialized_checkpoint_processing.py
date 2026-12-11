@@ -201,6 +201,50 @@ def test_serialized_truncation_uses_effective_processor_slots(tmp_path):
         ]
 
 
+@pytest.mark.parametrize("composed", [False, True])
+def test_empty_batch_validates_truncation_budget(tmp_path, composed):
+    bert = processors.BertProcessing(("[SEP]", 4), ("[CLS]", 3))
+    processor = (
+        processors.Sequence([bert, processors.ByteLevel()]) if composed else bert
+    )
+    reference = _write_checkpoint(tmp_path, processor)
+    tokenizer = load(tmp_path)
+    special_count = reference.num_special_tokens_to_add(False)
+
+    with pytest.raises(ValueError, match="max_length must fit"):
+        tokenizer([], truncation=True, max_length=special_count - 1)
+    assert tokenizer([], truncation=True, max_length=special_count) == {
+        "input_ids": [],
+        "attention_mask": [],
+    }
+
+
+def test_only_second_truncation_checks_content_omitted_by_template(tmp_path):
+    reference = _write_checkpoint(
+        tmp_path,
+        processors.TemplateProcessing(single="[CLS]", special_tokens=[("[CLS]", 3)]),
+    )
+    reference.normalizer = normalizers.Lowercase()
+    reference.enable_truncation(max_length=3, strategy="only_second")
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    with pytest.raises(Exception, match="Second sequence not provided"):
+        reference.encode("a b a")
+    for loaded in (tokenizer, pickle.loads(pickle.dumps(tokenizer))):
+        with pytest.raises(ValueError, match="Second sequence not provided"):
+            loaded(["a", "a b a"], truncation=True, max_length=3)
+        assert loaded("A b", truncation=True, max_length=3)["input_ids"] == [
+            reference.encode("A b").ids
+        ]
+        for specials in (True, False):
+            assert (
+                loaded.encode("A b", special_tokens=specials)
+                == reference.encode("A b", add_special_tokens=specials).ids
+            )
+        assert loaded.encode("a b a") == [3]
+
+
 @pytest.mark.parametrize("bert", [False, True])
 def test_wordpiece_boundary_processor_survives_pickle(tmp_path, bert):
     processor = (
@@ -265,7 +309,9 @@ def test_serialized_truncation_does_not_materialize_untruncated_ids():
         def post_process(row):
             return type("Processed", (), {"ids": [3, 1, 2, 4]})()
 
-    assert _SerializedTokenizer(Backend())._encode_truncated("a b", 4, "right") == [
+    tokenizer = _SerializedTokenizer(Backend())
+    limit = tokenizer._truncation_limit(4)
+    assert tokenizer._encode_truncated("a b", limit, "right") == [
         3,
         1,
         2,

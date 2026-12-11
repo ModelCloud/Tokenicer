@@ -452,14 +452,14 @@ class _Vocab:
                 index += 1
                 continue
             if piece_type == UNKNOWN:
-                if surfaces is not None and surfaces[index] != pieces[piece_id].piece:
-                    surface = surfaces[index]
-                elif piece_id == self.unk_id:
-                    surface = self.unk_surface
-                else:
-                    surface = pieces[piece_id].piece
+                name = pieces[piece_id].piece
+                piece = name if surfaces is None else surfaces[index]
+                surface = self.unk_surface if piece_id == self.unk_id and piece == name else piece
                 out.append(surface)
-                is_bos_ws = is_bos_ws and not surface
+                # A marker in the input piece consumes the dummy prefix even
+                # if the configured unknown surface contributes no text.
+                if is_bos_ws and (surface or (strip_bos and not remove_extra and piece.startswith(_SPACE_STR))):
+                    is_bos_ws = False
                 index += 1
                 continue
             surface = decoded[piece_id]

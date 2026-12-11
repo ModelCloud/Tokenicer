@@ -146,6 +146,40 @@ def test_allow_all_reuses_the_registered_special_matcher():
     assert encoding.encode("<x>", allowed_special="all") == [256]
 
 
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "native"])
+def test_encode_single_token_matches_tiktoken_value_types(jit):
+    tiktoken = pytest.importorskip("tiktoken", reason="independent single-token oracle")
+
+    class Text(str):
+        pass
+
+    class Bytes(bytes):
+        pass
+
+    options = {
+        "pat_str": r"(?s).",
+        "mergeable_ranks": {b"ab": 0},
+        "special_tokens": {"ab": 1, "<eos>": 2},
+    }
+    reference = tiktoken.Encoding("single-token", **options)
+    encoding = Encoding("single-token", **options, engine_config=EngineConfig(jit=jit))
+    assert (encoding._native_encoder is not None) == jit
+    for token in ("ab", b"ab", Text("ab"), Bytes(b"ab"), "<eos>", b"<eos>"):
+        assert encoding.encode_single_token(token) == reference.encode_single_token(
+            token
+        )
+    for token in (memoryview(b"ab"), memoryview(b"missing"), bytearray(b"ab"), 0, None):
+        with pytest.raises(TypeError):
+            reference.encode_single_token(token)
+        with pytest.raises(TypeError):
+            encoding.encode_single_token(token)
+    with pytest.raises(KeyError) as expected:
+        reference.encode_single_token(b"missing")
+    with pytest.raises(KeyError) as actual:
+        encoding.encode_single_token(b"missing")
+    assert actual.value.args == expected.value.args
+
+
 def test_native_decode_supports_reentrant_error_handler():
     import codecs
 
@@ -166,9 +200,28 @@ def test_native_decode_supports_reentrant_error_handler():
     assert encoding.decode([0, 1, 0, 1], errors=name) == "?x?x"
 
 
+@pytest.mark.parametrize("special_id", [-1, 1 << 32])
+def test_native_encoding_round_trips_configured_wide_special_ids(special_id):
+    encoding = Encoding(
+        "wide-special-id",
+        pat_str=".",
+        mergeable_ranks={b"a": 0},
+        special_tokens={"<eos>": special_id},
+    )
+    assert encoding._native_encoder is not None
+    text = "a<eos>a"
+    ids = encoding.encode(text, allowed_special="all")
+    assert ids == [0, special_id, 0]
+    assert encoding.decode(iter(ids)) == text
+    assert encoding.decode_bytes(iter(ids)) == text.encode()
+    assert encoding.decode_batch([ids], threads=1) == [text]
+
+
 @pytest.mark.parametrize("jit", [False, True], ids=["python", "native"])
 def test_decode_special_tokens_with_iterators_and_index_only_ids(jit):
     class TokenID:
+        __hash__ = None
+
         def __init__(self, value):
             self.value = value
 
@@ -187,10 +240,24 @@ def test_decode_special_tokens_with_iterators_and_index_only_ids(jit):
     for decode, expected in (
         (encoding.decode, "a<eos>"),
         (encoding.decode_bytes, b"a<eos>"),
+        (encoding.decode_tokens_bytes, [b"a", b"<eos>"]),
     ):
         assert decode(iter([0, 1])) == expected
         assert decode([TokenID(0), TokenID(1)]) == expected
         assert decode(iter([TokenID(0), TokenID(1)])) == expected
+        with pytest.raises(TypeError):
+            decode([0.0])
+        with pytest.raises(KeyError) as error:
+            decode([TokenID(2)])
+        assert error.value.args == (2,)
+
+    assert encoding.decode_single_token_bytes(TokenID(0)) == b"a"
+    assert encoding.decode_single_token_bytes(TokenID(1)) == b"<eos>"
+    with pytest.raises(TypeError):
+        encoding.decode_single_token_bytes(0.0)
+    with pytest.raises(KeyError) as error:
+        encoding.decode_single_token_bytes(TokenID(2))
+    assert error.value.args == (2,)
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs POSIX fork")

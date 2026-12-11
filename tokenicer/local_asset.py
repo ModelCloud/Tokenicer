@@ -15,6 +15,7 @@ _QWEN_PRETOKENIZE = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
     r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 )
+_QWEN_BPE_TOKENIZER_CLASSES = ("DreamTokenizer", "Qwen2Tokenizer", "Qwen2TokenizerFast")
 _SPECIAL_TOKEN_FIELDS = ("bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token")
 
 
@@ -45,31 +46,52 @@ def normalize_legacy_metaspace(metadata):
 class _SerializedTokenizer:
     _input_copies = 1
     _input_template = None
+    _fixed_special_count = None
 
-    def __init__(self, backend, input_copies=1, input_template=None):
+    def __init__(
+        self, backend, input_copies=1, input_template=None, *, fixed_special_count=None
+    ):
         self._backend = backend
         self._input_copies = input_copies
         self._input_template = input_template
+        self._fixed_special_count = fixed_special_count
 
     def encode(self, text: str, *, special_tokens: bool = True) -> list[int]:
-        return self._backend.encode(text, add_special_tokens=special_tokens).ids
+        row = self._backend.encode(text, add_special_tokens=special_tokens)
+        if self._fixed_special_count is not None:
+            return list(self._input_template) if special_tokens else []
+        return row.ids
 
     def decode(self, ids: list[int], *, skip_special_tokens: bool = False) -> str:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 
-    def _encode_truncated(self, text: str, max_length: int, side: str) -> list[int]:
+    def _truncation_limit(self, max_length: int) -> int:
         template = self._input_template
         copies = 1 if template is None else template.count(None)
-        available = max_length - self._backend.num_special_tokens_to_add(False)
+        special_count = self._fixed_special_count
+        if special_count is None:
+            special_count = self._backend.num_special_tokens_to_add(False)
+        available = max_length - special_count
         if available < 0:
             raise ValueError("max_length must fit the tokenizer's special tokens")
+        return available // max(copies, 1)
+
+    def _encode_truncated(
+        self, text: str, content_limit: int, side: str, *, only_second: bool = False
+    ) -> list[int]:
         row = self._backend.encode(text, add_special_tokens=False)
         # The backend already applies the input slots even with specials off.
         # Keep at most one copy before executing the full post-processor.
         row_length = len(row)
-        limit = min(available // max(copies, 1), row_length // max(self._input_copies, 1))
+        content_length = row_length // max(self._input_copies, 1)
+        if only_second and content_length > content_limit:
+            raise ValueError("Truncation error: Second sequence not provided")
+        if self._fixed_special_count is not None:
+            return list(self._input_template)
+        limit = min(content_limit, content_length)
         if row_length > limit:
             row.truncate(limit, direction=side)
+        template = self._input_template
         if template is not None:
             # The public result only needs the primary window. Reprocessing a
             # repeated slot would combine the discarded overflow windows.
@@ -95,6 +117,7 @@ def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
         backend.no_truncation()
     copies = 1
     input_template = None
+    fixed_special_count = None
     processor = graph.get("post_processor") or {}
     if not apply_batch_defaults and processor.get("type") in (
         "Sequence",
@@ -111,7 +134,19 @@ def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
                 processed.ids, processed.special_tokens_mask, strict=True
             )
         )
-    return _SerializedTokenizer(backend, copies, input_template)
+        truncation = graph.get("truncation") or {}
+        if (
+            truncation.get("strategy") == "OnlySecond"
+            and copies == 0
+            and None not in input_template
+        ):
+            # This template emits fixed IDs in both modes. Keep one backend
+            # with its raw content visible for the truncation length check.
+            fixed_special_count = backend.num_special_tokens_to_add(False)
+            backend.post_processor = None
+    return _SerializedTokenizer(
+        backend, copies, input_template, fixed_special_count=fixed_special_count
+    )
 
 
 def _load_wordpiece_backend(processor, *, added_tokens=None, post_processor=None):
@@ -199,7 +234,7 @@ def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
     config = json.loads(_local_file(tokenizer_config_file).read_bytes())
     if (
         not isinstance(config, dict)
-        or config.get("tokenizer_class") not in ("DreamTokenizer", "Qwen2Tokenizer", "Qwen2TokenizerFast")
+        or config.get("tokenizer_class") not in _QWEN_BPE_TOKENIZER_CLASSES
         or not isinstance(config.get("added_tokens_decoder"), dict)
     ):
         raise ValueError("Tokenicer: expected Qwen2-compatible BPE tokenizer settings and added token IDs")

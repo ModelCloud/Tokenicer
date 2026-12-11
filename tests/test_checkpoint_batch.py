@@ -50,6 +50,33 @@ def test_batch_uses_finite_checkpoint_model_length(tmp_path):
     assert tokenizer("a", padding="max_length", max_length=2)["input_ids"] == [[1, 0]]
 
 
+@pytest.mark.parametrize("composed", [False, True])
+def test_only_second_truncation_requires_a_second_sequence(tmp_path, composed):
+    reference = _wordpiece(tmp_path)
+    bert = processors.BertProcessing(("[SEP]", 4), ("[CLS]", 3))
+    reference.post_processor = (
+        processors.Sequence([bert, processors.ByteLevel()]) if composed else bert
+    )
+    reference.enable_truncation(
+        max_length=4, direction="left", stride=1, strategy="only_second"
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    texts = ["a b", "a"]
+    assert tokenizer(texts, truncation=True, max_length=4)["input_ids"] == [
+        row.ids for row in reference.encode_batch(texts)
+    ]
+    texts = ["a", "a b a"]
+    assert tokenizer(texts)["input_ids"] == [[3, 1, 4], [3, 1, 2, 1, 4]]
+    with pytest.raises(Exception, match="Second sequence not provided"):
+        reference.encode_batch(texts)
+    with pytest.raises(ValueError, match="Second sequence not provided"):
+        tokenizer(texts, truncation=True, max_length=4)
+    with pytest.raises(ValueError, match="Second sequence not provided"):
+        tokenizer(texts[1], truncation=True, max_length=4)
+
+
 def test_batch_explicitly_skips_padding_and_validates_tensor_format(tmp_path):
     _wordpiece(tmp_path)
     tokenizer = load(tmp_path)
@@ -153,11 +180,11 @@ def test_vocab_only_wordpiece_padding_precedence(tmp_path, pad_source):
 
 
 @pytest.mark.parametrize(
-    ("model_pad_id", "config_pad_id", "expected_pad_id"),
-    [(-1, None, 0), (4, None, 4), (4, 5, 5)],
+    ("model_pad_id", "has_pad_piece", "config_pad_id", "expected_pad_id"),
+    [(-1, False, None, 0), (-1, True, None, 4), (4, True, None, 4), (4, True, 5, 5)],
 )
 def test_sentencepiece_only_padding_precedence(
-    tmp_path, model_pad_id, config_pad_id, expected_pad_id
+    tmp_path, model_pad_id, has_pad_piece, config_pad_id, expected_pad_id
 ):
     proto = ModelProto()
     proto.trainer_spec.model_type = 2
@@ -167,7 +194,8 @@ def test_sentencepiece_only_padding_precedence(
     proto.pieces.add(piece="<s>", type=CONTROL)
     proto.pieces.add(piece="</s>", type=CONTROL)
     proto.pieces.add(piece="a", type=NORMAL)
-    proto.pieces.add(piece="<pad>", type=CONTROL)
+    if has_pad_piece:
+        proto.pieces.add(piece="<pad>", type=CONTROL)
     proto.pieces.add(piece="<model-pad>", type=CONTROL)
     (tmp_path / "spiece.model").write_bytes(proto.SerializeToString())
     if config_pad_id is not None:

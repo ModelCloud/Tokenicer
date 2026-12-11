@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import platform
+import shlex
+import shutil
 import site
 import subprocess
 import sys
@@ -144,6 +146,25 @@ def _builder_command(builder, *args, dependencies=()):
     ]
 
 
+def _executable_paths(program):
+    # Separate builds when PATH resolves the same tool name differently.
+    executable = program if os.path.isabs(program) else shutil.which(program)
+    if not executable:
+        return "", ""
+    path = os.path.abspath(executable)
+    return path, os.path.realpath(path)
+
+
+def _cython_build_tool_paths(name):
+    command = os.environ.get(name, sysconfig.get_config_var(name))
+    try:
+        arguments = shlex.split(command or "")
+    except ValueError:
+        # The build subprocess still interprets and reports its own options.
+        return "", ""
+    return _executable_paths(arguments[0]) if arguments else ("", "")
+
+
 def _native():
     root = Path(__file__).parent
     builder = root / "_build.py"
@@ -161,6 +182,8 @@ def _native():
         version("Cython"),
         version("setuptools"),
         *(os.getenv(key, "") for key in compiler_env),
+        *_cython_build_tool_paths("CC"),
+        *_cython_build_tool_paths("LDSHARED"),
     ):
         digest.update(b"\0" + value.encode())
     cache = Path.home() / ".cache" / "tokenicer" / "jit" / digest.hexdigest()
@@ -202,6 +225,12 @@ def kernels(config: EngineConfig):
 
 
 def _native_digest():
+    from ._native_build import _compiler
+
+    try:
+        compiler = _compiler()[0]
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid CC command: {exc}") from exc
     root = Path(__file__).parent.parent / "_native"
     digest = hashlib.sha256()
     for directory in (root, root.parent / "include"):
@@ -218,8 +247,15 @@ def _native_digest():
     except (ImportError, OSError):
         pass
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    for value in (suffix, sys.version, platform.machine(), sysconfig.get_platform(),
-                  os.getenv("CC", ""), os.getenv("CFLAGS", "")):
+    for value in (
+        suffix,
+        sys.version,
+        platform.machine(),
+        sysconfig.get_platform(),
+        os.getenv("CC", ""),
+        os.getenv("CFLAGS", ""),
+        *_executable_paths(compiler),
+    ):
         digest.update(b"\0" + value.encode())
     return digest.hexdigest()
 

@@ -424,6 +424,11 @@ class Encoding:
         # the same full-match strings as finditer() on the fast C path.
         self._findall_full_matches = self._pat.groups == 0
         self._special_token_values = set(special_tokens.values())
+        # Native decoding validates uint32 IDs before it can look them up.
+        # A vocabulary with wider special IDs needs the Python decoder.
+        self._has_wide_special_id = any(
+            not 0 <= token_id <= 0xFFFFFFFF for token_id in self._special_token_values
+        )
         if "" in special_tokens:
             raise ValueError("special token strings must be non-empty")
         self._all_special_tokens = frozenset(special_tokens)
@@ -733,6 +738,8 @@ class Encoding:
     def encode_single_token(self, text_or_bytes: str | bytes) -> int:
         if isinstance(text_or_bytes, str):
             text_or_bytes = text_or_bytes.encode("utf-8")
+        if not isinstance(text_or_bytes, bytes):
+            raise TypeError("text_or_bytes must be str or bytes")
         token_id = self._token_ids.get(text_or_bytes)
         if token_id is not None:
             return token_id
@@ -759,7 +766,7 @@ class Encoding:
         return ids
 
     def decode_bytes(self, tokens: Sequence[int]) -> bytes:
-        if self._native_encoder is not None:
+        if self._native_encoder is not None and not self._has_wide_special_id:
             # The native attempt may consume an iterable before requesting
             # the special-token-capable fallback.
             if type(tokens) not in (list, tuple):
@@ -775,7 +782,7 @@ class Encoding:
         return self._decode_bytes(map(integer_index, tokens), self._decoder)
 
     def decode(self, tokens: Sequence[int], errors: str = "replace") -> str:
-        if self._native_encoder is not None:
+        if self._native_encoder is not None and not self._has_wide_special_id:
             if type(tokens) not in (list, tuple):
                 tokens = tuple(tokens)
             try:
@@ -785,7 +792,7 @@ class Encoding:
         return self._decode_fallback(tokens).decode("utf-8", errors=errors)
 
     def decode_single_token_bytes(self, token: int) -> bytes:
-        return self._decoder[token]
+        return self._decoder[integer_index(token)]
 
     def decode_tokens_bytes(self, tokens: Sequence[int]) -> list[bytes]:
         return [self.decode_single_token_bytes(token) for token in tokens]

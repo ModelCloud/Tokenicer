@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Preserve saved BPE decoder and added-token behavior, including ByteLevel special tokens and decoder-free graphs.
+- Validate the truncation budget for empty batches and honor the saved `only_second` strategy for single inputs.
+- Honor explicit WordPiece role IDs and named added-token matching flags. Apply BERT decoder cleanup before joining pieces.
+- Match legacy fast Llama prefix handling for compatible model-only checkpoints. Resolve SentencePiece special IDs by vocabulary name and type, preserve leading whitespace during decode, and apply denormalizer settings independently.
+- Match Jinja `join`, loop metadata, macro defaults, and namespace truthiness in chat templates.
+- Validate single-token input types, accept integer index objects when decoding token bytes, and round-trip configured special IDs outside the native 32-bit range.
+- Invalidate cached native and Cython builds when `PATH` resolves a different compiler or linker.
+
 - Ship the changelog, documentation linked by the README, and native-engine diagrams in the source distribution.
 - Prefer versioned tokenizer graphs over sibling vocabularies and model files. Preserve saved Split and Replace behavior, including unknown symbols in sparse BPE vocabularies.
 - Apply serialized post-processors once and preserve repeated or empty input slots with special tokens disabled.
