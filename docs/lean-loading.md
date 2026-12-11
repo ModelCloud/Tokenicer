@@ -22,7 +22,8 @@ to 128 tokens. Also pass `truncation=True` to limit longer sequences.
 Truncation reserves room for checkpoint template tokens such as `[CLS]` and
 `[SEP]`. It raises `ValueError` if `max_length` cannot fit them.
 The padding ID comes from `pad_token_id`, the vocabulary entry named by
-`pad_token`, or the saved graph's padding ID. The attention mask marks inserted
+`pad_token`, the saved graph's padding ID, or `config.json`'s
+`pad_token_id` in that order. The attention mask marks inserted
 padding with zeros. The `padding_side` and `truncation_side` settings in
 `tokenizer_config.json` take precedence over the saved graph's directions.
 Both default to right when the checkpoint omits them. Enable padding or
@@ -71,8 +72,10 @@ current messages, configuration, and keyword arguments.
   unmatched spans separately. `Isolated` also encodes the delimiters.
   String patterns match literal delimiters. Graphs with other Split behaviors,
   additional pre-tokenization stages, ordinary added tokens, matching flags,
-  unknown-token rules, `ignore_merges`, or custom decoders use the exact
-  serialized pipeline. The lean wrapper applies checkpoint boundary tokens,
+  unknown-token rules, `ignore_merges`, custom decoders, or an explicitly
+  absent decoder use the serialized pipeline. Unicode normalizers such as
+  NFC, Lowercase and BertNormalizer also use the saved pipeline to preserve
+  Unicode table and case behavior. The lean wrapper applies checkpoint boundary tokens,
   padding and truncation around that pipeline.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
@@ -106,6 +109,11 @@ current messages, configuration, and keyword arguments.
 
 Unsupported normalizers, pre-tokenizers, or model types raise a descriptive
 `ValueError` instead of silently producing different ids.
+
+Standalone and checkpoint-local serialized graphs, including WordLevel, use
+the same checkpoint interface for batching and chat. Legacy Qwen2 and Dream
+vocab/merge layouts also use this interface. The serialized engine applies
+composed post-processors after call-time content truncation.
 
 ## Why
 
