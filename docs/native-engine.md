@@ -64,6 +64,8 @@ uses the same on-disk cache. It can wait for a parent build to publish the
 extension and then load it.
 If a cached extension fails to load, the builder attempts one rebuild under the
 same cache lock before using the fallback.
+After a native initialization failure, changing the compiler settings, search
+path, or `TOKENICER_NATIVE_MODULE` allows another attempt in the same process.
 
 The isolated JIT builders resolve build dependencies from their installed
 locations, including pip target directories on the application's import

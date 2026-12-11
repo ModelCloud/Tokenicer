@@ -41,6 +41,7 @@
 - Preserve literal double quotes in Windows JIT compiler options.
 - Include compilers launched through explicit wrapper commands in JIT cache keys.
 - Rebuild unreadable cached JIT extensions under the cache lock before falling back.
+- Retry native initialization after compiler settings, search paths, or the native module override change.
 
 - Ship the changelog, documentation linked by the README, and native-engine diagrams in the source distribution.
 - Fix the benchmark guide link in source archives.

@@ -27,11 +27,12 @@ from .config import EngineConfig
 _lock = Lock()
 _backend = None
 _native_backend = None
-_native_failed = False
+_native_failed_config = None
 _build_lock_fd = None
 _MACOS_BUILD_ENV = ("MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "DEVELOPER_DIR")
 _C_HEADER_PATHS = ("CPATH", "C_INCLUDE_PATH")
 _C_TOOLCHAIN_PATHS = (*_C_HEADER_PATHS, "LIBRARY_PATH", "COMPILER_PATH")
+_NATIVE_BUILD_ENV = ("CC", "CFLAGS", *_MACOS_BUILD_ENV, *_C_TOOLCHAIN_PATHS)
 _COMPILER_WRAPPERS = {"ccache", "sccache", "distcc", "icecc"}
 _MSVC_BUILD_ENV = (
     "CL",
@@ -234,6 +235,8 @@ def _cython_build_tool_identity(name):
 
 def _load_extension(name, target):
     spec = importlib.util.spec_from_file_location(name, target)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"unsupported extension filename: {target}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -345,7 +348,7 @@ def _native_digest(env=None):
         sys.version,
         platform.machine(),
         sysconfig.get_platform(),
-        *(env.get(key, "") for key in ("CC", "CFLAGS", *_MACOS_BUILD_ENV, *_C_TOOLCHAIN_PATHS)),
+        *(env.get(key, "") for key in _NATIVE_BUILD_ENV),
         *_toolchain_identity(compiler),
     ):
         digest.update(b"\0" + value.encode())
@@ -384,25 +387,23 @@ def _build_native():
 
 def native(config: EngineConfig):
     """Return the native BPE engine, or None when it is unavailable."""
-    global _native_backend, _native_failed
+    global _native_backend, _native_failed_config
     if not config.jit:
         return None
     with _lock:
         if _native_backend is not None:
             return _native_backend
-        if _native_failed:
-            return None
         external = os.getenv("TOKENICER_NATIVE_MODULE")
+        build_config = (
+            external,
+            os.getenv("PATH"),
+            *(os.getenv(key) for key in _NATIVE_BUILD_ENV),
+        )
+        if build_config == _native_failed_config:
+            return None
         if external:
             try:
-                spec = importlib.util.spec_from_file_location(
-                    "tokenicer._toknicer", external
-                )
-                if spec is None or spec.loader is None:
-                    raise ImportError(f"unsupported extension filename: {external}")
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                _native_backend = module
+                _native_backend = _load_extension("tokenicer._toknicer", external)
                 return _native_backend
             except (ImportError, OSError) as exc:
                 logging.getLogger(__name__).warning(
@@ -414,6 +415,6 @@ def native(config: EngineConfig):
             logging.getLogger(__name__).warning(
                 "Native tokenizer engine unavailable, using compiled fallback: %s", exc
             )
-            _native_failed = True
+            _native_failed_config = build_config
             return None
         return _native_backend
