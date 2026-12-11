@@ -3,6 +3,7 @@
 
 """Load explicitly selected local tokenizer assets."""
 
+import codecs
 import json
 from pathlib import Path
 
@@ -111,6 +112,12 @@ def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
 
     if normalize_legacy_metaspace(graph) or content is None:
         content = json.dumps(graph, ensure_ascii=False).encode("utf-8")
+    elif content.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        content = content.decode("utf-32").encode("utf-8")
+    elif content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        content = content.decode("utf-16").encode("utf-8")
+    else:
+        content = content.removeprefix(codecs.BOM_UTF8)
     backend = Tokenizer.from_buffer(content)
     if not apply_batch_defaults:
         backend.no_padding()

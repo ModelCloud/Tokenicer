@@ -74,6 +74,7 @@ The filter reads integer-like token IDs through their `__index__` method.
 
 Each checkpoint JSON file that `load()` reads must contain a JSON object.
 A different top-level value raises `ValueError` with the file path.
+Serialized graphs also support a UTF-8, UTF-16, or UTF-32 byte-order mark.
 
 For chat templates, `tokenizer_config.json` can provide inline Jinja source or
 a path to a `.jinja` file. Relative paths resolve from the checkpoint directory.
@@ -147,8 +148,9 @@ current messages, configuration, and keyword arguments.
   Gemma, T5, BART, XLM-R, and compatible checkpoints). A saved Unigram graph is
   authoritative for its scores, normalization, decoding, and IDs, even when
   the checkpoint also has a model file. Versioned BPE graphs also keep their
-  declared settings. Compatible legacy BPE graphs without a serialization
-  version can remap the model IDs by piece name. A graph with a different
+  declared settings. Versionless BPE graphs with a merge list also keep their
+  declared merges. Compatible legacy metadata without either a version or a
+  merge list can remap the model IDs by piece name. A graph with a different
   vocabulary uses its own serialized pipeline. Saved Metaspace graphs use
   their declared normalization and decoding.
   A model-only Llama checkpoint that explicitly requests legacy fast
@@ -183,8 +185,8 @@ Truncation reserves room for each copy of the input in a repeated template.
 The input slots still apply when special-token insertion is disabled.
 Decoding with `skip_special_tokens=True` also skips configured additional
 special tokens that resolve to IDs in the loaded vocabulary.
-Serialized backends open the original graph bytes unless a saved legacy
-pipeline needs translation.
+Serialized backends read unmarked UTF-8 graph bytes directly when the saved
+pipeline needs no legacy translation.
 
 ## Why
 
