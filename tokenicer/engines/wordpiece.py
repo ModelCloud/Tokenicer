@@ -105,6 +105,9 @@ class WordPieceProcessor:
         self.clean_text = clean_text
         self.handle_chinese_chars = handle_chinese_chars
         self.special_tokens = dict(special_tokens or {})
+        self._id_to_token = {index: token for token, index in self.vocab.items()}
+        for token, index in self.special_tokens.items():
+            self._id_to_token.setdefault(index, token)
         self.special_tokens_set = set(self.special_tokens)
         self._post_processor = post_processor
         self.cleanup = cleanup
@@ -211,13 +214,12 @@ class WordPieceProcessor:
         return ids
 
     def decode(self, ids: Sequence[int]) -> str:
-        inverse = {index: token for token, index in self.vocab.items()}
         pieces: list[str] = []
         for token_id in ids:
-            token = inverse.get(int(token_id))
-            if token is None or token in self.special_tokens_set:
+            token = self._id_to_token.get(int(token_id))
+            if token is None:
                 continue
-            if token.startswith(self.prefix):
+            if pieces and token.startswith(self.prefix):
                 pieces.append(token[len(self.prefix) :])
             else:
                 if pieces:
