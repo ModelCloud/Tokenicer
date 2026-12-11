@@ -130,13 +130,15 @@ current messages, configuration, and keyword arguments.
   String patterns match literal delimiters. Versioned regexes with dialect-sensitive
   anchors, whitespace escapes, multiline flags, or potentially empty matches
   use the serialized pipeline to preserve the saved match boundaries.
+  Custom case-insensitive Split regexes use the saved engine for full Unicode
+  case folding. The recognized Qwen and Llama patterns keep their lean path.
   Graphs with other Split behaviors,
   additional pre-tokenization stages, ordinary added tokens, matching flags,
   unknown-token rules, `ignore_merges`, custom decoders, or an explicitly
   absent decoder use the serialized pipeline. Versioned graphs that mix
   raw and normalized added specials also use it to preserve matching order.
-  Unicode normalizers such as
-  NFC, Lowercase and BertNormalizer also use the saved pipeline to preserve
+  Unicode normalizers such as NFC, Lowercase, BertNormalizer, Nmt and
+  StripAccents also use the saved pipeline to preserve
   Unicode table and case behavior. The lean wrapper applies checkpoint boundary tokens,
   padding and truncation around that pipeline.
   Saved BPE graphs with dropout, subword boundary markers, partial

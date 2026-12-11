@@ -11,6 +11,7 @@
 - Preserve BPE vocabulary and added-token identities when IDs or decoded bytes coincide, and skip unmapped IDs in versioned checkpoint decode.
 - Honor the ByteLevel alphabet and normalized-special filtering in versionless saved graphs, and accept ID iterators in the serialized decoder.
 - Preserve saved BPE Split token boundaries when a delimiter regex can match empty text.
+- Preserve full Unicode case folding in custom BPE Split regexes and apply saved Nmt and StripAccents normalizers.
 - Match raw added specials before normalized specials in saved BPE graphs.
 - Validate the truncation budget for empty batches and honor the saved `only_second` strategy for single inputs.
 - Use the graph’s saved truncation length when truncation is requested without a call-time or model limit.

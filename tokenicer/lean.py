@@ -29,7 +29,11 @@ from .engines.sentencepiece import (
     TrainerSpec,
 )
 from .engines.sentencepiece_model_pb2 import CONTROL
-from .engines.tiktoken import Encoding, _saved_split_can_match_empty
+from .engines.tiktoken import (
+    Encoding,
+    _FULL_COVERAGE_SPLITS,
+    _saved_split_can_match_empty,
+)
 from .engines.wordpiece import WordPieceProcessor
 from .local_asset import (
     _QWEN_BPE_TOKENIZER_CLASSES,
@@ -364,6 +368,16 @@ def _bpe_requires_serialized(
         # ByteLevel decodes even special pieces through its byte alphabet.
         return True
 
+    split_pattern = (split or {}).get("pattern") or {}
+    regex = split_pattern.get("Regex")
+    if (
+        isinstance(regex, str)
+        and regex not in _FULL_COVERAGE_SPLITS
+        and pcre.search(r"\(\?[imsx-]*i", regex)
+    ):
+        # The saved engine can fold one Unicode character to several.
+        return True
+
     normalizers = _normalizer_chain(graph.get("normalizer"))
     if "version" in graph:
         special_normalization_modes = {
@@ -378,8 +392,6 @@ def _bpe_requires_serialized(
             # matching the remaining text, even without a normalizer.
             return True
 
-        split_pattern = (split or {}).get("pattern") or {}
-        regex = split_pattern.get("Regex")
         if isinstance(regex, str) and (
             "$" in regex
             or "^" in regex.replace("[^", "[")
@@ -415,6 +427,8 @@ def _bpe_requires_serialized(
                 "BertNormalizer",
                 "Precompiled",
                 "ByteLevel",
+                "Nmt",
+                "StripAccents",
             }
             for step in normalizers
         )

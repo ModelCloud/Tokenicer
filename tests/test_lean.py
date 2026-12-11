@@ -330,6 +330,68 @@ def test_saved_split_advances_after_empty_match(tmp_path, behavior, pattern):
     ]
 
 
+@pytest.mark.parametrize("versioned", [False, True])
+@pytest.mark.parametrize(
+    ("pattern", "text"),
+    [("(?i)ss", "Straße und ẞ"), ("(?i)ff", "oﬀice"), ("(?i:ß)", "STRASSE")],
+)
+def test_saved_bpe_split_preserves_full_unicode_case_folding(
+    tmp_path, versioned, pattern, text
+):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(pattern), behavior="removed"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    graph = json.loads(reference.to_str())
+    if not versioned:
+        graph.pop("version")
+    path = tmp_path / "tokenizer.json"
+    path.write_text(json.dumps(graph), encoding="utf-8")
+    reference = Tokenizer.from_file(str(path))
+
+    tokenizer = load(path)
+    texts = [text, f"مرحبا {text} 猫😀", "", "kein Treffer"]
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    assert [tokenizer.encode(item) for item in texts] == expected
+    assert tokenizer(texts)["input_ids"] == expected
+
+
+@pytest.mark.parametrize("kind", ["Nmt", "StripAccents"])
+@pytest.mark.parametrize("composed", [False, True])
+def test_saved_bpe_normalizers_cover_localized_text(tmp_path, kind, composed):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    stage = getattr(normalizers, kind)()
+    reference.normalizer = (
+        normalizers.Sequence([normalizers.Strip(), stage]) if composed else stage
+    )
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    reference.decoder = decoders.ByteLevel()
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    reference = Tokenizer.from_file(str(path))
+
+    tokenizer = load(path)
+    texts = [" 中\u200b文 😀 ", "cafe\u0301 شُكْرًا", "שָׁלוֹם", " 👩‍💻 ", ""]
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    assert [tokenizer.encode(text) for text in texts] == expected
+    assert tokenizer(texts)["input_ids"] == expected
+    assert [tokenizer.decode(ids) for ids in expected] == [
+        reference.decode(ids) for ids in expected
+    ]
+
+
 def test_bpe_split_then_bytelevel_applies_prefix_space_per_piece(tmp_path):
     vocab = {"a": 0, "Ġ": 1, "Ġa": 2, "b": 3, "Ġb": 4, ".": 5, "Ġ.": 6}
     merges = [("Ġ", "a"), ("Ġ", "b"), ("Ġ", ".")]
