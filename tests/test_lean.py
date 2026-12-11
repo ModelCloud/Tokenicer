@@ -673,11 +673,14 @@ def test_vocab_only_wordpiece_matches_reference_unicode_tables(tmp_path):
 
     texts = ["a\u07fd", "[MASK]a\u07fd", "a"]
     expected = [row.ids for row in reference.encode_batch(texts)]
-    restored = pickle.loads(pickle.dumps(tokenizer))
+    cold_pickle = pickle.dumps(tokenizer)
+    restored = pickle.loads(cold_pickle)
     assert restored(texts)["input_ids"] == expected
     assert tokenizer._unicode_content._backend is None
     assert tokenizer(texts)["input_ids"] == expected
-    assert pickle.loads(pickle.dumps(tokenizer))(texts)["input_ids"] == expected
+    warm_pickle = pickle.dumps(tokenizer)
+    assert len(warm_pickle) == len(cold_pickle)
+    assert pickle.loads(warm_pickle)(texts)["input_ids"] == expected
 
 
 def test_lean_load_wordpiece_checkpoint(tmp_path):
