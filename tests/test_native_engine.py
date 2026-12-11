@@ -917,7 +917,60 @@ def test_mixed_generic_batch_keeps_short_rows_batched():
     assert encoding.encode_ordinary_batch(texts, threads=2) == [
         list(text.encode()) for text in texts
     ]
-    assert calls == [(["first", "second"], 2), (["third", "fourth"], 2)]
+    assert calls == [(["first", "second", "third", "fourth"], 2)]
+
+
+@pytest.mark.parametrize("threads", [1, 2, 4])
+def test_native_batch_reports_first_missing_byte_in_input_order(threads):
+    encoding = Encoding(
+        "batch-earliest-error",
+        pat_str=r"\S+",
+        mergeable_ranks={b"a": 0},
+        special_tokens={},
+    )
+    encoder = encoding._native_encoder
+    assert encoder is not None
+    rows = ["a" * (1 << 18) + "x", "y"]
+    with pytest.raises(KeyError) as error:
+        encoder.encode_batch(rows, threads)
+    assert error.value.args == (b"x",)
+
+
+def test_mixed_generic_batch_collects_alternating_rows(monkeypatch):
+    encoding = Encoding(
+        "mixed-groups",
+        pat_str=r"\S+",
+        mergeable_ranks={b"a": 0, b"z": 1},
+        special_tokens={},
+    )
+    encoding._native_scan_is_linear = False
+    native = encoding._ordinary_batch_native
+    fallback = encoding._ordinary_batch_fallback
+    calls = []
+
+    def encode_native(rows, threads):
+        calls.append(("native", len(rows), threads))
+        return native(rows, threads)
+
+    def encode_fallback(rows, threads):
+        calls.append(("fallback", len(rows), threads))
+        return fallback(rows, threads)
+
+    monkeypatch.setattr(encoding, "_ordinary_batch_native", encode_native)
+    monkeypatch.setattr(encoding, "_ordinary_batch_fallback", encode_fallback)
+    rows = ["a", "a" * 4200, "z", "z" * 4500, "az"]
+    assert encoding.encode_ordinary_batch(rows, threads=4) == [
+        [0],
+        [0] * 4200,
+        [1],
+        [1] * 4500,
+        [0, 1],
+    ]
+    assert calls == [("native", 3, 4), ("fallback", 2, 4)]
+
+    with pytest.raises(KeyError) as error:
+        encoding.encode_ordinary_batch(["a" * 4200 + "x", "y"], threads=4)
+    assert error.value.args == (b"x",)
 
 
 def test_native_decode_accepts_integer_index_protocol():

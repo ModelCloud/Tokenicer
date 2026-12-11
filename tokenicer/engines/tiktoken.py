@@ -19,7 +19,6 @@ from array import array
 from collections.abc import Collection, Sequence
 from collections.abc import Set as AbstractSet
 from functools import lru_cache
-from itertools import groupby
 from operator import index as integer_index
 from threading import Lock
 from typing import NamedTuple
@@ -584,14 +583,28 @@ class Encoding:
         if all(map(short_row, text)):
             return self._ordinary_batch_native(text, threads)
 
-        # Process runs in order so a long row only affects its own fallback.
-        output = []
-        for use_native, group in groupby(text, short_row):
-            rows = list(group)
-            encode = (
-                self._ordinary_batch_native if use_native else self._ordinary_batch_fallback
-            )
-            output.extend(encode(rows, threads))
+        native_rows = []
+        fallback_rows = []
+        for index, row in enumerate(text):
+            group = native_rows if short_row(row) else fallback_rows
+            group.append((index, row))
+
+        output: list[list[int]] = [[]] * len(text)
+        try:
+            for encode, group in (
+                (self._ordinary_batch_native, native_rows),
+                (self._ordinary_batch_fallback, fallback_rows),
+            ):
+                if group:
+                    encoded = encode([row for _, row in group], threads)
+                    for (index, _), ids in zip(group, encoded):
+                        output[index] = ids
+        except (KeyError, TypeError, ValueError, pcre.PcreError):
+            # A later item can fail in the first partition. Revisit only the
+            # failing batch in input order to expose the earliest row's error.
+            for row in text:
+                self.encode_ordinary(row)
+            raise
         return output
 
     def encode_batch(

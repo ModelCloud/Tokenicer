@@ -107,6 +107,10 @@ core once. On Linux, the default is calculated from CPU affinity on first
 use. Native BPE may use fewer threads based on batch size and document length.
 `threads=1` runs inline. Each batch uses at most the requested number of
 threads, including the caller, even when the pool has more workers available.
+If worker items fail, native encoding reports the first failure in input
+order. A mixed interpreted batch collects short rows in a single native call
+and restores the original row order when joining the native and fallback
+results.
 
 The POSIX fan-out uses a process-wide worker pool. A batch registers a job and the
 calling thread also claims items, so small batches never pay for wake-ups and
