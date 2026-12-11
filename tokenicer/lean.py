@@ -589,6 +589,9 @@ class LeanTokenizer:
         self._bos = self._token_id("bos_token")
         self._eos = self._token_id("eos_token")
         self._pad = self._token_id("pad_token")
+        self._graph_pad_id = 0
+        self._graph_padding_side = "right"
+        self._graph_truncation_side = "right"
         self._add_bos = bool(config.get("add_bos_token", False))
         self._add_eos = bool(config.get("add_eos_token", False))
         self._special = set(getattr(backend, "special_tokens_set", set()))
@@ -690,8 +693,10 @@ class LeanTokenizer:
         batch = [texts] if single else list(texts)
         if truncation and max_length is not None:
             limit = self._content_limit(max_length)
+            side = self.config.get("truncation_side") or self._graph_truncation_side
+            keep = slice(-limit, None) if side == "left" and limit else slice(limit)
             rows = [
-                self._add_boundary_tokens(self._encode_content(text)[:limit])
+                self._add_boundary_tokens(self._encode_content(text)[keep])
                 for text in batch
             ]
         else:
@@ -701,9 +706,14 @@ class LeanTokenizer:
                 width = max_length
             else:
                 width = max((len(row) for row in rows), default=0)
-            pad_id = self._pad if self._pad is not None else 0
-            masks = [[1] * len(row) + [0] * (width - len(row)) for row in rows]
-            rows = [row + [pad_id] * (width - len(row)) for row in rows]
+            pad_id = self._pad if self._pad is not None else self._graph_pad_id
+            side = self.config.get("padding_side") or self._graph_padding_side
+            if side == "left":
+                masks = [[0] * (width - len(row)) + [1] * len(row) for row in rows]
+                rows = [[pad_id] * (width - len(row)) + row for row in rows]
+            else:
+                masks = [[1] * len(row) + [0] * (width - len(row)) for row in rows]
+                rows = [row + [pad_id] * (width - len(row)) for row in rows]
         else:
             masks = [[1] * len(row) for row in rows]
         result: dict[str, Any] = {"input_ids": rows, "attention_mask": masks}
@@ -879,6 +889,16 @@ def load(
         special_ids=special_ids,
     )
     tokenizer._checkpoint_dir = config_path.parent.absolute()
+    padding = graph.get("padding")
+    if isinstance(padding, dict):
+        if padding.get("direction") == "Left":
+            tokenizer._graph_padding_side = "left"
+        pad_id = padding.get("pad_id")
+        if type(pad_id) is int and pad_id >= 0:
+            tokenizer._graph_pad_id = pad_id
+    truncation = graph.get("truncation")
+    if isinstance(truncation, dict) and truncation.get("direction") == "Left":
+        tokenizer._graph_truncation_side = "left"
     return tokenizer
 
 
