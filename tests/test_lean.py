@@ -2750,3 +2750,121 @@ def test_chat_text_helpers_force_text_mode_on_external_tokenizers():
     tokenizer = ExternalTokenizer()
     assert render_chat(tokenizer, messages, tokenize=True) == "hi"
     assert encode_chat(tokenizer, messages, tokenize=True) == [1]
+
+
+def test_chat_compiler_cache_separates_equal_callable_instances():
+    from dataclasses import dataclass, field
+
+    from tokenicer import render_chat
+    from tokenicer.chat_template import Template
+
+    @dataclass(frozen=True)
+    class Compiler:
+        version: int
+        label: str = field(compare=False)
+
+        def __call__(self, source):
+            return Template(self.label)
+
+    class ExternalTokenizer:
+        chat_template = "{{ messages[0].content }}"
+
+        def apply_chat_template(self, messages, *, tokenize=True):
+            raise AssertionError("expected the explicit compiler")
+
+    first = Compiler(1, "first")
+    second = Compiler(1, "second")
+    messages = [{"role": "user", "content": "hi"}]
+    tokenizer = ExternalTokenizer()
+    assert first == second
+    assert render_chat(tokenizer, messages, compile=first) == "first"
+    assert render_chat(tokenizer, messages, compile=second) == "second"
+    assert render_chat(tokenizer, messages, compile=first) == "first"
+
+
+@pytest.mark.parametrize("decline", ["unsupported", "value-error", "none"])
+def test_chat_compiler_cache_retries_after_a_decline(decline):
+    from tokenicer import render_chat
+    from tokenicer.chat_template import Template, Unsupported
+
+    class ExternalTokenizer:
+        chat_template = "{{ messages[0].content }}"
+
+        def apply_chat_template(self, messages, *, tokenize=True):
+            assert not tokenize
+            return "fallback"
+
+    class Compiler:
+        ready = False
+        calls = 0
+
+        def __call__(self, source):
+            self.calls += 1
+            if self.ready:
+                return Template("compiled")
+            if decline == "unsupported":
+                raise Unsupported("compiler is warming")
+            if decline == "value-error":
+                raise ValueError("compiler is warming")
+            return None
+
+    tokenizer = ExternalTokenizer()
+    messages = [{"role": "user", "content": "hi"}]
+    compiler = Compiler()
+    assert render_chat(tokenizer, messages, compile=compiler) == "fallback"
+    compiler.ready = True
+    assert render_chat(tokenizer, messages, compile=compiler) == "compiled"
+    assert render_chat(tokenizer, messages, compile=compiler) == "compiled"
+    assert compiler.calls == 2
+
+
+def test_chat_compiler_reuses_small_standalone_source_until_replacement(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tokenicer import chat_asset, render_chat
+    from tokenicer.chat_template import Template
+
+    _write_checkpoint(tmp_path)
+    path = tmp_path / "chat_template.jinja"
+    path.write_text("old:{{ messages[0].content }}")
+    tokenizer = load(tmp_path)
+    reads = []
+    read_source = chat_asset._read_template_source
+
+    def read(source):
+        reads.append(source)
+        return read_source(source)
+
+    monkeypatch.setattr(chat_asset, "_read_template_source", read)
+
+    class Compiler:
+        calls = 0
+
+        def compile(self, source):
+            self.calls += 1
+            return Template(source)
+
+    compiler = Compiler()
+
+    def render(content):
+        messages = [{"role": "user", "content": content}]
+        return render_chat(tokenizer, messages, compile=compiler.compile)
+
+    assert render("one") == "old:one"
+    contents = [str(index) for index in range(12)]
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        assert list(executor.map(render, contents)) == [
+            f"old:{text}" for text in contents
+        ]
+    assert reads == [path]
+    assert compiler.calls == 1
+
+    replacement = tmp_path / "replacement.jinja"
+    replacement.write_text("new:{{ messages[0].content }}")
+    replacement.replace(path)
+    assert render("two") == "new:two"
+    assert render("three") == "new:three"
+    assert reads == [path, path]
+    assert compiler.calls == 2

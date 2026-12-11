@@ -5,6 +5,7 @@
 
 from functools import lru_cache
 from inspect import Parameter, signature
+from types import MethodType
 
 import pcre
 
@@ -18,14 +19,33 @@ _RESERVED = pcre.compile(
 )
 
 
+@lru_cache(maxsize=64)
+def _compile(_identity, compiler, source):
+    # Keep the compiler alive in the cache key and do not retain declines.
+    template = compiler(source)
+    if template is None:
+        raise Unsupported("compiler declined the template")
+    return template
+
+
 def _try_compile(compiler, source):
     try:
-        return compiler(source)
+        hash(compiler)
+    except TypeError:
+        identity = None
+    else:
+        # Attribute lookup recreates a Python bound method each time.
+        identity = (
+            (id(compiler.__self__), id(compiler.__func__))
+            if type(compiler) is MethodType
+            else id(compiler)
+        )
+    try:
+        if identity is None:
+            return compiler(source)
+        return _compile(identity, compiler, source)
     except (Unsupported, ValueError):
         return None
-
-
-_compile = lru_cache(maxsize=64)(_try_compile)
 
 
 def _plain_text(tokenizer, conversation, compiler, options):
@@ -52,12 +72,7 @@ def _plain_text(tokenizer, conversation, compiler, options):
         )
     ):
         return None
-    try:
-        hash(compiler)
-    except TypeError:
-        template = _try_compile(compiler, source)
-    else:
-        template = _compile(compiler, source)
+    template = _try_compile(compiler, source)
     if template is None:
         return None
     if load_source is not None:
