@@ -71,6 +71,9 @@ class _SerializedTokenizer:
         special_count = self._fixed_special_count
         if special_count is None:
             special_count = self._backend.num_special_tokens_to_add(False)
+        if template is not None:
+            # Honor the graph's reservation and all boundary IDs it emits.
+            special_count = max(special_count, len(template) - copies)
         available = max_length - special_count
         if available < 0:
             raise ValueError("max_length must fit the tokenizer's special tokens")
@@ -123,15 +126,17 @@ def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
         "Sequence",
         "TemplateProcessing",
     ):
-        # The two modes of a composed processor can emit different numbers of
-        # input slots. Measure both through the backend's saved processor.
-        probe = Tokenizer(models.WordLevel({"_": 0}, unk_token="_")).encode("_")
-        copies = len(backend.post_process(probe, add_special_tokens=False))
-        processed = backend.post_process(probe)
+        # An outer stage can reset the special-token mask or repeat earlier
+        # boundary tokens. Changing the probe ID identifies only input slots.
+        probes = Tokenizer(models.WordLevel({"_": 0, "!": 1}, unk_token="_"))
+        first, second = probes.encode("_"), probes.encode("!")
+        copies = len(backend.post_process(first, add_special_tokens=False))
         input_template = tuple(
-            token if special else None
-            for token, special in zip(
-                processed.ids, processed.special_tokens_mask, strict=True
+            left if left == right else None
+            for left, right in zip(
+                backend.post_process(first).ids,
+                backend.post_process(second).ids,
+                strict=True,
             )
         )
         truncation = graph.get("truncation") or {}

@@ -23,6 +23,7 @@
 - Ship the changelog, documentation linked by the README, and native-engine diagrams in the source distribution.
 - Prefer versioned tokenizer graphs over sibling vocabularies and model files. Preserve saved Split and Replace behavior, including unknown symbols in sparse BPE vocabularies.
 - Apply serialized post-processors once and preserve repeated or empty input slots with special tokens disabled.
+- Preserve all boundary tokens emitted by composed post-processors when truncating a checkpoint batch.
 - Honor configured padding precedence, infer pad IDs for vocabulary-only WordPiece and standalone SentencePiece, and preserve fixed-width empty NumPy batches.
 - Use the graph’s fixed padding width when `padding="max_length"` has no call-time or model limit.
 - Decode SentencePiece ID rows directly from NumPy arrays or PyTorch tensors.

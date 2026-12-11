@@ -201,6 +201,52 @@ def test_serialized_truncation_uses_effective_processor_slots(tmp_path):
         ]
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("last_stage", ["bert", "template"])
+def test_composed_truncation_preserves_earlier_boundary_tokens(
+    tmp_path, side, last_stage
+):
+    bert = processors.BertProcessing(("[SEP]", 4), ("[CLS]", 3))
+    last = (
+        bert
+        if last_stage == "bert"
+        else processors.TemplateProcessing(
+            single="[SEP] $A", special_tokens=[("[SEP]", 4)]
+        )
+    )
+    reference = _write_checkpoint(tmp_path, processors.Sequence([bert, last]))
+    maximum = reference.num_special_tokens_to_add(False) + 2
+    reference.enable_truncation(maximum, direction=side)
+    # The same ID can appear as content and as inserted padding.
+    reference.enable_padding(direction=side, length=maximum, pad_id=1, pad_token="a")
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    texts = ["a b b a", "", "b", "a b"]
+    rows = reference.encode_batch(texts)
+    assert tokenizer(
+        texts, truncation=True, padding="max_length", max_length=maximum
+    ) == {
+        "input_ids": [row.ids for row in rows],
+        "attention_mask": [row.attention_mask for row in rows],
+    }
+
+
+def test_composed_repeated_template_budgets_all_boundary_tokens(tmp_path):
+    bert = processors.BertProcessing(("[SEP]", 4), ("[CLS]", 3))
+    reference = _write_checkpoint(
+        tmp_path, processors.Sequence([bert, _repeated_template()])
+    )
+    tokenizer = load(tmp_path)
+
+    special_count = len(reference.encode("").ids)
+    with pytest.raises(ValueError, match="max_length must fit"):
+        tokenizer("a b", truncation=True, max_length=special_count - 1)
+    assert tokenizer("a b", truncation=True, max_length=special_count + 2)[
+        "input_ids"
+    ] == [reference.encode("a").ids]
+
+
 @pytest.mark.parametrize("composed", [False, True])
 def test_empty_batch_validates_truncation_budget(tmp_path, composed):
     bert = processors.BertProcessing(("[SEP]", 4), ("[CLS]", 3))
