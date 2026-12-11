@@ -6,6 +6,7 @@
  * cannot hand the engine a NULL pointer or a half-initialized buffer.
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,10 +22,18 @@ static tokenicer_encoder *tc_abi_create(const char *pattern,
                                         const uint32_t *ranks,
                                         const uint32_t *token_ids, char *errbuf,
                                         size_t errcap) {
-    if (pattern == NULL || count == 0 || offsets == NULL || ranks == NULL ||
-        token_ids == NULL || (blob_length && blob == NULL)) {
+    const char *problem = NULL;
+    if (pattern == NULL) {
+        problem = "missing pre-tokenizer pattern";
+    } else if (count == 0) {
+        problem = "empty vocabulary";
+    } else if (offsets == NULL || ranks == NULL || token_ids == NULL ||
+               (blob_length && blob == NULL)) {
+        problem = "missing vocabulary buffers";
+    }
+    if (problem != NULL) {
         if (errbuf != NULL && errcap != 0) {
-            errbuf[0] = '\0';
+            snprintf(errbuf, errcap, "%s", problem);
         }
         return NULL;
     }

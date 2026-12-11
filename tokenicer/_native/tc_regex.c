@@ -53,6 +53,9 @@ tc_regex *tc_regex_create(const char *pattern, size_t length, char *errbuf,
     regex = (tc_regex *)calloc(1, sizeof(*regex));
     if (regex == NULL) {
         tc_api->free(compiled);
+        if (errbuf && errcap) {
+            snprintf(errbuf, errcap, "out of memory");
+        }
         return NULL;
     }
     regex->pattern = compiled;
