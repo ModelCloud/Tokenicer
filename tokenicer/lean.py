@@ -1069,6 +1069,32 @@ class LeanTokenizer:
             return token
         return self._lookup_token_id(token) if isinstance(token, str) else None
 
+    def _add_graph_extra_special_ids(self, graph: dict[str, Any]) -> None:
+        entries = self.config.get("extra_special_tokens")
+        if isinstance(entries, dict):
+            entries = tuple(entries.values())
+        if not isinstance(entries, (list, tuple)) or not entries:
+            return
+
+        added_tokens = graph.get("added_tokens", ())
+        configured = self.config.get("added_tokens_decoder")
+        if isinstance(configured, dict):
+            added_tokens = (*added_tokens, *configured.values())
+        declared_special = {
+            token: bool(entry.get("special"))
+            for entry in added_tokens
+            if isinstance(entry, dict)
+            and isinstance(token := _token_content(entry), str)
+        }
+        for entry in entries:
+            token = _token_content(entry)
+            if (
+                isinstance(token, str)
+                and declared_special.get(token, True)
+                and (token_id := self._lookup_token_id(token)) is not None
+            ):
+                self._special_ids.add(token_id)
+
     def _lookup_token_id(self, token: str) -> int | None:
         if not token:
             return None
@@ -1460,6 +1486,7 @@ def load(
         "spiece.model",
         "sentencepiece.bpe.model",
         "sentencepiece.model",
+        "spm.model",
     ):
         candidate_path = config_path.parent / candidate
         if candidate_path != graph_path and candidate_path.is_file():
@@ -1672,6 +1699,8 @@ def load(
         truncation_length = truncation.get("max_length")
         if type(truncation_length) is int and truncation_length >= 0:
             tokenizer._graph_truncation_length = truncation_length
+    if content is not None:
+        tokenizer._add_graph_extra_special_ids(graph)
     return tokenizer
 
 

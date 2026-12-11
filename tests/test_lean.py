@@ -149,6 +149,42 @@ def test_nonlean_graph_with_explicit_basename(tmp_path):
     assert load(path).encode("a") == [1]
 
 
+@pytest.mark.parametrize("model_type", ["wordpiece", "wordlevel"])
+@pytest.mark.parametrize("extras", [["[USER]"], {"user_token": {"content": "[USER]"}}])
+@pytest.mark.parametrize("ordinary", [None, "graph", "config"])
+def test_saved_graph_respects_configured_extra_special_tokens(
+    tmp_path, model_type, extras, ordinary
+):
+    vocab = {"[UNK]": 0, "[USER]": 1, "a": 2}
+    if model_type == "wordpiece":
+        reference = Tokenizer(models.WordPiece(vocab))
+        reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+        reference.decoder = decoders.WordPiece()
+    else:
+        reference = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    if ordinary == "graph":
+        reference.add_tokens(["[USER]"])
+    graph_path = tmp_path / "tokenizer.json"
+    reference.save(str(graph_path))
+    alternate_path = tmp_path / "export.json"
+    alternate_path.write_bytes(graph_path.read_bytes())
+    _write_sentencepiece_model(tmp_path / "spm.model", ["a"])
+    config = {"extra_special_tokens": extras}
+    if ordinary == "config":
+        config["added_tokens_decoder"] = {"1": {"content": "[USER]", "special": False}}
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps(config), encoding="utf-8")
+    if ordinary is None:
+        reference.add_special_tokens(["[USER]"])
+
+    for path in (tmp_path, graph_path, alternate_path):
+        tokenizer = load(path)
+        assert tokenizer.encode("a") == [2]
+        for skip in (True, False):
+            assert tokenizer.decode(
+                [1, 2], skip_special_tokens=skip
+            ) == reference.decode([1, 2], skip_special_tokens=skip)
+
+
 @pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32"])
 def test_serialized_checkpoint_accepts_json_with_bom(tmp_path, encoding):
     from tokenicer.local_asset import load_serialized
@@ -1763,7 +1799,13 @@ def test_split_isolated_emits_the_gaps():
 
 @pytest.mark.parametrize(
     "filename",
-    ["tokenizer.model", "spiece.model", "sentencepiece.bpe.model", "sentencepiece.model"],
+    [
+        "tokenizer.model",
+        "spiece.model",
+        "sentencepiece.bpe.model",
+        "sentencepiece.model",
+        "spm.model",
+    ],
 )
 @pytest.mark.parametrize("model_type", [1, 2], ids=["unigram", "bpe"])
 def test_load_sentencepiece_only_directory(tmp_path, filename, model_type):
