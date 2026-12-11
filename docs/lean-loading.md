@@ -43,6 +43,9 @@ named by `pad_token`. The attention mask marks inserted padding with zeros.
   CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls
   normalization, including Han character splitting through `handle_chinese_chars`.
   WordPiece graphs with other normalizers use the serialized backend.
+  Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
+  the continuation prefix on the first decoded token. The processor builds its
+  ID-to-token lookup once when it loads the vocabulary.
 - SentencePiece BPE and unigram models loaded from `tokenizer.model`
   (Llama-2, Mistral, TinyLlama, Gemma, T5, BART, XLM-R, and compatible
   checkpoints). Unigram ids are remapped onto the `tokenizer.json`

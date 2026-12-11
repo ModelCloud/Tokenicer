@@ -110,7 +110,7 @@ def test_lean_load_wordpiece_checkpoint(tmp_path):
     assert tokenizer.encode("Hello world!") == [2, 4, 5, 7, 3]
     assert tokenizer.encode("Hello world!", special_tokens=False) == [4, 5, 7]
     assert tokenizer.encode("playing") == [2, 8, 6, 3]
-    assert tokenizer.decode([2, 4, 5, 7, 3]) == "hello world!"
+    assert tokenizer.decode([2, 4, 5, 7, 3], skip_special_tokens=True) == "hello world!"
 
 
 @pytest.mark.parametrize(
@@ -288,6 +288,37 @@ def test_lean_ignores_merge_missing_from_vocabulary(tmp_path):
     (tmp_path / "tokenizer_config.json").write_text("{}")
     tokenizer = load(tmp_path)
     assert tokenizer.encode("ab", special_tokens=False) == [0, 1]
+
+
+@pytest.mark.parametrize(
+    ("tokens", "skip_special_tokens"),
+    [
+        (["[CLS]", "play", "##ing", "<extra>"], False),
+        (["[CLS]", "play", "##ing", "<extra>"], True),
+        (["##ing"], False),
+        (["[CLS]", "##ing"], True),
+        (["play", "##ing"], False),
+    ],
+)
+def test_wordpiece_decode_matches_serialized_graph(
+    tmp_path, tokens, skip_special_tokens
+):
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+
+    vocab = {"[UNK]": 0, "[CLS]": 1, "play": 2, "##ing": 3}
+    reference = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
+    reference.add_special_tokens(["[CLS]", "<extra>"])
+
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    tokenizer = load(path)
+    ids = [reference.token_to_id(token) for token in tokens]
+
+    assert tokenizer.decode(ids, skip_special_tokens=skip_special_tokens) == (
+        reference.decode(ids, skip_special_tokens=skip_special_tokens)
+    )
 
 
 def test_wordpiece_decode_matches_reference_cleanup():
