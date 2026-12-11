@@ -2261,6 +2261,53 @@ def test_partial_bytelevel_bpe_skips_missing_symbols(tmp_path):
     assert tokenizer(texts)["input_ids"] == [row.ids for row in reference.encode_batch(texts)]
 
 
+@pytest.mark.parametrize("jit", [False, True])
+def test_versionless_standalone_split_bpe_retries_missing_symbols(
+    tmp_path, monkeypatch, jit
+):
+    from tokenicer.engines import tiktoken
+    from tokenicer.engines.config import EngineConfig
+
+    if not jit:
+        native = tiktoken.native
+        kernels = tiktoken.kernels
+        monkeypatch.setattr(
+            tiktoken, "native", lambda config: native(EngineConfig(jit=False))
+        )
+        monkeypatch.setattr(
+            tiktoken, "kernels", lambda config: kernels(EngineConfig(jit=False))
+        )
+
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1, "ab": 2}, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.Split(Regex(r".+"), behavior="isolated")
+    reference.decoder = decoders.ByteLevel()
+    graph = json.loads(reference.to_str())
+    graph.pop("version")
+    path = tmp_path / "tokenizer.json"
+    path.write_text(json.dumps(graph), encoding="utf-8")
+    reference = Tokenizer.from_file(str(path))
+
+    tokenizer = load(path)
+
+    def unexpected_saved_encode(*args):
+        pytest.fail("known symbols should use the lean path")
+
+    known = ["ab", "", "ab"]
+    with monkeypatch.context() as isolated:
+        isolated.setattr(
+            "tokenicer.lean._UnicodeContent.encode", unexpected_saved_encode
+        )
+        assert tokenizer(known)["input_ids"] == [
+            row.ids for row in reference.encode_batch(known)
+        ]
+
+    texts = ["ab", "axb", "aβb", "a\u0301b", "猫", "😀", ""]
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    assert tokenizer(texts)["input_ids"] == expected
+    assert [tokenizer.encode(text) for text in texts] == expected
+    assert pickle.loads(pickle.dumps(tokenizer))(texts)["input_ids"] == expected
+
+
 def test_standalone_split_bpe_preserves_unicode_model_tokens(tmp_path):
     reference = Tokenizer(models.BPE({"é": 0}, []))
     reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
