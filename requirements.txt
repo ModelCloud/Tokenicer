@@ -1,5 +1,3 @@
-tokenizers>=0.23.1,<0.24; python_version < "3.14"
-tokenizers>=0.23.3,<0.24; python_version >= "3.14"
 pypcre>=0.8.0
 Cython>=3.3.2,<4
 setuptools>=84.2.1,<85

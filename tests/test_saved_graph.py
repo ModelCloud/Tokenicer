@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+from tokenizers import AddedToken, Regex, Tokenizer, decoders, models, pre_tokenizers
+
+from tokenicer import load
+from tokenicer.lean import _bytes_to_unicode
+
+
+@pytest.mark.parametrize(
+    "pre_tokenizer", [pre_tokenizers.FixedLength(3), pre_tokenizers.UnicodeScripts()]
+)
+def test_saved_graph_preserves_word_boundaries(tmp_path, pre_tokenizer):
+    words = ["one", "two", "世界", "or ", "かな"]
+    reference = Tokenizer(
+        models.WordLevel(
+            {piece: i for i, piece in enumerate(["[UNK]", *words])}, "[UNK]"
+        )
+    )
+    reference.pre_tokenizer = pre_tokenizer
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+    for text in ("onetwo", "one世界", "or かな", "  世界🦊", "one𐐀 two"):
+        assert actual.encode(text) == reference.encode(text).ids
+
+
+def test_saved_ctc_decodes_repeated_and_padding_tokens(tmp_path):
+    reference = Tokenizer(
+        models.WordLevel({"[UNK]": 0, "<pad>": 1, "|": 2, "a": 3, "b": 4}, "[UNK]")
+    )
+    reference.decoder = decoders.CTC()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+    ids = [1, 3, 3, 1, 3, 2, 2, 4, 4]
+    assert actual.decode(ids) == reference.decode(ids) == "aa b"
+
+
+def test_saved_unigram_keeps_double_precision_scores(tmp_path):
+    reference = Tokenizer(
+        models.Unigram(
+            [("<unk>", -12), ("a", -1.0), ("b", -1.0), ("ab", -2.00000001)], unk_id=0
+        )
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    assert load(tmp_path).encode("ab") == reference.encode("ab").ids == [1, 2]
+
+
+def test_saved_split_supports_nested_positive_character_classes(tmp_path):
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(
+                Regex(r" ?[^(\s|[.,!?…。，、।۔،])]+"), behavior="removed"
+            ),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+    for text in ("one, two!", " x (世界)۔۔۔", "  🙂\t"):
+        assert actual.encode(text) == reference.encode(text).ids
+
+
+def test_saved_added_tokens_scale_past_regex_size_limit(tmp_path):
+    reference = Tokenizer(models.WordLevel({"[UNK]": 0}, "[UNK]"))
+    reference.add_special_tokens(
+        [AddedToken(f"<shared_prefix_{i:05d}>", normalized=False) for i in range(8000)]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+    text = "<shared_prefix_07999><shared_prefix_00010>"
+    assert actual.encode(text) == reference.encode(text).ids == [8000, 11]
+    assert actual.decode([8000, 11], skip_special_tokens=True) == ""

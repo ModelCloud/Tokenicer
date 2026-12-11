@@ -187,8 +187,8 @@ models or hide the divergence.
 ## 8. Consume Hugging Face files, never its API
 
 **Contract.** Tokenicer reads `tokenizer.json`, `tokenizer.model`,
-`vocab.txt`, `spiece.model`, and `tokenizer_config.json` directly. The lean
-path never imports `transformers` or `tokenizers`, and the public API never
+`vocab.txt`, `spiece.model`, and `tokenizer_config.json` directly. The runtime
+never imports `transformers` or `tokenizers`, and the public API never
 exposes their object model.
 
 **Why.** Those frameworks are heavy, version-sensitive, and their tokenizer
@@ -199,9 +199,9 @@ loader fast and predictable.
 
 - `tokenicer/lean.py` imports only the standard library and Tokenicer's own
   engines.
-- The serialized fallback in `tokenicer/local_asset.py` is the only place a
-  framework runtime may appear. It handles serialized model types or graph
-  features the lean engines do not implement and is internal to the loader.
+- The internal serialized graph engine handles model types and graph
+  features outside the lean fast paths. Use Hugging Face Tokenizers in tests
+  and benchmarks to check parity.
 - The public surface stays small: `load()`, `encode`/`decode`, the batch call,
   chat rendering, and the config objects. No `from_pretrained`, no
   `PreTrainedTokenizerBase`, no framework object in a signature.

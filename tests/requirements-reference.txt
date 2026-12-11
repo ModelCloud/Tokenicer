@@ -1,0 +1,2 @@
+tokenizers>=0.23.1,<0.24; python_version < "3.14"
+tokenizers>=0.23.3,<0.24; python_version >= "3.14"

@@ -5,7 +5,7 @@
 This module reads the checkpoint's own ``tokenizer.json``, ``tokenizer.model``,
 and ``tokenizer_config.json``.  It never calls ``from_pretrained``; encoding
 and decoding go through Tokenicer's engines.  The legacy Qwen2/Dream
-``vocab.json`` + ``merges.txt`` layout is delegated to the serialized runtime.
+``vocab.json`` + ``merges.txt`` layout runs through the local graph engine.
 """
 
 from __future__ import annotations
@@ -1722,7 +1722,7 @@ def load(
     else:
         # A serialized graph whose model type the lean engines do not
         # implement (for example WordLevel).  Fall back to the graph backend,
-        # which reads the same file with the ``tokenizers`` runtime.
+        # which executes the checkpoint's saved stages directly.
         backend = _load_serialized_content(graph, content)
         normalizer = None
     if (

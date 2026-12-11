@@ -104,8 +104,8 @@ test in the same change. A contract without a test is a comment.
 
 - `tokenicer/lean.py` imports only the standard library and Tokenicer's own
   engines.
-- The serialized fallback in `tokenicer/local_asset.py` is the only place a
-  framework runtime may appear, and it is not a public loader.
+- The internal serialized graph engine handles stages outside the lean fast
+  paths. Runtime code never imports Hugging Face Tokenizers.
 - The public surface stays small: `load()`, `encode`/`decode`, the batch call,
   chat rendering, and the config objects. No `from_pretrained`, no
   `PreTrainedTokenizerBase`, no framework object in a signature.

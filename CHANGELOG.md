@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Run saved tokenizer graphs and legacy Qwen2 and Dream assets through TokeNicer's own engines. Remove Hugging Face Tokenizers from the installation and runtime.
+
 ## 0.1.1
 
 - Grow the native BPE piece cache under pressure and retain warm entries across batches of medium and large documents.

@@ -72,7 +72,7 @@ jobs:
 
       - name: install requirements
         run: |
-          uv pip install parameterized pytest pytest-xdist protobuf jinja2 -U
+          uv pip install parameterized pytest pytest-xdist protobuf jinja2 -r tests/requirements-reference.txt -U
 
       - name: Install
         run: uv pip install .

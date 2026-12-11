@@ -13,16 +13,13 @@ TokeNicer is a standalone tokenizer for LLM training and inference. It reads a c
 ## Install
 
 Tokenicer requires CPython 3.10 or newer. Use CPython 3.14 for free-threaded installs.
-On Apple silicon, standard installs on free-threaded CPython 3.13 or 3.15 currently fail when building dependencies.
 A clean PyPI install may compile the PyPcre dependency, which requires a compatible C compiler and Python development headers. Tokenicer uses those tools for its own native engines on first use and falls back to Python if its native extensions cannot build or load.
-
-On Python 3.14 and newer, Tokenicer requires `tokenizers` 0.23.3 or a later 0.23 release for free-threaded wheel compatibility.
 
 ```sh
 pip install tokenicer
 ```
 
-The base install covers checkpoint loading, the native SentencePiece and BPE engines, and chat-template rendering through Tokenicer's own engine. It installs PyPcre for regex matching, Cython and setuptools for the native build path, and `tokenizers` for the serialized-checkpoint fallback. Disabling JIT skips Tokenicer's compilation while using the same installed Python dependencies.
+The base install covers checkpoint loading, the native SentencePiece and BPE engines, and chat-template rendering. TokeNicer runs saved checkpoint graphs through its own engines. The base install includes PyPcre for regex matching and Cython and setuptools for the native build path. Hugging Face Tokenizers is used in development tests and benchmarks as a reference.
 
 ## Load and tokenize a batch
 
@@ -116,8 +113,8 @@ ids = tokenizer.encode("Hello", special_tokens=True)
 text = tokenizer.decode(ids, skip_special_tokens=True)
 ```
 
-A graph whose model type the lean engines do not implement is read with the
-`tokenizers` runtime. Local SentencePiece and BPE loaders are available from
+TokeNicer runs saved BPE, WordPiece, Unigram, and WordLevel graphs directly.
+Local SentencePiece and BPE loaders are available from
 `tokenicer.local_asset`.
 
 ## Attributions and citations
