@@ -1,4 +1,4 @@
-![TokeNicer — a nicer tokenizer](docs/assets/tokenicer-banner.webp)
+![TokeNicer — a nicer tokenizer](https://raw.githubusercontent.com/ModelCloud/Tokenicer/main/docs/assets/tokenicer-banner.webp)
 
 <p align="center">
   <a href="https://github.com/ModelCloud/Tokenicer/releases"><img src="https://img.shields.io/github/release/ModelCloud/Tokenicer.svg" alt="GitHub release"></a>
@@ -68,7 +68,7 @@ which installers build into a pure-Python wheel.
   1M-character encode, and roughly 2x faster than Rust `tokenizers` 1.0rc at
   1M-token decode. It scales across cores in batch mode.
 
-See [the native engine design, memory-safety notes, and algorithm credits](docs/native-engine.md).
+See [the native engine design, memory-safety notes, and algorithm credits](https://github.com/ModelCloud/Tokenicer/blob/main/docs/native-engine.md).
 
 ## Checkpoint loading
 
@@ -86,16 +86,16 @@ batch = tokenizer(["Hello", "How are you?"], padding=True)
 
 Byte-level BPE (Qwen, Llama-3, DeepSeek, GPT-2) and SentencePiece BPE/unigram
 models are supported, with special tokens, padding, truncation, and chat
-templates. See [checkpoint loading](docs/lean-loading.md).
+templates. See [checkpoint loading](https://github.com/ModelCloud/Tokenicer/blob/main/docs/lean-loading.md).
 
 ## Documentation
 
-- [Tokenizer engines, configuration, and batch processing](docs/tokenizer-engines.md)
-- [Native GIL-free BPE engine](docs/native-engine.md)
-- [C ABI for other extensions](docs/c-abi.md)
-- [Checkpoint loading](docs/lean-loading.md)
-- [Contracts: ABI reachability, GIL=0, memory safety, accuracy](docs/contracts.md)
-- [Changelog](CHANGELOG.md) and [published releases](https://github.com/ModelCloud/Tokenicer/releases)
+- [Tokenizer engines, configuration, and batch processing](https://github.com/ModelCloud/Tokenicer/blob/main/docs/tokenizer-engines.md)
+- [Native GIL-free BPE engine](https://github.com/ModelCloud/Tokenicer/blob/main/docs/native-engine.md)
+- [C ABI for other extensions](https://github.com/ModelCloud/Tokenicer/blob/main/docs/c-abi.md)
+- [Checkpoint loading](https://github.com/ModelCloud/Tokenicer/blob/main/docs/lean-loading.md)
+- [Contracts: ABI reachability, GIL=0, memory safety, accuracy](https://github.com/ModelCloud/Tokenicer/blob/main/docs/contracts.md)
+- [Changelog](https://github.com/ModelCloud/Tokenicer/blob/main/CHANGELOG.md) and [published releases](https://github.com/ModelCloud/Tokenicer/releases)
 
 ## Load a serialized tokenizer graph
 
@@ -151,7 +151,7 @@ Taku Kudo and John Richardson presented SentencePiece at EMNLP 2018. TokeNicer f
 
 ### tiktoken
 
-OpenAI, Shantanu Jain, and the tiktoken contributors developed the original tokenizer. TokeNicer follows its byte-level BPE encoding, merge ranks, and special-token behavior. The software citation below credits the names in the upstream copyright notice. [Original implementation](https://github.com/openai/tiktoken) · [Upstream notice](LICENSE-tiktoken)
+OpenAI, Shantanu Jain, and the tiktoken contributors developed the original tokenizer. TokeNicer follows its byte-level BPE encoding, merge ranks, and special-token behavior. The software citation below credits the names in the upstream copyright notice. [Original implementation](https://github.com/openai/tiktoken) · [Upstream notice](https://github.com/ModelCloud/Tokenicer/blob/main/LICENSE-tiktoken)
 
 ```bibtex
 @misc{openai2022tiktoken,
@@ -166,7 +166,7 @@ OpenAI, Shantanu Jain, and the tiktoken contributors developed the original toke
 
 TokeNicer's native engine is an independent implementation. These works
 informed its design. The full list, including the GB/s engineering projects,
-is in [docs/native-engine.md](docs/native-engine.md#algorithm-credits).
+is in [docs/native-engine.md](https://github.com/ModelCloud/Tokenicer/blob/main/docs/native-engine.md#algorithm-credits).
 
 ```bibtex
 @inproceedings{kudo-richardson-2018-sentencepiece,
