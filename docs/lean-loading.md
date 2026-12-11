@@ -41,7 +41,9 @@ named by `pad_token`. The attention mask marks inserted padding with zeros.
 
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
   DeepSeek, GPT-2, and compatible checkpoints). A standalone ByteLevel
-  pre-tokenizer honors its saved `add_prefix_space` setting.
+  pre-tokenizer honors its saved `add_prefix_space` setting. BPE graphs with
+  `ignore_merges` disabled require a declared merge to encode a multi-byte
+  vocabulary entry. All vocabulary entries remain available for decoding.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
   CamemBERT, ERNIE, BigBird, and compatible checkpoints). The graph controls
@@ -56,7 +58,8 @@ named by `pad_token`. The attention mask marks inserted padding with zeros.
   vocabulary when the checkpoint ships both, so ids match the serialized
   tokenizer exactly.
 - `TemplateProcessing` and `RobertaProcessing` post-processors, including
-  `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`.
+  `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`. A template
+  uses its declared token ID lists, including IDs outside the model vocabulary.
 - NFC/NFKC/NFD/NFKD, lowercase, strip, prepend, and simple replace
   normalizers. Strip honors the checkpoint’s left and right flags.
 - Added and special tokens, padding, truncation, and chat templates through

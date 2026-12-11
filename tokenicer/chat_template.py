@@ -285,7 +285,12 @@ def _lex(source):
             scan = end
             while scan > start and source[scan - 1] in " \t":
                 scan -= 1
-            if scan == start or source[scan - 1] == "\n":
+            if scan > start:
+                # ``lstrip_blocks`` only removes spaces that follow a newline.
+                if source[scan - 1] == "\n":
+                    end = scan
+            elif start == 0 or source[start - 1] == "\n":
+                # The whole text run is spaces/tabs and it starts a line.
                 end = scan
         if end > start:
             tokens.append(("text", source[start:end]))
@@ -1512,18 +1517,37 @@ def _compile_block(nodes):
     return steps
 
 
+def parse(source):
+    """Parse a chat template into its AST without compiling it.
+
+    The AST is a tuple tree.  It is exposed so a caller can inspect a template
+    statically, for example at a checkpoint trust boundary, without rendering
+    it.
+    """
+    if type(source) is not str:
+        raise TypeError("template source must be str")
+    parser = _Parser(_lex(source))
+    nodes = parser.block(set())
+    if parser.peek()[0] != "eof":
+        raise Unsupported("unexpected trailing tokens")
+    return nodes
+
+
+def renderer_fingerprint():
+    """Return a stable digest of this renderer's source for cache keys."""
+    import hashlib
+    from pathlib import Path
+
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
 class Template:
     """A compiled chat template.  Immutable after construction."""
 
     __slots__ = ("copies", "steps")
 
     def __init__(self, source):
-        if type(source) is not str:
-            raise TypeError("template source must be str")
-        parser = _Parser(_lex(source))
-        nodes = parser.block(set())
-        if parser.peek()[0] != "eof":
-            raise Unsupported("unexpected trailing tokens")
+        nodes = parse(source)
         self.steps = _compile_block(nodes)
         # A template can only mutate caller data through ``{% set x.attr = ... %}``.
         # Copy the context only in that case; otherwise validate it in place.
@@ -1540,4 +1564,4 @@ class Template:
         return "".join(out)
 
 
-__all__ = ["Template", "TemplateError", "Unsupported"]
+__all__ = ["Template", "TemplateError", "Unsupported", "parse", "renderer_fingerprint"]

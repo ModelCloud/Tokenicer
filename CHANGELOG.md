@@ -2,8 +2,9 @@
 
 ## 0.0.31 (unreleased)
 
+- Accept compiler arguments in `CC` for native JIT builds and fall back to the normal build when a testing override has an unsupported extension filename.
 - Honor the saved left and right flags on Strip normalizers.
-
+- Expose `tokenicer.chat_template.parse(source)` for static template inspection and `renderer_fingerprint()` for cache keys. Fix `lstrip_blocks` stripping a space before a mid-line block tag.
 - Resolve configured special token IDs from explicit IDs or checkpoint token names. Honor `max_length` when the lean batch call uses `padding="max_length"`.
 - Honor the batch thread limit even after a wider batch warms the native pool. Automatic native BPE fan-out stays within the default physical-core budget of up to eight threads.
 
@@ -21,9 +22,11 @@
 - Add a reproducible small/medium/large speedup chart (`benchmarks/plot_speedup.py`) and refresh the encode/decode tables with raw milliseconds, decimal GB/s, `x` speedup, and percentage time reduction against tiktoken and Rust `tokenizers` 1.0rc.
 - Fix a native-encoder memory-safety bug: a vocabulary id of `UINT32_MAX` wrapped the decode-table size to zero and then wrote past the empty allocation (a segfault reachable from a crafted `tokenizer.json`). The encoder now rejects ids that do not fit the table.
 - Fix `tokenicer.load()` crashing on `*_token_id: null` in `tokenizer_config.json`, on a BPE merge whose result is absent from the vocabulary, and on inline `chat_template` strings (it now compiles the Jinja source stored in the config instead of requiring a `.jinja` path).
+- Read the explicit token ID lists in serialized `TemplateProcessing` declarations, including tokens outside the model vocabulary.
 - Reserve room for checkpoint template tokens when truncating lean batches, preserving required separators and other boundary tokens.
 - Fix `encode_single_token()` returning the merge rank instead of the emitted token id when the two differ, and WordPiece decode missing the reference `n't` / `'m` / `'s` / `'ve` / `'re` cleanup.
 - Allow `load()` to open checkpoint directories containing only a supported SentencePiece model file.
+- Stop inventing BPE merges for vocabulary-only entries in checkpoints that use the declared merge list. These entries remain decodable.
 - Prefer the SentencePiece engine when `byte_fallback` is set and a `tokenizer.model` exists, so Gemma/GRMR-style checkpoints load instead of raising a missing-byte `KeyError`.
 - Translate Rust `\uXXXX`, `\u{...}` and `\UXXXXXXXX` escapes for PCRE2, so checkpoints such as K2-Horizon load.
 - Honor the saved `add_prefix_space` setting on standalone ByteLevel pre-tokenizers.
@@ -58,6 +61,7 @@
 - PyPcre ABI 2 also caches up to four per-thread match states keyed by pattern id, so a thread serving several tokenizers no longer rebuilds match data and JIT stacks on every pattern switch.
 - Skip normalization for WordPiece graphs without a normalizer, respect the BERT normalizer’s Han character setting, and use the serialized backend for other normalizers.
 - Reuse the WordPiece decode lookup across calls, retain special tokens by default, and preserve the continuation prefix on the first decoded token.
+- **Breaking:** SentencePiece metadata accessors now raise `IndexError` for out-of-range token IDs, including negative IDs.
 
 ## 0.0.29 (unreleased)
 

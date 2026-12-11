@@ -7,7 +7,14 @@ import subprocess
 import sys
 
 import pytest
-from tokenizers import Tokenizer, models, normalizers, pre_tokenizers, processors
+from tokenizers import (
+    Tokenizer,
+    decoders,
+    models,
+    normalizers,
+    pre_tokenizers,
+    processors,
+)
 
 from tokenicer.lean import load
 
@@ -256,6 +263,39 @@ def test_standalone_bytelevel_respects_prefix_space(tmp_path, add_prefix_space, 
     assert tokenizer(texts)["input_ids"] == expected
 
 
+@pytest.mark.parametrize("model_type", ["bpe", "wordpiece"])
+def test_template_uses_declared_special_ids_outside_model_vocab(tmp_path, model_type):
+    if model_type == "bpe":
+        reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+        reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    else:
+        reference = Tokenizer(models.WordPiece({"[UNK]": 0, "a": 1}, unk_token="[UNK]"))
+        reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.add_special_tokens(["<s>", "<x>", "</s>"])
+    bos = reference.token_to_id("<s>")
+    extra = reference.token_to_id("<x>")
+    eos = reference.token_to_id("</s>")
+    reference.post_processor = processors.TemplateProcessing(
+        single="<start> $A </s>",
+        special_tokens=[
+            {"id": "<start>", "ids": [bos, extra], "tokens": ["<s>", "<x>"]},
+            ("</s>", eos),
+        ],
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("a") == reference.encode("a").ids
+    assert (
+        tokenizer.encode("a", special_tokens=False)
+        == reference.encode("a", add_special_tokens=False).ids
+    )
+    reference.enable_truncation(3)
+    assert tokenizer(["a"], truncation=True, max_length=3)["input_ids"] == [
+        reference.encode("a").ids
+    ]
+
+
 def test_lean_null_special_token_ids_do_not_crash(tmp_path):
     _write_checkpoint(tmp_path)
     (tmp_path / "tokenizer_config.json").write_text(
@@ -316,6 +356,23 @@ def test_load_chat_template_renders_a_local_file(tmp_path):
     assert template.render(
         [{"role": "user", "content": "hi"}], add_generation_prompt=True
     ) == "hi<assistant>"
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_bpe_vocab_entry_without_merge_is_decode_only(tmp_path, monkeypatch, fallback):
+    if fallback:
+        monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
+
+    vocab = {"a": 0, "b": 1, "Ġ": 2, "Ġa": 3, "ab": 4}
+    reference = Tokenizer(models.BPE(vocab, [("Ġ", "a")]))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    for text in ("ab", "aba", " ab", "a ab"):
+        assert tokenizer.encode(text) == reference.encode(text).ids
+    assert tokenizer.decode([3, 4]) == reference.decode([3, 4])
 
 
 def test_lean_ignores_merge_missing_from_vocabulary(tmp_path):
@@ -391,11 +448,14 @@ def test_encode_single_token_returns_emitted_id():
         "mapped",
         pat_str=r"\S+",
         mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2},
-        token_ids={b"a": 10, b"b": 11, b"ab": 12},
+        token_ids={b"a": 10, b"b": 11, b"ab": 12, b"ba": 13},
         special_tokens={},
     )
     assert encoding.encode_single_token("ab") == 12
     assert encoding.encode_single_piece("ab") == [12]
+    assert encoding.encode_single_token("ba") == 13
+    assert encoding.encode_single_piece("ba") == [11, 10]
+    assert encoding.token_byte_values() == [b"a", b"ab", b"b", b"ba"]
 
 
 def test_nested_character_class_is_flattened():

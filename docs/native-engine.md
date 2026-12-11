@@ -15,6 +15,13 @@ capsule and the `pcre/include/pypcre_abi.h` header the engine consumes. If the
 JIT build fails for another reason (no compiler, unsupported platform),
 Tokenicer falls back to the compiled Cython kernels.
 
+The native JIT compiler honors `CC` with shell-style quoting and arguments,
+such as `CC="cc -pipe"` or `CC="ccache clang"`. The build starts the command
+directly. For sanitizer testing, `TOKENICER_NATIVE_MODULE` can point to a
+prebuilt `_toknicer` extension. If the extension filename is unsupported or
+the module fails to load, Tokenicer logs a warning and tries the usual JIT
+build.
+
 ## Design
 
 | Layer | File | Responsibility |
@@ -74,6 +81,13 @@ repeated batches never create threads. The pool grows only when a caller asks
 for a larger fan-out than it has seen before.
 
 ### Performance
+
+The tables and charts in this document retain the original benchmark runs.
+The current scripts measure actual UTF-8 bytes outside the timed region.
+Single-document encode timings also use the same pre-normalized input for
+all engines. The original tiktoken single-document timings included NFC
+normalization, and the original encode and concurrency throughput figures
+used character counts.
 
 Measured on the Tokenicer corpus (12,305 documents, ~1 MB, Qwen vocabulary)
 with the Qwen pre-tokenization pattern, one core:
@@ -297,9 +311,9 @@ documents per worker so each thread-local piece cache stays warm.
 
 ### Concurrent requests
 
-Each request encodes a 64 KiB batch (16 x 4 KiB documents) on one thread; the
+Each request processes 16 documents of up to 4,096 characters on one thread. The
 outer concurrency provides the parallelism. This avoids multiplying internal
-thread pools. Throughput in MB/s, best of six invocations per level on a
+thread pools. Original throughput in million characters per second, best of six invocations per level on a
 shared 32-CPU host:
 
 | Concurrency | Tokenicer encode | HF Rust encode | Tokenicer decode | HF Rust decode |

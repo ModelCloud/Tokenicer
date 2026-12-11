@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -42,13 +43,14 @@ def _pypcre_include() -> Path:
     return include
 
 
-def _compiler() -> str:
-    return os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or "cc"
+def _compiler() -> list[str]:
+    configured = shlex.split(os.environ.get("CC", ""))
+    return configured or [shutil.which("cc") or shutil.which("gcc") or "cc"]
 
 
 def _command(output: Path) -> list[str]:
     command = [
-        _compiler(),
+        *_compiler(),
         "-O3",
         "-fPIC",
         "-shared",

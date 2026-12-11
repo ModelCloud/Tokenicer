@@ -160,6 +160,8 @@ def native(config: EngineConfig):
                 spec = importlib.util.spec_from_file_location(
                     "tokenicer._toknicer", external
                 )
+                if spec is None or spec.loader is None:
+                    raise ImportError(f"unsupported extension filename: {external}")
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 _native_backend = module
