@@ -1377,6 +1377,19 @@ def _local_files(path: str | os.PathLike[str]) -> Path:
     return root
 
 
+def _declared_versioned_graph(directory: Path, filenames: Any) -> Path | None:
+    if not isinstance(filenames, list):
+        return None
+    candidates = {
+        path
+        for filename in filenames
+        if isinstance(filename, str)
+        and pcre.fullmatch(r"tokenizer\.[0-9]+(?:\.[0-9]+)*\.json", filename)
+        and (path := directory / filename).is_file()
+    }
+    return candidates.pop() if len(candidates) == 1 else None
+
+
 def _sentencepiece_checkpoint(
     model_file: Path, config: dict[str, Any], runtime: RuntimeConfig
 ) -> SentencePieceProcessor | _SerializedTokenizer:
@@ -1459,22 +1472,28 @@ def load(
     ordinary added tokens also use that backend for content tokenization.
     """
     root = _local_files(path)
-    graph_path = root / "tokenizer.json" if root.is_dir() else root
-    config_path = (
-        root / "tokenizer_config.json"
-        if root.is_dir()
-        else root.with_name("tokenizer_config.json")
-    )
+    is_directory = root.is_dir()
+    checkpoint = root if is_directory else root.parent
+    graph_path = checkpoint / "tokenizer.json" if is_directory else root
+    config_path = checkpoint / "tokenizer_config.json"
     config = {}
     if config_path.is_file():
         config = _parse_json_object(config_path.read_bytes(), config_path)
-    vocab_file = root / "vocab.txt" if root.is_dir() else None
+    graph_exists = graph_path.is_file()
+    if is_directory and not graph_exists:
+        versioned = _declared_versioned_graph(
+            checkpoint, config.get("fast_tokenizer_files")
+        )
+        if versioned is not None:
+            graph_path = versioned
+            graph_exists = True
+    vocab_file = root / "vocab.txt" if is_directory else None
     if vocab_file is not None and not vocab_file.is_file():
         vocab_file = None
     legacy_qwen = False
     if (
-        root.is_dir()
-        and not graph_path.is_file()
+        is_directory
+        and not graph_exists
         and config.get("tokenizer_class") in _QWEN_BPE_TOKENIZER_CLASSES
     ):
         qwen_vocab = root / "vocab.json"
@@ -1493,7 +1512,7 @@ def load(
             model_file = candidate_path
             break
     if (
-        not graph_path.is_file()
+        not graph_exists
         and not legacy_qwen
         and model_file is None
         and vocab_file is None
@@ -1501,7 +1520,7 @@ def load(
         raise ValueError(
             f"Tokenicer: {path!r} is not a checkpoint directory or a tokenizer graph file"
         )
-    content = graph_path.read_bytes() if graph_path.is_file() else None
+    content = graph_path.read_bytes() if graph_exists else None
     prefer_wordpiece = (
         content is None
         and vocab_file is not None
@@ -1521,7 +1540,7 @@ def load(
             model_type = "Unigram"
     if model_type is None and (graph.get("decoder") or {}).get("type") == "WordPiece":
         model_type = "WordPiece"
-    label = name or (root.parent.name if root.is_file() else root.name)
+    label = name or (root.name if is_directory else checkpoint.name)
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
     json_vocab = _json_vocab(graph)
     special_ids = _special_tokens(graph, config).values()
