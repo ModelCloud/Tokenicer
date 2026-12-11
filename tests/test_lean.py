@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 import pytest
-from tokenizers import Tokenizer, models, normalizers, pre_tokenizers
+from tokenizers import Tokenizer, models, normalizers, pre_tokenizers, processors
 
 from tokenicer.lean import load
 
@@ -173,7 +173,7 @@ def test_lean_resolves_named_bpe_boundary_tokens(tmp_path, monkeypatch):
 def test_wordpiece_checkpoint_normalization_matches_serialized_graph(
     tmp_path, normalizer_kind, text
 ):
-    from tokenizers import Tokenizer, models, normalizers, pre_tokenizers
+    from tokenizers import Tokenizer, models, normalizers, pre_tokenizers, processors
 
     vocab = {
         "[UNK]": 0,
@@ -200,6 +200,30 @@ def test_wordpiece_checkpoint_normalization_matches_serialized_graph(
     tokenizer = load(path)
 
     assert tokenizer.encode(text) == reference.encode(text).ids
+
+
+@pytest.mark.parametrize("max_length", [1, 2, 3, 5])
+def test_lean_truncation_preserves_wordpiece_template(tmp_path, max_length):
+    vocab = {"[UNK]": 0, "[PAD]": 1, "[CLS]": 2, "[SEP]": 3, "hi": 4}
+    reference = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
+    reference.normalizer = normalizers.BertNormalizer()
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.post_processor = processors.TemplateProcessing(
+        single="[CLS] $A [SEP]",
+        special_tokens=[("[CLS]", 2), ("[SEP]", 3)],
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    texts = ["hi hi hi", "hi"]
+    tokenizer = load(tmp_path)
+    if max_length < 2:
+        with pytest.raises(ValueError, match="max_length must fit"):
+            tokenizer(texts, truncation=True, max_length=max_length)
+        return
+    reference.enable_truncation(max_length)
+    expected = reference.encode_batch(texts)
+    result = tokenizer(texts, truncation=True, max_length=max_length)
+    assert result["input_ids"] == [item.ids for item in expected]
+    assert result["attention_mask"] == [item.attention_mask for item in expected]
 
 
 def test_lean_load_accepts_a_tokenizer_json_file(tmp_path):
