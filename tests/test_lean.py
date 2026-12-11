@@ -256,6 +256,39 @@ def test_standalone_bytelevel_respects_prefix_space(tmp_path, add_prefix_space, 
     assert tokenizer(texts)["input_ids"] == expected
 
 
+@pytest.mark.parametrize("model_type", ["bpe", "wordpiece"])
+def test_template_uses_declared_special_ids_outside_model_vocab(tmp_path, model_type):
+    if model_type == "bpe":
+        reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+        reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    else:
+        reference = Tokenizer(models.WordPiece({"[UNK]": 0, "a": 1}, unk_token="[UNK]"))
+        reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.add_special_tokens(["<s>", "<x>", "</s>"])
+    bos = reference.token_to_id("<s>")
+    extra = reference.token_to_id("<x>")
+    eos = reference.token_to_id("</s>")
+    reference.post_processor = processors.TemplateProcessing(
+        single="<start> $A </s>",
+        special_tokens=[
+            {"id": "<start>", "ids": [bos, extra], "tokens": ["<s>", "<x>"]},
+            ("</s>", eos),
+        ],
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("a") == reference.encode("a").ids
+    assert (
+        tokenizer.encode("a", special_tokens=False)
+        == reference.encode("a", add_special_tokens=False).ids
+    )
+    reference.enable_truncation(3)
+    assert tokenizer(["a"], truncation=True, max_length=3)["input_ids"] == [
+        reference.encode("a").ids
+    ]
+
+
 def test_lean_null_special_token_ids_do_not_crash(tmp_path):
     _write_checkpoint(tmp_path)
     (tmp_path / "tokenizer_config.json").write_text(
