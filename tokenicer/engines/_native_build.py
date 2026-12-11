@@ -75,7 +75,8 @@ def _command(output: Path) -> list[str]:
         threading_suffix = "t" if sysconfig.get_config_var("Py_GIL_DISABLED") else ""
         debug_suffix = "_d" if sysconfig.get_config_var("Py_DEBUG") else ""
         library = f"python{version}{threading_suffix}{debug_suffix}.lib"
-        command.append(str(Path(sys.base_prefix) / "libs" / library))
+        # CPython's DLL search does not include the compiler's PATH.
+        command.extend(["-static-libgcc", str(Path(sys.base_prefix) / "libs" / library)])
     else:
         command.append("-pthread")
     return command

@@ -69,8 +69,28 @@ jobs:
         with:
           python-version: '3.13'
       - run: python -m pip install .
-      - name: Build and import the Windows native CPython extension
+      - name: Build and import both Windows JIT engines
         env:
           CC: gcc
         run: |
-          python -I -c "from tokenicer.engines import Encoding; e = Encoding('windows', pat_str='.', mergeable_ranks={b'a': 0}, special_tokens={}); assert e._native_encoder is not None; assert e.encode_ordinary('aa') == [0, 0]; assert e.decode([0, 0]) == 'aa'"
+          @'
+          from concurrent.futures import ThreadPoolExecutor
+          from threading import Barrier
+
+          from tokenicer.engines import Encoding
+
+          encoding = Encoding("windows", pat_str=".", mergeable_ranks={b"a": 0}, special_tokens={"<eos>": 1})
+          assert encoding._native_encoder is not None
+          barrier = Barrier(8)
+
+          def run(length):
+              barrier.wait(timeout=5)
+              assert encoding.encode_ordinary("a" * length) == [0] * length
+              assert encoding.decode([0] * length) == "a" * length
+
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              list(pool.map(run, range(1, 9)))
+
+          assert encoding.decode([0, 1]) == "a<eos>"
+          assert encoding._backend.__file__.endswith(".pyd")
+          '@ | python -I -
