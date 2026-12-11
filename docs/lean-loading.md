@@ -86,6 +86,8 @@ current messages, configuration, and keyword arguments.
   backend so each subsequent stage sees the split spans specified by the graph.
   Non-inverted `Split` graphs with `Isolated` or `Removed` behavior encode
   unmatched spans separately. `Isolated` also encodes the delimiters.
+  Split regexes run within each ordinary text span between recognized
+  special tokens, so anchors and lookarounds see the span's own boundaries.
   String patterns match literal delimiters. Versioned regexes with dialect-sensitive
   anchors, whitespace escapes, or multiline flags use the serialized pipeline.
   Graphs with other Split behaviors,

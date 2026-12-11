@@ -499,17 +499,19 @@ class Encoding:
         if self._split_gaps:
             # Each gap is its own piece, even when the delimiter is removed.
             keep_delimiters = self._split_mode == "isolated"
-            position = start
-            for match in self._pat.finditer(text, start, end):
+            # Added tokens isolate the surrounding regex subjects.
+            span = text[start:end]
+            position = 0
+            for match in self._pat.finditer(span):
                 if match.start() > position:
                     output.extend(
-                        self.encode_single_piece(text[position : match.start()])
+                        self.encode_single_piece(span[position : match.start()])
                     )
                 if keep_delimiters and match.end() > match.start():
                     output.extend(self.encode_single_piece(match.group()))
                 position = match.end()
-            if position < end:
-                output.extend(self.encode_single_piece(text[position:end]))
+            if position < len(span):
+                output.extend(self.encode_single_piece(span[position:]))
             return
         if self._native_encoder is not None and (
             self._native_scan_is_linear or end - start < _INTERPRETED_SCAN_LIMIT
