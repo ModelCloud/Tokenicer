@@ -193,8 +193,8 @@ outside the unsigned 32-bit range and identifies an unknown in-range ID in
 `KeyError`. The Python `Encoding` API still handles special and decode-only
 tokens through its Python decoder. Construction rejects vocabularies with
 duplicate emitted IDs. Each parallel batch carries the failing worker's
-missing span back to the caller. Segmented batches compact runs inside the
-original output arena, and use per-document encoding above 1 MiB of input.
+missing span back to the caller. Segmented batches reuse their output arena
+for the piece plan, worker output, and final compaction.
 
 ### Long-context benchmark
 
@@ -322,10 +322,11 @@ Decode (ms):
 
 Tokenicer now wins every encode and decode case in this table, including the
 many-medium-document batches that the Rust batch pipeline previously led.
-For few large documents the engine splits at exact pre-tokenizer piece
-boundaries, encodes contiguous piece runs in parallel, and concatenates the
-ids in order. The split points are match boundaries, so the token ids are
-unchanged.
+For few large documents the engine records match and gap lengths in the
+batch's ID buffer and stores one descriptor per run. Workers replace that plan
+with token IDs in disjoint slices of the same buffer. The engine compacts
+those slices in document order after workers finish. Recording matches against
+the original document preserves the pre-tokenizer's context.
 The fan-out is size-aware: many small documents use the 8-worker default,
 medium documents widen to 32 workers, and large documents keep several
 documents per worker so each thread-local piece cache stays warm.
