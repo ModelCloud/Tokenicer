@@ -4,6 +4,7 @@
 """Load explicitly selected local tokenizer assets."""
 
 import json
+from math import prod
 from pathlib import Path
 
 from .chat_asset import load_chat_template
@@ -42,9 +43,25 @@ def normalize_legacy_metaspace(metadata):
     return pre or decoder
 
 
+def _input_copies(processor):
+    if not processor:
+        return 1
+    kind = processor.get("type")
+    if kind == "TemplateProcessing":
+        return sum("Sequence" in entry for entry in processor.get("single", []))
+    if kind == "Sequence":
+        return prod(_input_copies(child) for child in processor.get("processors", []))
+    return 1
+
+
 class _SerializedTokenizer:
-    def __init__(self, backend):
+    _input_copies = 1
+    _input_template = None
+
+    def __init__(self, backend, input_copies=1, input_template=None):
         self._backend = backend
+        self._input_copies = input_copies
+        self._input_template = input_template
 
     def encode(self, text: str, *, special_tokens: bool = True) -> list[int]:
         return self._backend.encode(text, add_special_tokens=special_tokens).ids
@@ -53,24 +70,54 @@ class _SerializedTokenizer:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 
     def _encode_truncated(self, text: str, max_length: int, side: str) -> list[int]:
-        limit = max_length - self._backend.num_special_tokens_to_add(False)
-        if limit < 0:
+        available = max_length - self._backend.num_special_tokens_to_add(False)
+        if available < 0:
             raise ValueError("max_length must fit the tokenizer's special tokens")
         row = self._backend.encode(text, add_special_tokens=False)
-        if len(row.ids) > limit:
+        # The backend already applies the input slots even with specials off.
+        # Keep at most one copy before executing the full post-processor.
+        copies = max(self._input_copies, 1)
+        row_length = len(row)
+        limit = min(available // copies, row_length // copies)
+        if row_length > limit:
             row.truncate(limit, direction=side)
+        if self._input_template is not None:
+            # The public result only needs the primary window. Reprocessing a
+            # repeated slot would combine the discarded overflow windows.
+            content = row.ids
+            result = []
+            for token in self._input_template:
+                result.extend(content if token is None else (token,))
+            return result
         return self._backend.post_process(row).ids
 
     def _token_to_id(self, token: str) -> int | None:
         return self._backend.token_to_id(token)
 
 
-def _load_serialized_graph(graph, content=None):
-    from tokenizers import Tokenizer
+def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
+    from tokenizers import Tokenizer, models
 
     if normalize_legacy_metaspace(graph) or content is None:
         content = json.dumps(graph, ensure_ascii=False).encode("utf-8")
-    return _SerializedTokenizer(Tokenizer.from_buffer(content))
+    backend = Tokenizer.from_buffer(content)
+    if not apply_batch_defaults:
+        backend.no_padding()
+        backend.no_truncation()
+    copies = _input_copies(graph.get("post_processor"))
+    input_template = None
+    if copies > 1 and not apply_batch_defaults:
+        # A one-token probe distinguishes copied slots from the processor's
+        # special IDs without duplicating its graph semantics.
+        probe = Tokenizer(models.WordLevel({"_": 0}, unk_token="_")).encode("_")
+        processed = backend.post_process(probe)
+        input_template = tuple(
+            token if special else None
+            for token, special in zip(
+                processed.ids, processed.special_tokens_mask, strict=True
+            )
+        )
+    return _SerializedTokenizer(backend, copies, input_template)
 
 
 def load_serialized(tokenizer_file):

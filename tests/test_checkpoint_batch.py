@@ -8,6 +8,7 @@ from tokenizers import Tokenizer, decoders, models, pre_tokenizers, processors
 
 from tokenicer import load
 from tokenicer.engines.config import RuntimeConfig
+from tokenicer.lean import _bytes_to_unicode
 
 
 def _wordpiece(root, config=None):
@@ -86,7 +87,8 @@ def test_batch_uses_saved_padding_multiple_and_skips_named_boundaries(tmp_path):
 
 
 def test_checkpoint_batch_uses_configured_bpe_batch_path(tmp_path, monkeypatch):
-    reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+    vocabulary = {char: byte for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocabulary, []))
     reference.pre_tokenizer = pre_tokenizers.ByteLevel(
         add_prefix_space=False, use_regex=False
     )

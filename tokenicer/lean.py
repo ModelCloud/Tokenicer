@@ -14,6 +14,7 @@ import json
 import os
 import unicodedata
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -242,9 +243,11 @@ def _complex_added_tokens(graph: dict[str, Any], *, before_normalization: bool) 
     )
 
 
-def _load_serialized_content(graph: dict[str, Any]) -> _SerializedTokenizer:
+def _load_serialized_content(
+    graph: dict[str, Any], content: bytes | None = None
+) -> _SerializedTokenizer:
     """Load a graph for a facade that applies padding and truncation per call."""
-    return _load_serialized_graph(graph | {"padding": None, "truncation": None})
+    return _load_serialized_graph(graph, content, apply_batch_defaults=False)
 
 
 def _bpe_requires_serialized(
@@ -308,6 +311,7 @@ def _bpe_encoding(
     config: dict[str, Any],
     name: str,
     runtime: RuntimeConfig,
+    content: bytes | None = None,
 ) -> Encoding | _SerializedTokenizer:
     model = graph.get("model") or {}
     vocab: dict[str, int] = model.get("vocab") or {}
@@ -315,7 +319,7 @@ def _bpe_encoding(
     pre_tokenizer = graph.get("pre_tokenizer")
     if _find_pre_tokenizer(pre_tokenizer, "Digits") is not None:
         # Digits changes the text spans seen by each following stage.
-        return _load_serialized_graph(graph | {"padding": None, "truncation": None})
+        return _load_serialized_content(graph, content)
     pattern = _pre_tokenizer_pattern(pre_tokenizer)
     if pattern is None:
         raise ValueError(
@@ -358,7 +362,7 @@ def _bpe_encoding(
         declared[merged] = left, right
         merge_ranks.setdefault(merged, 256 + index)
     if requires_pairs or not _can_flatten_bpe_merges(declared, merge_ranks):
-        return _load_serialized_content(graph)
+        return _load_serialized_content(graph, content)
 
     encoding_class = Encoding
     if pre_tokenizer.get("type") == "ByteLevel" and pre_tokenizer.get("add_prefix_space"):
@@ -482,6 +486,17 @@ def _sentencepiece_bpe_encoding(
     )
 
 
+@dataclass(frozen=True)
+class _TokenPostProcessor:
+    steps: tuple[tuple[int, ...] | None, ...]
+
+    def __call__(self, ids: list[int]) -> list[int]:
+        output: list[int] = []
+        for step in self.steps:
+            output.extend(ids if step is None else step)
+        return output
+
+
 def _template_post_processor(node: dict[str, Any], vocab: dict[str, int]):
     single = node.get("single")
     if not isinstance(single, list):
@@ -516,13 +531,7 @@ def _template_post_processor(node: dict[str, Any], vocab: dict[str, int]):
         elif "Sequence" in entry:
             steps.append(None)
 
-    def post_process(ids: list[int]) -> list[int]:
-        output: list[int] = []
-        for step in steps:
-            output.extend(ids if step is None else step)
-        return output
-
-    return post_process
+    return _TokenPostProcessor(tuple(steps))
 
 
 def _json_vocab(graph: dict[str, Any]) -> dict[str, int]:
@@ -550,17 +559,9 @@ def _post_processor(graph: dict[str, Any], vocab: dict[str, int] | None = None):
     if kind in ("BertProcessing", "RobertaProcessing"):
         cls = node.get("cls")
         sep = node.get("sep")
-
-        def add_boundaries(ids: list[int]) -> list[int]:
-            output: list[int] = []
-            if isinstance(cls, (list, tuple)) and len(cls) == 2:
-                output.append(int(cls[1]))
-            output.extend(ids)
-            if isinstance(sep, (list, tuple)) and len(sep) == 2:
-                output.append(int(sep[1]))
-            return output
-
-        return add_boundaries
+        prefix = (int(cls[1]),) if isinstance(cls, (list, tuple)) and len(cls) == 2 else ()
+        suffix = (int(sep[1]),) if isinstance(sep, (list, tuple)) and len(sep) == 2 else ()
+        return _TokenPostProcessor((prefix, None, suffix))
     return None
 
 
@@ -599,6 +600,7 @@ def _wordpiece_encoding(
     graph: dict[str, Any],
     config: dict[str, Any],
     name: str,
+    content: bytes | None = None,
 ) -> WordPieceProcessor | _SerializedTokenizer:
     model = graph.get("model") or {}
     normalizer = graph.get("normalizer") or {}
@@ -612,7 +614,7 @@ def _wordpiece_encoding(
         or decoder.get("prefix", "##") != prefix
         or _complex_added_tokens(graph, before_normalization=True)
     ):
-        return _load_serialized_content(graph)
+        return _load_serialized_content(graph, content)
     vocab = {
         str(token): int(index) for token, index in (model.get("vocab") or {}).items()
     }
@@ -997,7 +999,8 @@ def load(
             f"Tokenicer: {path!r} is not a checkpoint directory or a tokenizer graph file"
         )
     config = _read_json(config_path) if config_path.is_file() else {}
-    graph = _read_json(graph_path) if graph_path.is_file() else {}
+    content = graph_path.read_bytes() if graph_path.is_file() else None
+    graph = json.loads(content) if content is not None else {}
     model = graph.get("model") or {}
     model_type = model.get("type")
     if model_type is None:
@@ -1017,7 +1020,7 @@ def load(
         "type"
     ) == "Sequence"
     if serialized_post_processor:
-        backend = _load_serialized_content(graph)
+        backend = _load_serialized_content(graph, content)
         normalizer = None
     elif legacy_qwen:
         from .local_asset import load_qwen_bpe
@@ -1027,7 +1030,7 @@ def load(
         )
         normalizer = None
     elif model_type == "BPE" and _complex_added_tokens(graph, before_normalization=False):
-        backend = _load_serialized_content(graph)
+        backend = _load_serialized_content(graph, content)
         normalizer = None
     elif (
         model_file is not None
@@ -1042,7 +1045,7 @@ def load(
             if backend._model.vocab.piece_to_id.keys() == json_vocab.keys():
                 backend = _RemappedSentencePiece(backend, json_vocab)
             else:
-                backend = _load_serialized_content(graph)
+                backend = _load_serialized_content(graph, content)
         normalizer = None
     elif model_type == "BPE":
         split_node = _find_pre_tokenizer(graph.get("pre_tokenizer"), "Split")
@@ -1052,18 +1055,18 @@ def load(
             backend = _sentencepiece_bpe_encoding(graph, config, runtime)
             normalizer = None
         elif _bpe_requires_serialized(graph, model, split_node):
-            backend = _load_serialized_content(graph)
+            backend = _load_serialized_content(graph, content)
             normalizer = None
         else:
-            backend = _bpe_encoding(graph, config, label, runtime)
+            backend = _bpe_encoding(graph, config, label, runtime, content)
             normalizer = (
                 None if isinstance(backend, _SerializedTokenizer) else graph.get("normalizer")
             )
     elif model_type == "WordPiece":
-        backend = _wordpiece_encoding(graph, config, label)
+        backend = _wordpiece_encoding(graph, config, label, content)
         normalizer = None
     elif model_type == "Unigram":
-        backend = _load_serialized_content(graph)
+        backend = _load_serialized_content(graph, content)
         normalizer = None
     elif vocab_file is not None and vocab_file.is_file():
         backend = _wordpiece_from_vocab(vocab_file, config, label)
@@ -1073,7 +1076,7 @@ def load(
         # A serialized graph whose model type the lean engines do not
         # implement (for example WordLevel).  Fall back to the graph backend,
         # which reads the same file with the ``tokenizers`` runtime.
-        backend = _load_serialized_content(graph)
+        backend = _load_serialized_content(graph, content)
         normalizer = None
     tokenizer = LeanTokenizer(
         backend,
