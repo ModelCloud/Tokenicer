@@ -1426,6 +1426,7 @@ def load(
             or (
                 model_type == "BPE"
                 and "version" not in graph
+                and "merges" not in model
                 and (pattern is None or model.get("byte_fallback"))
             )
         )

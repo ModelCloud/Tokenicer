@@ -149,6 +149,19 @@ def test_nonlean_graph_with_explicit_basename(tmp_path):
     assert load(path).encode("a") == [1]
 
 
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32"])
+def test_serialized_checkpoint_accepts_json_with_bom(tmp_path, encoding):
+    from tokenicer.local_asset import load_serialized
+
+    reference = Tokenizer(models.WordLevel({"[UNK]": 0, "é": 1}, unk_token="[UNK]"))
+    path = tmp_path / "tokenizer.json"
+    path.write_text(reference.to_str(), encoding=encoding)
+    ids = reference.encode("é").ids
+    for tokenizer in (load(tmp_path), load(path), load_serialized(path)):
+        assert tokenizer.encode("é") == ids
+        assert tokenizer.decode(ids) == reference.decode(ids)
+
+
 @pytest.mark.parametrize(
     ("behavior", "sample"),
     [
@@ -1843,6 +1856,36 @@ def test_saved_bpe_takes_precedence_over_matching_model(tmp_path):
 
     for path in (tmp_path, graph):
         assert load(path).encode("A") == reference.encode("A").ids == [1]
+
+
+@pytest.mark.parametrize("declared_merges", [True, False])
+def test_versionless_bpe_graph_respects_declared_merges(tmp_path, declared_merges):
+    from tokenicer.engines.sentencepiece_model_pb2 import NORMAL, UNKNOWN, ModelProto
+
+    reference = Tokenizer(
+        models.BPE({"<unk>": 0, "a": 1, "b": 2, "ab": 3}, [], unk_token="<unk>")
+    )
+    graph = json.loads(reference.to_str())
+    del graph["version"]
+    if not declared_merges:
+        del graph["model"]["merges"]
+    graph_path = tmp_path / "tokenizer.json"
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+
+    proto = ModelProto()
+    proto.trainer_spec.model_type = 2
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    for token in ("b", "a", "ab"):
+        proto.pieces.add(piece=token, type=NORMAL)
+    proto.normalizer_spec.add_dummy_prefix = False
+    (tmp_path / "spiece.model").write_bytes(proto.SerializeToString())
+
+    ids = reference.encode("ab").ids if declared_merges else [3]
+    for path in (tmp_path, graph_path):
+        tokenizer = load(path)
+        assert tokenizer.encode("ab") == ids
+        if declared_merges:
+            assert tokenizer.decode(ids) == reference.decode(ids)
 
 
 def test_saved_unigram_preserves_unknown_token(tmp_path):
