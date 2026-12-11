@@ -874,21 +874,31 @@ class LeanTokenizer:
             }
         return result
 
-    def apply_chat_template(self, messages: Iterable[dict[str, Any]], **kwargs) -> str:
-        from .chat_asset import _checkpoint_template
-
+    def _chat_template_name(self) -> str:
         template_file = self.config.get("chat_template")
         if (self._checkpoint_dir / "chat_template.jinja").is_file():
             template_file = "chat_template.jinja"
         if not isinstance(template_file, str):
             raise TypeError("Tokenicer: checkpoint does not declare a chat template")
-        template = _checkpoint_template(template_file, self._checkpoint_dir)
-        special_tokens = {
+        return template_file
+
+    def _chat_template_source(self) -> str:
+        from .chat_asset import _checkpoint_source
+
+        return _checkpoint_source(self._chat_template_name(), self._checkpoint_dir)
+
+    def _chat_template_variables(self) -> dict[str, str]:
+        return {
             field: content
             for field in _SPECIAL_TOKEN_FIELDS
             if isinstance(content := _token_content(self.config.get(field)), str)
         }
-        return template.render(list(messages), **(special_tokens | kwargs))
+
+    def apply_chat_template(self, messages: Iterable[dict[str, Any]], **kwargs) -> str:
+        from .chat_asset import _checkpoint_template
+
+        template = _checkpoint_template(self._chat_template_name(), self._checkpoint_dir)
+        return template.render(list(messages), **(self._chat_template_variables() | kwargs))
 
 
 def _local_files(path: str | os.PathLike[str]) -> Path:

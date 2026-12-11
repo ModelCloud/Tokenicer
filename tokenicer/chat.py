@@ -4,6 +4,7 @@
 """Render a chat template through any tokenizer that exposes one."""
 
 from functools import lru_cache
+from inspect import Parameter, signature
 
 import pcre
 
@@ -25,7 +26,12 @@ _compile = lru_cache(maxsize=64)(_try_compile)
 
 
 def _plain_text(tokenizer, conversation, compiler, options):
-    source = getattr(tokenizer, "chat_template", None)
+    load_source = getattr(tokenizer, "_chat_template_source", None)
+    source = (
+        load_source()
+        if load_source is not None
+        else getattr(tokenizer, "chat_template", None)
+    )
     if (
         type(source) is not str
         or len(source) > 16384
@@ -51,13 +57,26 @@ def _plain_text(tokenizer, conversation, compiler, options):
         template = _compile(compiler, source)
     if template is None:
         return None
+    context = tokenizer._chat_template_variables() if load_source is not None else {}
     try:
         return template.render(
             messages=conversation,
             add_generation_prompt=options.get("add_generation_prompt", False),
+            **context,
         )
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def _accepts_keyword(method, key):
+    try:
+        parameter = signature(method).parameters.get(key)
+    except (TypeError, ValueError):
+        return False
+    return parameter is not None and parameter.kind in (
+        Parameter.POSITIONAL_OR_KEYWORD,
+        Parameter.KEYWORD_ONLY,
+    )
 
 
 def render_chat(tokenizer, conversation, *, compile=None, **options):
@@ -75,6 +94,10 @@ def render_chat(tokenizer, conversation, *, compile=None, **options):
         rendered = _plain_text(tokenizer, conversation, compile, options)
         if rendered is not None:
             return rendered
+    if getattr(tokenizer, "_chat_template_source", None) is None and _accepts_keyword(
+        apply, "tokenize"
+    ):
+        options.setdefault("tokenize", False)
     return apply(conversation, **options)
 
 
@@ -92,7 +115,14 @@ def encode_chat(
     ``tokenizer.encode`` for the common inference path.
     """
     prompt = render_chat(tokenizer, conversation, compile=compile, **options)
-    return tokenizer.encode(prompt, special_tokens=special_tokens)
+    encode = tokenizer.encode
+    if (
+        getattr(tokenizer, "_chat_template_source", None) is None
+        and _accepts_keyword(encode, "add_special_tokens")
+        and not _accepts_keyword(encode, "special_tokens")
+    ):
+        return encode(prompt, add_special_tokens=special_tokens)
+    return encode(prompt, special_tokens=special_tokens)
 
 
 __all__ = ["encode_chat", "render_chat"]

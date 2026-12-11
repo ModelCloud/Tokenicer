@@ -44,6 +44,7 @@
 - Use PyPcre for regular expressions in Tokenicer's Python and native code, tests, and tools.
 - Publish the lazy tiktoken fallback only after it is initialized so concurrent special-token decoding can share it safely.
 - Match Jinja chat behavior for collection, sorting, escaping, indentation, and numeric filters. Normalize template source line endings.
+- Honor explicit chat compilers for local templates, request text from external formatters, and match Jinja namespace fields and repeated escaping.
 - Add the repository agent guide (`AGENTS.md`), the `$tokenicer-contracts` skill (`.agents/skills/tokenicer-contracts/`), and `docs/contracts.md`: the eight contracts for C ABI reachability, GIL=0 thread safety, memory safety, bounded retention, accuracy-first, release accuracy, model-scoped normalization, and the Hugging Face file-only boundary. Add `tests/test_abi.py` checks that the header and live table agree on the ABI version and that every advertised capability is present.
 - Preserve the caller’s C ABI encode buffer and its existing IDs if encoding fails.
 - **C ABI version change:** append `encode_single_piece` in ABI v2 for BPE encoding a pre-split byte sequence. The v1 table prefix stays compatible. Consumers with an exact version check must accept v2.
