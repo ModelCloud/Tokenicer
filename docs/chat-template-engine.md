@@ -116,3 +116,9 @@ formatter. Explicit compilers for local checkpoints receive the same
 conversation shape, special tokens, and default `tools` and `documents`
 values as the checkpoint formatter. For an external formatter with a
 `tokenize` parameter, the helper always requests text.
+
+The explicit compiler cache retains successful compiled templates by callable
+identity. A declined compilation can be retried on a later request. For
+standalone template files up to 64 KiB, the source cache keeps at most 16
+versions keyed by file metadata. Replacing a file invalidates the source on
+the next render.

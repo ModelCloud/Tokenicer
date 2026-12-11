@@ -14,8 +14,10 @@ from stat import S_ISREG
 
 from .chat_template import Template, TemplateError, Unsupported
 
+
 _MAX_TEMPLATE_BYTES = 1 << 20
 _MAX_CACHED_INLINE_CHARS = 1 << 16
+_MAX_CACHED_SOURCE_BYTES = 1 << 16
 
 __all__ = [
     "TemplateError",
@@ -108,22 +110,28 @@ def _checkpoint_template_path(source, directory):
     return None, None
 
 
+def _template_file_version(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+@lru_cache(maxsize=16)
+def _cached_checkpoint_source(path, _file_version):
+    return _read_template_source(path)
+
+
 def _checkpoint_source(source, directory):
-    path, _ = _checkpoint_template_path(source, directory)
-    return _read_template_source(path) if path is not None else source
+    path, info = _checkpoint_template_path(source, directory)
+    if path is None:
+        return source
+    if info.st_size <= _MAX_CACHED_SOURCE_BYTES:
+        return _cached_checkpoint_source(path, _template_file_version(info))
+    return _read_template_source(path)
 
 
 def _checkpoint_template(source, directory):
     path, info = _checkpoint_template_path(source, directory)
     if path is not None:
-        version = (
-            info.st_dev,
-            info.st_ino,
-            info.st_size,
-            info.st_mtime_ns,
-            info.st_ctime_ns,
-        )
-        return _cached_checkpoint_template(path, version)
+        return _cached_checkpoint_template(path, _template_file_version(info))
     if type(source) is not str or len(source) > _MAX_CACHED_INLINE_CHARS:
         return compile_chat_template(source)
     return _cached_checkpoint_template(source)
