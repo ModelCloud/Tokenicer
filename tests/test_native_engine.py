@@ -1038,18 +1038,18 @@ ranks = {bytes([value]): value for value in range(256)}
 ranks[b"token"] = 256
 direct = Encoding("direct", pat_str=".", mergeable_ranks=ranks, special_tokens={})
 assert direct._native_encoder is not None
-assert direct.encode_ordinary("a") == [97]
+assert direct._native_encoder.encode_ordinary("a") == [97]
 direct_reads = counter()
 
 segmented = Encoding("segmented", pat_str=r"\S+|\s+", mergeable_ranks=ranks, special_tokens={})
 native_encoder = segmented._native_encoder
 assert native_encoder is not None
 long_piece = b"0123456789abcdef" * 32_768
-assert segmented.encode_ordinary(long_piece.decode()) == list(long_piece)
+assert native_encoder.encode_ordinary(long_piece.decode()) == list(long_piece)
 long_document_reads = counter()
 assert native_encoder.encode_single_piece(long_piece) == list(long_piece)
 long_piece_reads = counter()
-assert segmented.encode_ordinary(long_piece.decode() + " token") == [*long_piece, 32, 256]
+assert native_encoder.encode_ordinary(long_piece.decode() + " token") == [*long_piece, 32, 256]
 mixed_reads = counter()
 assert native_encoder.encode_batch(["token " * 32_000], 4) == [[256, 32] * 32_000]
 print(direct_reads, long_document_reads, long_piece_reads, mixed_reads, counter())
