@@ -52,11 +52,20 @@ class _SerializedTokenizer:
     def decode(self, ids: list[int], *, skip_special_tokens: bool = False) -> str:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 
+    def _token_to_id(self, token: str) -> int | None:
+        return self._backend.token_to_id(token)
+
+
+def _load_serialized_graph(graph, content=None):
+    from tokenizers import Tokenizer
+
+    if normalize_legacy_metaspace(graph) or content is None:
+        content = json.dumps(graph, ensure_ascii=False).encode("utf-8")
+    return _SerializedTokenizer(Tokenizer.from_buffer(content))
+
 
 def load_serialized(tokenizer_file):
     """Load the exact tokenizer.json graph. Only its serialized pipeline is applied."""
-    from tokenizers import Tokenizer
-
     path = Path(tokenizer_file)
     if path.name != "tokenizer.json" or not path.is_file():
         raise ValueError("Tokenicer: expected an explicit local tokenizer.json file")
@@ -64,9 +73,7 @@ def load_serialized(tokenizer_file):
     graph = json.loads(content)
     if not isinstance(graph, dict):
         raise ValueError("Tokenicer: serialized tokenizer must be an object")
-    if normalize_legacy_metaspace(graph):
-        content = json.dumps(graph, ensure_ascii=False).encode("utf-8")
-    return _SerializedTokenizer(Tokenizer.from_buffer(content))
+    return _load_serialized_graph(graph, content)
 
 
 def _local_file(filename):

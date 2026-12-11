@@ -200,8 +200,8 @@ loader fast and predictable.
 - `tokenicer/lean.py` imports only the standard library and Tokenicer's own
   engines.
 - The serialized fallback in `tokenicer/local_asset.py` is the only place a
-  framework runtime may appear. It is reached only for a model type the lean
-  engines do not implement, and it is not exported as a public loader.
+  framework runtime may appear. It handles serialized model types or graph
+  features the lean engines do not implement and is internal to the loader.
 - The public surface stays small: `load()`, `encode`/`decode`, the batch call,
   chat rendering, and the config objects. No `from_pretrained`, no
   `PreTrainedTokenizerBase`, no framework object in a signature.
