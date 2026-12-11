@@ -4,6 +4,7 @@
 
 - Include standalone checkpoint chat templates in benchmarks and Jinja parity tests, and explain BPE benchmark checkpoint requirements.
 - Require CPython 3.10 or newer at import.
+- Remove the unused Moses and RoFormer installation extras.
 
 - Keep segmented encoding parallel beyond 1 MiB with compact match metadata and one shared output buffer.
 - Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.

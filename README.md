@@ -18,7 +18,7 @@ Tokenicer requires CPython 3.10 or newer, including free-threaded builds. A comp
 pip install tokenicer
 ```
 
-The base install covers checkpoint loading, the native SentencePiece and BPE engines, and chat-template rendering through Tokenicer's own engine. Add the `moses` extra for BioGPT and XLM vocabularies or `roformer` for RoFormer Chinese word segmentation. XLM also uses language-specific segmenters for Chinese, Japanese and Thai.
+The base install covers checkpoint loading, the native SentencePiece and BPE engines, and chat-template rendering through Tokenicer's own engine.
 
 ## Load and tokenize a batch
 
