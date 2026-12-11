@@ -120,6 +120,39 @@ def test_only_second_truncation_requires_a_second_sequence(tmp_path, composed):
         tokenizer(texts[1], truncation=True, max_length=4)
 
 
+@pytest.mark.parametrize("processor", ["none", "bert", "composed", "specials_only"])
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_only_second_truncation_allows_zero_content(tmp_path, processor, side):
+    reference = _wordpiece(tmp_path)
+    bert = processors.BertProcessing(("[SEP]", 4), ("[CLS]", 3))
+    template = processors.TemplateProcessing(
+        single="[CLS]", special_tokens=[("[CLS]", 3)]
+    )
+    reference.post_processor = {
+        "none": None,
+        "bert": bert,
+        "composed": processors.Sequence([bert, processors.ByteLevel()]),
+        "specials_only": processors.Sequence([template, processors.ByteLevel()]),
+    }[processor]
+    maximum = reference.num_special_tokens_to_add(False)
+    reference.enable_truncation(maximum, strategy="only_second", direction=side)
+    reference.enable_padding(length=4, direction=side, pad_id=5, pad_token="[PAD]")
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    texts = ["", "a", "a b"]
+    rows = reference.encode_batch(texts)
+    assert tokenizer(texts, truncation=True, padding="max_length") == {
+        "input_ids": [row.ids for row in rows],
+        "attention_mask": [row.attention_mask for row in rows],
+    }
+    reference.no_padding()
+    for text in texts:
+        assert tokenizer(text, truncation=True, max_length=maximum)["input_ids"] == [
+            reference.encode(text).ids
+        ]
+
+
 def test_batch_explicitly_skips_padding_and_validates_tensor_format(tmp_path):
     _wordpiece(tmp_path)
     tokenizer = load(tmp_path)

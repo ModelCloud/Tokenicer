@@ -24,7 +24,8 @@ Truncation reserves room for checkpoint template tokens such as `[CLS]` and
 Composed post-processors reserve room for every emitted boundary token,
 including tokens repeated by a later stage.
 A saved `only_second` truncation strategy raises `ValueError` when a single
-input requires truncation. Inputs within the token budget still encode normally.
+input exceeds a positive content budget. With zero room for content, the
+encoder emits any configured boundary tokens before padding.
 The padding ID comes from `pad_token_id`, the vocabulary entry named by
 `pad_token`, the saved graph's padding ID, or `config.json`'s
 `pad_token_id` in that order. The attention mask marks inserted
