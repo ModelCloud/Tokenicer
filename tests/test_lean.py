@@ -590,6 +590,30 @@ def test_bpe_uses_exact_declared_merge_pairs(
     assert tokenizer(texts)["input_ids"] == expected
 
 
+@pytest.mark.parametrize("individual_digits", [True, False])
+def test_bpe_digits_before_bytelevel_matches_checkpoint(tmp_path, individual_digits):
+    tokens = ("Ġ", "ĠĠ", "ĠĊ", "Ċ", "1", "2", "12", "a")
+    vocab = {token: index for index, token in enumerate(tokens)}
+    reference = Tokenizer(models.BPE(vocab, [("Ġ", "Ġ"), ("Ġ", "Ċ"), ("1", "2")]))
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Digits(individual_digits=individual_digits),
+            pre_tokenizers.ByteLevel(add_prefix_space=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    texts = ["  12", " \n1", "a  12", "a12", "", "  "]
+    expected = [reference.encode(text).ids for text in texts]
+    assert [tokenizer.encode(text) for text in texts] == expected
+    assert tokenizer(texts)["input_ids"] == expected
+    assert [tokenizer.decode(ids) for ids in expected] == [
+        reference.decode(ids) for ids in expected
+    ]
+
+
 def test_flattenable_bpe_pairs_keep_lean_engine(tmp_path):
     from tokenizers import Regex
 
