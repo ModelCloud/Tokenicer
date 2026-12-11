@@ -12,6 +12,8 @@
 - Keep segmented encoding parallel beyond 1 MiB with compact match metadata and one shared output buffer.
 - Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.
 - Match checkpoint BPE splits, added-token options, unknown-token rules, whole-piece lookup, and decoder stages. Preserve WordPiece added-token rules and BERT Unicode normalization.
+- Preserve iterator contents and integer index objects when native decoding falls back for special tokens.
+- Reinitialize an inherited tiktoken fallback lock in a forked child and initialize the Windows native scratch slot once.
 - Discover a checkpoint's standalone `chat_template.jinja` and accept custom filenames for serialized tokenizer graphs.
 - Match Jinja's unary-filter and exponentiation precedence, chained comparisons, loop `else` scope, and macro arguments. Report skipped and mismatched chat benchmark cases.
 - Preserve worker-thread error details, reject duplicate emitted IDs in C ABI vocabularies, and bound thread-local scratch and segmented batch storage.

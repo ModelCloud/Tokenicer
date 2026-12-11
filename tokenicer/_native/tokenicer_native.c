@@ -521,9 +521,11 @@ static int tc_parse_ids(PyObject *tokens_obj, uint32_t **ids_out,
 
 #if defined(_WIN32)
 static DWORD tc_decode_index = FLS_OUT_OF_INDEXES;
+static INIT_ONCE tc_decode_once = INIT_ONCE_STATIC_INIT;
 #else
 static pthread_key_t tc_decode_key;
 static pthread_once_t tc_decode_once = PTHREAD_ONCE_INIT;
+static int tc_decode_key_status;
 #endif
 
 static void tc_decode_scratch_free(void *value) {
@@ -539,13 +541,22 @@ static void tc_decode_scratch_free(void *value) {
 static void WINAPI tc_decode_thread_exit(void *value) {
     tc_decode_scratch_free(value);
 }
+
+static BOOL CALLBACK tc_decode_key_init(PINIT_ONCE once, PVOID parameter,
+                                        PVOID *context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    tc_decode_index = FlsAlloc(tc_decode_thread_exit);
+    return tc_decode_index != FLS_OUT_OF_INDEXES;
+}
 #else
 static void tc_decode_thread_exit(void *value) {
     tc_decode_scratch_free(value);
 }
 
 static void tc_decode_key_init(void) {
-    (void)pthread_key_create(&tc_decode_key, tc_decode_thread_exit);
+    tc_decode_key_status = pthread_key_create(&tc_decode_key, tc_decode_thread_exit);
 }
 #endif
 
@@ -553,15 +564,15 @@ static tc_decode_scratch *tc_decode_scratch_get(void) {
     tc_decode_scratch *scratch;
 
 #if defined(_WIN32)
-    if (tc_decode_index == FLS_OUT_OF_INDEXES) {
-        tc_decode_index = FlsAlloc(tc_decode_thread_exit);
-        if (tc_decode_index == FLS_OUT_OF_INDEXES) {
-            return NULL;
-        }
+    if (!InitOnceExecuteOnce(&tc_decode_once, tc_decode_key_init, NULL, NULL)) {
+        return NULL;
     }
     scratch = (tc_decode_scratch *)FlsGetValue(tc_decode_index);
 #else
-    (void)pthread_once(&tc_decode_once, tc_decode_key_init);
+    if (pthread_once(&tc_decode_once, tc_decode_key_init) != 0 ||
+        tc_decode_key_status != 0) {
+        return NULL;
+    }
     scratch = (tc_decode_scratch *)pthread_getspecific(tc_decode_key);
 #endif
     if (scratch != NULL) {
@@ -572,10 +583,13 @@ static tc_decode_scratch *tc_decode_scratch_get(void) {
         return NULL;
     }
 #if defined(_WIN32)
-    (void)FlsSetValue(tc_decode_index, scratch);
+    if (!FlsSetValue(tc_decode_index, scratch)) {
 #else
-    (void)pthread_setspecific(tc_decode_key, scratch);
+    if (pthread_setspecific(tc_decode_key, scratch) != 0) {
 #endif
+        tc_decode_scratch_free(scratch);
+        return NULL;
+    }
     return scratch;
 }
 
