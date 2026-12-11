@@ -40,7 +40,7 @@
 
 typedef struct {
     uint64_t key;      /* packed bytes (<=8) or FNV hash (>8) */
-    uint32_t ids_offset;
+    uint32_t ids_offset; /* inline token ID when ids_length is one */
     uint32_t key_offset; /* byte offset in the key blob, long keys only */
     uint16_t ids_length;
     uint8_t key_length;
@@ -110,9 +110,7 @@ static inline uint32_t tc_cache_slot(uint64_t key, uint8_t length,
 
 static inline void tc_cache_copy(uint32_t *out, const uint32_t *source,
                                  uint16_t count) {
-    if (count == 1) {
-        out[0] = source[0];
-    } else if (count == 2) {
+    if (count == 2) {
         out[0] = source[0];
         out[1] = source[1];
     } else {
@@ -328,6 +326,10 @@ tc_cache *tc_cache_acquire_for_text(uint64_t owner, size_t text_length) {
         return tc_cache_acquire_tier(owner, TC_CACHE_TIER1_SLOTS,
                                      TC_CACHE_TIER2_SLOTS);
     }
+    if (text_length >= (16u << 10)) {
+        return tc_cache_acquire_tier(owner, TC_CACHE_TIER0_SLOTS,
+                                     TC_CACHE_TIER2_SLOTS);
+    }
     if (text_length >= (8u << 10)) {
         return tc_cache_acquire_tier(owner, TC_CACHE_TIER0_SLOTS,
                                      TC_CACHE_TIER1_SLOTS * 2);
@@ -360,8 +362,12 @@ int tc_cache_get_on(tc_cache *cache, const uint8_t *key, size_t length,
                 if (entry->ids_length > capacity) {
                     return 0;
                 }
-                tc_cache_copy(out, cache->ids + entry->ids_offset,
-                              entry->ids_length);
+                if (entry->ids_length == 1) {
+                    *out = entry->ids_offset;
+                } else {
+                    tc_cache_copy(out, cache->ids + entry->ids_offset,
+                                  entry->ids_length);
+                }
                 *out_len = entry->ids_length;
                 return 1;
             }
@@ -381,8 +387,12 @@ int tc_cache_get_on(tc_cache *cache, const uint8_t *key, size_t length,
             if (entry->ids_length > capacity) {
                 return 0;
             }
-            tc_cache_copy(out, cache->ids + entry->ids_offset,
-                          entry->ids_length);
+            if (entry->ids_length == 1) {
+                *out = entry->ids_offset;
+            } else {
+                tc_cache_copy(out, cache->ids + entry->ids_offset,
+                              entry->ids_length);
+            }
             *out_len = entry->ids_length;
             return 1;
         }
@@ -405,7 +415,7 @@ void tc_cache_put_on(tc_cache *cache, const uint8_t *key, size_t length,
     packed = long_key ? tc_cache_hash(key, length) : tc_pack_key(key, length);
     if (cache->count * 4 >= cache->slots * 3 ||
         (long_key && cache->key_used + length > cache->key_bytes) ||
-        cache->id_used + count > cache->id_bytes / sizeof(uint32_t)) {
+        (count > 1 && cache->id_used + count > cache->id_bytes / sizeof(uint32_t))) {
         if (cache->slots < cache->growth_limit &&
             tc_cache_resize(cache, cache->slots * 2, 1) == 0) {
             cache->grown_slots = cache->slots;
@@ -423,15 +433,18 @@ void tc_cache_put_on(tc_cache *cache, const uint8_t *key, size_t length,
             entry->key_length = (uint8_t)length;
             entry->generation = cache->generation;
             entry->key_offset = cache->key_used;
-            entry->ids_offset = cache->id_used;
             entry->ids_length = (uint16_t)count;
             if (long_key) {
                 memcpy(cache->keys + cache->key_used, key, length);
                 cache->key_used += (uint32_t)length;
             }
-            memcpy(cache->ids + cache->id_used, ids,
-                   count * sizeof(uint32_t));
-            cache->id_used += (uint32_t)count;
+            if (count == 1) {
+                entry->ids_offset = ids[0];
+            } else {
+                entry->ids_offset = cache->id_used;
+                memcpy(cache->ids + cache->id_used, ids, count * sizeof(uint32_t));
+                cache->id_used += (uint32_t)count;
+            }
             cache->count++;
             return;
         }

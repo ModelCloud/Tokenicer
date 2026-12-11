@@ -837,7 +837,10 @@ def test_cached_id_results_outlive_the_encoder_after_concurrent_first_use():
 )
 def test_other_workers_do_not_share_the_owners_cached_python_id():
     encoding = Encoding(
-        "cached-id", pat_str=".", mergeable_ranks={b"a": 3000}, special_tokens={}
+        "cached-id",
+        pat_str=".",
+        mergeable_ranks={b"a": 3000, b"b": 4024},
+        special_tokens={},
     )
     encoder = encoding._native_encoder
     owner = encoder.encode_ordinary("a")
@@ -847,11 +850,16 @@ def test_other_workers_do_not_share_the_owners_cached_python_id():
         large = pool.submit(encoder.encode_batch, ["a" * 4096, "a"], 1).result(
             timeout=5
         )
+        very_large = pool.submit(encoder.encode_batch, ["ab" * 16384, "aa"], 1).result(
+            timeout=5
+        )
     assert worker == [owner]
     assert worker[0][0] is not owner[0]
     assert large == [owner * 4096, owner]
     assert large[0][0] is large[1][0]
     assert large[1][0] is not owner[0]
+    assert very_large == [[3000, 4024] * 16384, [3000, 3000]]
+    assert very_large[1][0] is very_large[1][1]
 
 
 def test_native_reports_missing_byte():
@@ -1129,6 +1137,28 @@ int main(void) {
         cache = tc_cache_acquire_for_text(7, 63);
     }
     assert(cache->slots == TC_CACHE_TIER0_SLOTS);
+
+    /* Exact pieces should consume table entries without using the ID arena.
+     * Working sets across 16 KiB rows can grow beyond the 32k-slot tier. */
+    cache = tc_cache_acquire_for_text(8, 16u << 10);
+    for (uint32_t i = 0; i < 25000; ++i) {
+        uint8_t key[] = {'a', (uint8_t)i, (uint8_t)(i >> 8)};
+        if (i % 64 == 0) {
+            cache = tc_cache_acquire_for_text(8, 16u << 10);
+        }
+        tc_cache_put_on(cache, key, sizeof(key), &i, 1);
+    }
+    assert(cache->slots == TC_CACHE_TIER2_SLOTS);
+    assert(cache->id_used == 0);
+    const uint32_t pair[] = {42, 17};
+    uint32_t returned_pair[2];
+    tc_cache_put_on(cache, long_piece, 10, pair, 2);
+    assert(tc_cache_get_on(cache, long_piece, 10, returned_pair, 2, &returned_count));
+    assert(returned_count == 2 && returned_pair[0] == 42 && returned_pair[1] == 17);
+    assert(!tc_cache_get_on(cache, long_piece, 10, returned_pair, 1, &returned_count));
+    assert(tc_cache_get_on(cache, (const uint8_t *)"a\\0\\0", 3, &returned_id, 1,
+                           &returned_count));
+    assert(returned_count == 1 && returned_id == 0);
     return 0;
 }
 """,
