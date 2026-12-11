@@ -72,8 +72,10 @@ current messages, configuration, and keyword arguments.
   unmatched spans separately. `Isolated` also encodes the delimiters.
   String patterns match literal delimiters. Graphs with other Split behaviors,
   additional pre-tokenization stages, ordinary added tokens, matching flags,
-  unknown-token rules, `ignore_merges`, or custom decoders use the exact
-  serialized pipeline. The lean wrapper applies checkpoint boundary tokens,
+  unknown-token rules, `ignore_merges`, custom decoders, or an explicitly
+  absent decoder use the serialized pipeline. Unicode normalizers such as
+  NFC, Lowercase and BertNormalizer also use the saved pipeline to preserve
+  Unicode table and case behavior. The lean wrapper applies checkpoint boundary tokens,
   padding and truncation around that pipeline.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
   `[CLS]`/`[SEP]` templates, and the WordPiece decoder (BERT, ELECTRA,
