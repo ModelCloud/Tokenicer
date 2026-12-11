@@ -107,6 +107,26 @@ def _translate_rust_class_intersection(pattern: str) -> str:
     index = 0
     while index < len(pattern):
         if pattern[index] == "\\":
+            # Rust regex accepts \uXXXX, \u{...} and \UXXXXXXXX; PCRE2 spells
+            # the same code point as \x{...}.
+            if pattern.startswith("\\u{", index):
+                close = pattern.find("}", index + 3)
+                if close != -1:
+                    output.append(f"\\x{{{pattern[index + 3:close]}}}")
+                    index = close + 1
+                    continue
+            if pattern.startswith("\\u", index) and index + 6 <= len(pattern):
+                digits = pattern[index + 2 : index + 6]
+                if all(char in "0123456789abcdefABCDEF" for char in digits):
+                    output.append(f"\\x{{{digits}}}")
+                    index += 6
+                    continue
+            if pattern.startswith("\\U", index) and index + 10 <= len(pattern):
+                digits = pattern[index + 2 : index + 10]
+                if all(char in "0123456789abcdefABCDEF" for char in digits):
+                    output.append(f"\\x{{{digits}}}")
+                    index += 10
+                    continue
             output.append(pattern[index : index + 2])
             index += 2
             continue
@@ -486,7 +506,7 @@ class Encoding:
             text_or_bytes = text_or_bytes.encode("utf-8")
         token = self._mergeable_ranks.get(text_or_bytes)
         if token is not None:
-            return token
+            return self._token_ids[text_or_bytes]
         try:
             special = text_or_bytes.decode("utf-8")
         except UnicodeDecodeError:

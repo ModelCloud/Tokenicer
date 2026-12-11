@@ -97,3 +97,10 @@ def load_chat_template(template_file):
     if path.suffix != ".jinja" or not path.is_file():
         raise ValueError("Tokenicer: expected an explicit local .jinja chat template file")
     return _ChatTemplate(_environment().from_string(path.read_text(encoding="utf-8")))
+
+
+def compile_chat_template(source):
+    """Compile an inline Jinja template such as ``tokenizer_config.json`` stores."""
+    if not isinstance(source, str) or not source:
+        raise ValueError("Tokenicer: chat template must be a non-empty string")
+    return _ChatTemplate(_environment().from_string(source))

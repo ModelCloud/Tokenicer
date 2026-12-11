@@ -229,6 +229,11 @@ class WordPieceProcessor:
                 .replace(" ?", "?")
                 .replace(" !", "!")
                 .replace(" ,", ",")
+                .replace(" n't", "n't")
+                .replace(" 'm", "'m")
+                .replace(" 's", "'s")
+                .replace(" 've", "'ve")
+                .replace(" 're", "'re")
             )
         return text
 

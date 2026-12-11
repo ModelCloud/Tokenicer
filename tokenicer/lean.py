@@ -137,7 +137,10 @@ def _special_tokens(graph: dict[str, Any], config: dict[str, Any]) -> dict[str, 
         value = config.get(field)
         content = value.get("content") if isinstance(value, dict) else value
         if isinstance(content, str) and content:
-            special.setdefault(content, int(config.get(f"{field}_id", -1)))
+            token_id = config.get(f"{field}_id", -1)
+            if isinstance(token_id, bool) or not isinstance(token_id, int):
+                token_id = -1
+            special.setdefault(content, token_id)
     return {token: token_id for token, token_id in special.items() if token_id >= 0}
 
 
@@ -175,6 +178,11 @@ def _bpe_encoding(
         merge_ranks.setdefault(merged, 256 + index)
     for raw in token_ids:
         merge_ranks.setdefault(raw, 256 + len(merges) + len(merge_ranks))
+    # A merge whose result is not in the vocabulary cannot be emitted by the
+    # reference BPE model either; drop it instead of keying a missing id.
+    merge_ranks = {
+        token: rank for token, rank in merge_ranks.items() if token in token_ids
+    }
 
     return Encoding(
         name,
@@ -455,12 +463,17 @@ class LeanTokenizer:
         return result
 
     def apply_chat_template(self, messages: Iterable[dict[str, Any]], **kwargs) -> str:
-        from .chat_asset import load_chat_template
+        from .chat_asset import compile_chat_template, load_chat_template
 
         template_file = self.config.get("chat_template")
         if not isinstance(template_file, str):
             raise ValueError("Tokenicer: checkpoint does not declare a chat template")
-        template = load_chat_template(template_file)
+        path = Path(template_file)
+        if path.suffix == ".jinja" and path.is_file():
+            template = load_chat_template(template_file)
+        else:
+            # ``tokenizer_config.json`` stores the Jinja source inline.
+            template = compile_chat_template(template_file)
         return template.render(list(messages), **kwargs)
 
 
@@ -535,7 +548,7 @@ def load(
     if (
         model_file is not None
         and model_file.is_file()
-        and (model_type != "BPE" or pattern is None)
+        and (model_type != "BPE" or pattern is None or model.get("byte_fallback"))
     ):
         backend = SentencePieceProcessor(
             model_file=model_file, runtime=runtime

@@ -119,3 +119,83 @@ def test_lean_load_accepts_a_tokenizer_json_file(tmp_path):
         text, add_special_tokens=False
     )
     assert from_file.decode([2, 3, 0, 1]) == "ab ab"
+
+
+def test_lean_null_special_token_ids_do_not_crash(tmp_path):
+    _write_checkpoint(tmp_path)
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "bos_token": "<s>",
+                "bos_token_id": None,
+                "eos_token": "</s>",
+                "eos_token_id": None,
+            }
+        )
+    )
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("ab", add_special_tokens=False) == [2]
+
+
+def test_lean_inline_chat_template(tmp_path):
+    _write_checkpoint(tmp_path)
+    template = (
+        "{% for message in messages %}"
+        "{{ message['role'] }}: {{ message['content'] }}\n"
+        "{% endfor %}"
+    )
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"chat_template": template})
+    )
+    tokenizer = load(tmp_path)
+    rendered = tokenizer.apply_chat_template([{"role": "user", "content": "hi"}])
+    assert "user: hi" in rendered
+
+
+def test_lean_ignores_merge_missing_from_vocabulary(tmp_path):
+    graph = {
+        "model": {"type": "BPE", "vocab": {"a": 0, "b": 1}, "merges": ["a b"]},
+        "pre_tokenizer": {
+            "type": "Split",
+            "pattern": {"Regex": r"\S+|\s+"},
+            "behavior": "Isolated",
+        },
+    }
+    (tmp_path / "tokenizer.json").write_text(json.dumps(graph))
+    (tmp_path / "tokenizer_config.json").write_text("{}")
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("ab", add_special_tokens=False) == [0, 1]
+
+
+def test_wordpiece_decode_matches_reference_cleanup():
+    from tokenicer.engines.wordpiece import WordPieceProcessor
+
+    vocab = {
+        "[UNK]": 0,
+        "i": 1,
+        "don": 2,
+        "'": 3,
+        "t": 4,
+        "n't": 5,
+        "do": 6,
+        "n": 7,
+        "'s": 8,
+    }
+    processor = WordPieceProcessor(vocab, unk_token="[UNK]")
+    assert processor.decode([1, 6, 5]) == "i don't"
+    assert processor.decode([1, 8]) == "i's"
+    assert processor.decode([1, 2, 3, 4]) == "i don ' t"
+
+
+def test_encode_single_token_returns_emitted_id():
+    from tokenicer.engines.tiktoken import Encoding
+
+    encoding = Encoding(
+        "mapped",
+        pat_str=r"\S+",
+        mergeable_ranks={b"a": 0, b"b": 1, b"ab": 2},
+        token_ids={b"a": 10, b"b": 11, b"ab": 12},
+        special_tokens={},
+    )
+    assert encoding.encode_single_token("ab") == 12
+    assert encoding.encode_single_piece("ab") == [12]

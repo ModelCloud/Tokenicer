@@ -48,6 +48,17 @@ def _reference_encode(text: str, pattern: str, ranks: dict[bytes, int]) -> list[
     return output
 
 
+def test_native_rejects_uint32_max_token_id():
+    """A vocabulary id of UINT32_MAX must not wrap the decode-table size."""
+    from array import array
+
+    backend = native(EngineConfig())
+    with pytest.raises(ValueError):
+        backend.Encoder(
+            r"\S+", b"a", array("I", [0, 1]), array("I", [0]), array("I", [0xFFFFFFFF])
+        )
+
+
 def test_native_engine_is_active():
     encoding = Encoding(
         "native",
