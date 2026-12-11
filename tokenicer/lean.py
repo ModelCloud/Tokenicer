@@ -846,6 +846,19 @@ def _read_legacy_wordpiece_metadata(vocab_path: Path, config: dict[str, Any]) ->
     config["added_tokens_decoder"] = declarations
 
 
+def _wordpiece_added_declarations(config: dict[str, Any]):
+    declarations = config.get("added_tokens_decoder")
+    if not isinstance(declarations, dict):
+        return
+    for declared_id, entry in declarations.items():
+        if not isinstance(entry, dict) or not isinstance(
+            token := entry.get("content"), str
+        ):
+            continue
+        if token and declared_id.isascii() and declared_id.isdecimal():
+            yield int(declared_id), token, entry
+
+
 def _wordpiece_from_vocab(
     vocab_path: Path,
     config: dict[str, Any],
@@ -877,6 +890,13 @@ def _wordpiece_from_vocab(
             for token, token_id in vocab.items()
             if token_id in requested_ids
         }
+        unresolved_ids = requested_ids - names_by_id.keys()
+        if unresolved_ids:
+            names_by_id.update(
+                (token_id, token)
+                for token_id, token, _ in _wordpiece_added_declarations(config)
+                if token_id in unresolved_ids
+            )
         for field, token_id in explicit_ids.items():
             if token_id in names_by_id:
                 role_config[field] = names_by_id[token_id]
@@ -905,22 +925,13 @@ def _wordpiece_from_vocab(
         if is_special:
             special.setdefault(token, token_id)
 
-    declarations = config.get("added_tokens_decoder")
-    if isinstance(declarations, dict):
-        for declared_id, entry in declarations.items():
-            if not isinstance(entry, dict) or not isinstance(
-                token := entry.get("content"), str
-            ):
-                continue
-            if not token or not declared_id.isascii() or not declared_id.isdecimal():
-                continue
-            token_id = int(declared_id)
-            vocab_id = vocab.get(token)
-            if vocab_id is not None and vocab_id != token_id:
-                raise ValueError(
-                    f"Tokenicer: added token {token!r} does not occupy ID {token_id}"
-                )
-            add_token(token, token_id, entry, is_special=entry.get("special") is True)
+    for token_id, token, entry in _wordpiece_added_declarations(config):
+        vocab_id = vocab.get(token)
+        if vocab_id is not None and vocab_id != token_id:
+            raise ValueError(
+                f"Tokenicer: added token {token!r} does not occupy ID {token_id}"
+            )
+        add_token(token, token_id, entry, is_special=entry.get("special") is True)
 
     # An ID-specific declaration owns the flags when both forms name a token.
     for field in _SPECIAL_TOKEN_FIELDS:
@@ -1443,7 +1454,7 @@ def _sentencepiece_checkpoint(
         fast is True or (fast is None and tokenizer_class == "LlamaTokenizerFast")
     )
     nonlegacy_fast = legacy is False and fast is not False
-    if not (legacy_fast or (nonlegacy_fast and has_declarations)):
+    if not (legacy_fast or nonlegacy_fast):
         return SentencePieceProcessor(model_file=model_file, runtime=runtime)
 
     payload = model_file.read_bytes()

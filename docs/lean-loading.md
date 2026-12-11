@@ -78,8 +78,8 @@ ID iterators, including on model-only SentencePiece checkpoints.
   whitespace on each line. The loader resolves the conventional BERT
   special-token names, or names declared in the tokenizer configuration,
   against the vocabulary and honors the configured Han character splitting.
-  Explicit special-token IDs that resolve in the vocabulary take precedence
-  over configured names and defaults.
+  Explicit special-token IDs that resolve in the vocabulary or declared
+  added tokens take precedence over configured names and defaults.
   For legacy metadata without `added_tokens_decoder`, the loader also reads
   named and additional special tokens from `special_tokens_map.json` and
   preserves the added token IDs in `added_tokens.json`. If both files name
@@ -190,13 +190,11 @@ current messages, configuration, and keyword arguments.
   vocabulary uses its own serialized pipeline. Saved Metaspace graphs use
   their declared normalization and decoding.
   Compatible model-only fast Llama checkpoints respect `add_prefix_space`
-  in legacy and non-legacy modes. With added-token metadata, the loader
-  rebuilds the fast pipeline and keeps its declared IDs, matching flags,
-  and byte fallback decoder. Legacy fast checkpoints can also declare IDs
-  in `added_tokens.json`. A compatible legacy fast model recognizes its own
-  control pieces and unknown token even without an added-token table. An
-  explicit `LlamaTokenizerFast` class selects that path when `use_fast` is
-  absent.
+  in legacy and non-legacy modes. The reconstructed fast pipeline keeps
+  declared matching flags, byte fallback, and model-defined special IDs,
+  including when the config omits an added-token table. Legacy fast
+  checkpoints can also declare IDs in `added_tokens.json`. An explicit
+  `LlamaTokenizerFast` class selects the fast path when `use_fast` is absent.
 - `TemplateProcessing`, `BertProcessing`, and `RobertaProcessing`
   post-processors, including
   `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`. A template

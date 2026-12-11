@@ -515,6 +515,49 @@ def test_vocab_only_wordpiece_reads_legacy_named_special_tokens(
     assert tokenizer.decode(expected[0], skip_special_tokens=True) == "a"
 
 
+@pytest.mark.parametrize(
+    ("use_stale_name", "added_id"), [(False, "5"), (True, "5"), (True, "05")]
+)
+def test_vocab_only_wordpiece_resolves_boundary_role_to_added_id(
+    tmp_path, use_stale_name, added_id
+):
+    from tokenizers import BertWordPieceTokenizer
+
+    from tokenicer import render_chat
+
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_text("[PAD]\n[UNK]\n[CLS]\n[SEP]\nhello\n", encoding="utf-8")
+    config = {
+        "cls_token_id": 5,
+        "added_tokens_decoder": {
+            added_id: {"content": "<OPEN>", "special": True, "normalized": False}
+        },
+        "chat_template": "{{ cls_token }}{{ messages[0].content }}{{ sep_token }}",
+    }
+    if use_stale_name:
+        config["cls_token"] = "[CLS]"
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(config), encoding="utf-8"
+    )
+    reference = BertWordPieceTokenizer(str(vocab_file))
+    assert reference.add_special_tokens(["<OPEN>"]) == 1
+    assert reference.token_to_id("<OPEN>") == 5
+    reference._tokenizer.post_processor = processors.BertProcessing(
+        ("[SEP]", 3), ("<OPEN>", 5)
+    )
+    actual = load(tmp_path)
+    lines = ["hello", "", "你好", "<OPEN> hello"]
+    expected = [row.ids for row in reference.encode_batch(lines)]
+    assert actual(lines)["input_ids"] == expected
+    for text, ids in zip(lines, expected, strict=True):
+        assert actual.encode(text) == ids
+        assert actual.decode(ids, skip_special_tokens=True) == reference.decode(
+            ids, skip_special_tokens=True
+        )
+    messages = [{"role": "user", "content": "hello 世界"}]
+    assert render_chat(actual, messages) == "<OPEN>hello 世界[SEP]"
+
+
 @pytest.mark.parametrize("include_default_names", [False, True])
 def test_vocab_only_wordpiece_resolves_special_roles_by_id(
     tmp_path, include_default_names
@@ -2967,7 +3010,8 @@ def test_model_only_sentencepiece_uses_boundary_ids_from_model(
 
 
 @pytest.mark.parametrize("prefix", [False, True])
-def test_model_only_legacy_fast_llama_preserves_model_specials(tmp_path, prefix):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_model_only_fast_llama_preserves_model_specials(tmp_path, prefix, legacy):
     from tokenicer import SentencePieceProcessor, encode_chat
     from tokenicer.engines.sentencepiece_model_pb2 import (
         CONTROL,
@@ -2995,8 +3039,8 @@ def test_model_only_legacy_fast_llama_preserves_model_specials(tmp_path, prefix)
     data = proto.SerializeToString()
     (tmp_path / "tokenizer.model").write_bytes(data)
     config = {
-        "tokenizer_class": "LlamaTokenizer",
-        "legacy": True,
+        "tokenizer_class": "LlamaTokenizer" if legacy else "LlamaTokenizerFast",
+        "legacy": legacy,
         "use_fast": True,
         "add_prefix_space": prefix,
         "add_bos_token": True,
@@ -3009,10 +3053,15 @@ def test_model_only_legacy_fast_llama_preserves_model_specials(tmp_path, prefix)
 
     vocab = {piece: i for i, (piece, _) in enumerate(pieces)}
     reference = Tokenizer(models.BPE(vocab, [("▁", "a")], unk_token="<unk>"))
-    prefix_steps = [normalizers.Prepend("▁")] if prefix else []
-    reference.normalizer = normalizers.Sequence(
-        [*prefix_steps, normalizers.Replace(" ", "▁")]
-    )
+    if legacy:
+        prefix_steps = [normalizers.Prepend("▁")] if prefix else []
+        reference.normalizer = normalizers.Sequence(
+            [*prefix_steps, normalizers.Replace(" ", "▁")]
+        )
+    else:
+        reference.pre_tokenizer = pre_tokenizers.Metaspace(
+            replacement="▁", prepend_scheme="first" if prefix else "never", split=False
+        )
     decoder_steps = [decoders.Replace("▁", " "), decoders.Fuse()]
     if prefix:
         decoder_steps.append(decoders.Strip(" ", 1, 0))
@@ -3020,7 +3069,7 @@ def test_model_only_legacy_fast_llama_preserves_model_specials(tmp_path, prefix)
     reference.add_special_tokens(["<unk>", "<s>", "</s>"])
 
     tokenizer = load(tmp_path)
-    texts = ["", "a 界", "<s>a 界</s>", "  </s> a  ", "<unk>", "<s></s>"]
+    texts = ["", "a 界", "<s>a 界</s>", "  </s> a  ", "<unk>", "<s></s>", " a", "  a"]
     expected = [row.ids for row in reference.encode_batch(texts)]
     for text, ids in zip(texts, expected, strict=True):
         assert tokenizer.encode(text, special_tokens=False) == ids
@@ -3079,18 +3128,18 @@ def test_model_only_legacy_fast_llama_can_disable_the_model_prefix(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("settings", "collapse_spaces", "use_prefix"),
+    ("settings", "collapse_spaces", "fast_mode"),
     [
-        ({}, False, True),
-        ({"use_fast": False}, False, False),
-        ({"legacy": False}, False, False),
-        ({"add_prefix_space": False}, False, False),
-        ({"tokenizer_class": "T5Tokenizer"}, False, False),
-        ({}, True, False),
+        ({}, False, "legacy"),
+        ({"use_fast": False}, False, None),
+        ({"legacy": False}, False, "nonlegacy"),
+        ({"add_prefix_space": False}, False, None),
+        ({"tokenizer_class": "T5Tokenizer"}, False, None),
+        ({}, True, None),
     ],
 )
 def test_model_only_fast_llama_normalization(
-    tmp_path, settings, collapse_spaces, use_prefix
+    tmp_path, settings, collapse_spaces, fast_mode
 ):
     from tokenicer import SentencePieceProcessor
     from tokenicer.engines.sentencepiece_model_pb2 import (
@@ -3126,15 +3175,20 @@ def test_model_only_fast_llama_normalization(
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(config | settings))
 
     reference = Tokenizer(models.BPE(vocab, [("▁", "a")], unk_token="<unk>"))
-    reference.normalizer = normalizers.Sequence(
-        [normalizers.Prepend("▁"), normalizers.Replace(" ", "▁")]
-    )
+    if fast_mode == "legacy":
+        reference.normalizer = normalizers.Sequence(
+            [normalizers.Prepend("▁"), normalizers.Replace(" ", "▁")]
+        )
+    elif fast_mode == "nonlegacy":
+        reference.pre_tokenizer = pre_tokenizers.Metaspace(
+            replacement="▁", prepend_scheme="first", split=False
+        )
     texts = ["", "a", " a", "  a", "\n", "a  a"]
     raw_processor = SentencePieceProcessor(model_file=model)
     assert raw_processor.encode("a") == [4]
     expected = (
         [row.ids for row in reference.encode_batch(texts)]
-        if use_prefix
+        if fast_mode is not None
         else raw_processor.encode(texts)
     )
     tokenizer = load(tmp_path)
