@@ -83,6 +83,8 @@ def main():
         raw = b"YQ== 0\nYg== 1\nYWI= 2\n"
         ranks.write_bytes(raw)
         bpe = assets.load_tiktoken(ranks, pattern=r"\p{L}+", special_tokens={"<eos>": 3}, expected_hash=sha256(raw).hexdigest())
+        assert bpe._native_encoder is not None
+        assert bpe.encode_ordinary("a") == [0]
         assert bpe.encode_ordinary_batch(["ab", "a"]) == [[2], [0]]
         assert bpe.encode("ab<eos>", allowed_special={"<eos>"}) == [2, 3]
         assert bpe.decode([2, 3]) == "ab<eos>"
