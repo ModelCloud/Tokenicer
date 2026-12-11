@@ -63,6 +63,26 @@ static int tc_abi_append_short_piece(const tc_encoder *encoder,
     return 0;
 }
 
+static void tc_abi_compact_piece(tc_buffer *pending, size_t length) {
+    const size_t minimum_saving = (64u * 1024u) / sizeof(*pending->ids);
+    size_t capacity = pending->capacity;
+    uint32_t *ids;
+
+    if (length > capacity / 2 || capacity - length < minimum_saving) {
+        return;
+    }
+    /* Keep the same doubling increments as a growing token buffer. */
+    do {
+        capacity /= 2;
+    } while (capacity / 2 >= length);
+
+    ids = realloc(pending->ids, capacity * sizeof(*ids));
+    if (ids != NULL) {
+        pending->ids = ids;
+        pending->capacity = capacity;
+    }
+}
+
 static int tc_abi_append(const tokenicer_encoder *encoder, const uint8_t *text,
                          size_t length, tokenicer_buffer *out,
                          int single_piece) {
@@ -129,6 +149,9 @@ static int tc_abi_append(const tokenicer_encoder *encoder, const uint8_t *text,
         memmove(pending.ids + out->length, pending.ids,
                 pending.length * sizeof(*out->ids));
         memcpy(pending.ids, out->ids, out->length * sizeof(*out->ids));
+    }
+    if (single_piece) {
+        tc_abi_compact_piece(&pending, out->length + pending.length);
     }
     free(out->ids);
     out->ids = pending.ids;

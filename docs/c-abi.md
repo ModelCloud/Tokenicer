@@ -111,7 +111,10 @@ Rules the implementation guarantees:
   emitted. On success the caller's allocation is reused when the appended IDs
   fit. An exact pre-split token needs one output slot. A pre-split piece of
   up to 256 bytes uses stack staging when the caller's unused ID capacity
-  cannot hold the worst-case output.
+  cannot hold the worst-case output. When a large merged pre-split result
+  replaces the caller's allocation, Tokenicer attempts to compact the ID
+  buffer if the output uses at most half of the staging capacity and can
+  save at least 64 KiB.
 - `encode_batch` zeroes `out` on failure. A successful empty batch has one
   zero offset and no IDs or counts. An empty item inside a batch can use a
   NULL text pointer with length zero and retains its position in the result.
