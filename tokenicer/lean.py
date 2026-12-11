@@ -28,7 +28,7 @@ from .engines.sentencepiece import (
     SentencePieceProcessor,
     TrainerSpec,
 )
-from .engines.tiktoken import Encoding
+from .engines.tiktoken import Encoding, _saved_split_can_match_empty
 from .engines.wordpiece import WordPieceProcessor
 from .local_asset import (
     _QWEN_BPE_TOKENIZER_CLASSES,
@@ -374,8 +374,9 @@ def _bpe_requires_serialized(
             "$" in regex
             or "^" in regex.replace("[^", "[")
             or pcre.search(r"\\[hHvV]|\(\?[isx-]*m", regex)
+            or (regex != _GPT2_PATTERN and _saved_split_can_match_empty(regex))
         ):
-            # Preserve the saved graph's anchor, escape, and multiline semantics.
+            # Preserve the saved graph's regex dialect and empty-match advancement.
             return True
 
         for step in normalizers:

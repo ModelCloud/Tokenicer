@@ -267,6 +267,23 @@ def _flatten_nested_classes(pattern: str) -> str:
     return "".join(output) if changed else pattern
 
 
+def _saved_split_can_match_empty(pattern: str) -> bool:
+    """Allow the saved engine to advance after a zero-width match."""
+    translated = _translate_rust_class_intersection(_flatten_nested_classes(pattern))
+    if translated in _FULL_COVERAGE_SPLITS:
+        return False
+    # Assertions can match empty at a position in nonempty text even when an
+    # empty subject cannot satisfy them.
+    if pcre.search(r"\\[bBGK]|\(\?<?[=!]", pattern):
+        return True
+    try:
+        return pcre.search(translated, "") is not None
+    except pcre.PcreError:
+        # A construct that only the saved regex engine can compile belongs
+        # on that path as well.
+        return True
+
+
 class _LiteralMatch(NamedTuple):
     token: str
     position: int
