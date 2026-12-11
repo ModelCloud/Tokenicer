@@ -66,6 +66,11 @@ APIs above.
 
 ### Render a local chat template
 
+Chat templates accept LF, CRLF, and CR source line endings. Filters such as
+`map`, `selectattr`, `rejectattr`, `join`, and `sort` can select nested
+attributes with a dotted path. Explicit `escape` and `e` filters HTML-escape
+text.
+
 Load the local `.jinja` file once, then render each conversation with the
 compiled template. Rendering uses Tokenicer's own engine
 (`tokenicer.chat_template`), which implements the Jinja2 subset that model

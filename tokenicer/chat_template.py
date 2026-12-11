@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from html import escape as html_escape
 
 
 class Unsupported(Exception):
@@ -211,13 +212,9 @@ def _get_attr(obj, name):
     if isinstance(obj, _Loop):
         return obj.get(name)
     if isinstance(obj, dict):
-        try:
-            return obj[name]
-        except KeyError:
-            pass
         if name in _MAPPING_METHODS:
             return _BoundMethod(obj, name)
-        return UNDEFINED
+        return obj.get(name, UNDEFINED)
     if isinstance(obj, str):
         if name in _STRING_METHODS:
             return _BoundMethod(obj, name)
@@ -271,7 +268,7 @@ _OPS = (
 
 
 def _lex(source):
-    source = source.removesuffix("\n")
+    source = source.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n")
     tokens = []
     pos = 0
     size = len(source)
@@ -858,8 +855,11 @@ def _filter_default(value, default="", boolean=False):
 def _filter_int(value, default=0, base=10):
     try:
         return int(value, base) if isinstance(value, str) else int(value)
-    except (TypeError, ValueError):
-        return default
+    except (TypeError, ValueError, OverflowError):
+        try:
+            return int(float(value))
+        except (TypeError, ValueError, OverflowError):
+            return default
 
 
 def _filter_float(value, default=0.0):
@@ -869,48 +869,125 @@ def _filter_float(value, default=0.0):
         return default
 
 
-def _filter_selectattr(value, attribute, test=None, *args):
+def _attribute_path(attribute):
+    if attribute is None:
+        return ()
+    if isinstance(attribute, str):
+        return tuple(
+            int(part) if part.isascii() and part.isdigit() else part
+            for part in attribute.split(".")
+        )
+    return (attribute,)
+
+
+def _attribute_value(value, path, default=UNDEFINED):
+    for part in path:
+        item = _get_item(value, part)
+        if item is UNDEFINED and isinstance(part, str):
+            item = _get_attr(value, part)
+        value = default if item is UNDEFINED else item
+    return value
+
+
+def _filter_selected(value, test, args, kwargs, *, attribute=None, reject=False):
+    if not _truthy(value):
+        return []
+    function = _truthy if test is None else _TESTS.get(test)
+    if function is None:
+        raise Unsupported(f"unsupported test {test!r}")
+    path = _attribute_path(attribute)
+    return [
+        item
+        for item in value
+        if bool(function(_attribute_value(item, path), *args, **kwargs)) != reject
+    ]
+
+
+def _filter_select(value, test=None, *args, **kwargs):
+    return _filter_selected(value, test, args, kwargs)
+
+
+def _filter_selectattr(value, attribute, test=None, *args, **kwargs):
+    return _filter_selected(value, test, args, kwargs, attribute=attribute)
+
+
+def _filter_rejectattr(value, attribute, test=None, *args, **kwargs):
+    return _filter_selected(value, test, args, kwargs, attribute=attribute, reject=True)
+
+
+def _filter_reject(value, test=None, *args, **kwargs):
+    return _filter_selected(value, test, args, kwargs, reject=True)
+
+
+def _filter_map(value, *args, **kwargs):
+    if not _truthy(value):
+        return []
+    if not args and "attribute" in kwargs:
+        path = _attribute_path(kwargs.pop("attribute"))
+        default = kwargs.pop("default", None)
+        if kwargs:
+            raise TypeError("unexpected keyword in attribute map")
+        fallback = UNDEFINED if default is None else default
+        return [_attribute_value(item, path, fallback) for item in value]
+    if not args:
+        raise TypeError("map expects a filter name or an attribute")
+    name, *arguments = args
+    function = _FILTERS.get(name)
+    if function is None:
+        raise Unsupported(f"unsupported filter {name!r}")
+    return [function(item, *arguments, **kwargs) for item in value]
+
+
+def _filter_join(value, separator="", attribute=None):
+    path = _attribute_path(attribute)
+    return separator.join(_to_text(_attribute_value(item, path)) for item in value)
+
+
+def _filter_sort(value, reverse=False, case_sensitive=False, attribute=None):
+    attributes = attribute.split(",") if isinstance(attribute, str) else [attribute]
+    paths = tuple(_attribute_path(entry) for entry in attributes)
+
+    def key(item):
+        values = (_attribute_value(item, path) for path in paths)
+        return tuple(
+            value.lower() if not case_sensitive and isinstance(value, str) else value
+            for value in values
+        )
+
+    return sorted(value, key=key, reverse=reverse)
+
+
+def _filter_unique(value, case_sensitive=False, attribute=None):
+    path = _attribute_path(attribute)
     result = []
+    seen = set()
     for item in value:
-        candidate = _get_attr(item, attribute)
-        if test is None:
-            if _truthy(candidate):
-                result.append(item)
-            continue
-        function = _TESTS.get(test)
-        if function is None:
-            raise Unsupported(f"unsupported test {test!r}")
-        if function(candidate, *args):
+        key = _attribute_value(item, path)
+        if not case_sensitive and isinstance(key, str):
+            key = key.lower()
+        if key not in seen:
+            seen.add(key)
             result.append(item)
     return result
 
 
-def _filter_rejectattr(value, attribute, test=None, *args):
-    kept = _filter_selectattr(value, attribute, test, *args)
-    return [item for item in value if item not in kept]
+def _filter_escape(value):
+    return (
+        html_escape(_to_text(value))
+        .replace("&quot;", "&#34;")
+        .replace("&#x27;", "&#39;")
+    )
 
 
-def _filter_select(value, test=None, *args):
-    if test is None:
-        return [item for item in value if _truthy(item)]
-    function = _TESTS.get(test)
-    if function is None:
-        raise Unsupported(f"unsupported test {test!r}")
-    return [item for item in value if function(item, *args)]
-
-
-def _filter_reject(value, test=None, *args):
-    kept = _filter_select(value, test, *args)
-    return [item for item in value if item not in kept]
-
-
-def _filter_map(value, attribute=None, default=None):
-    if attribute is None:
-        return list(value)
-    function = _FILTERS.get(attribute)
-    if function is not None:
-        return [function(item) for item in value]
-    return [_get_attr(item, attribute) for item in value]
+def _filter_indent(value, width=4, first=False, blank=False):
+    indentation = width if isinstance(width, str) else " " * width
+    lines = (_to_text(value) + "\n").splitlines()
+    return "\n".join(
+        indentation + line
+        if (index or first) and (line or blank or not index)
+        else line
+        for index, line in enumerate(lines)
+    )
 
 
 _FILTERS = {
@@ -922,8 +999,8 @@ _FILTERS = {
     "count": lambda value: 0 if value is UNDEFINED else len(value),
     "string": _to_text,
     "safe": lambda value: value,
-    "e": lambda value: _to_text(value),
-    "escape": lambda value: _to_text(value),
+    "e": _filter_escape,
+    "escape": _filter_escape,
     "upper": lambda value: _to_text(value).upper(),
     "lower": lambda value: _to_text(value).lower(),
     "title": lambda value: _to_text(value).title(),
@@ -931,11 +1008,13 @@ _FILTERS = {
     "replace": lambda value, old, new, count=-1: _to_text(value).replace(
         old, new, count
     ),
-    "join": lambda value, separator="": separator.join(
-        _to_text(item) for item in value
+    "join": _filter_join,
+    "first": lambda value: (
+        next(iter(value), UNDEFINED) if _truthy(value) else UNDEFINED
     ),
-    "first": lambda value: value[0] if value else UNDEFINED,
-    "last": lambda value: value[-1] if value else UNDEFINED,
+    "last": lambda value: (
+        next(reversed(value), UNDEFINED) if _truthy(value) else UNDEFINED
+    ),
     "list": lambda value: list(value),
     "int": _filter_int,
     "float": _filter_float,
@@ -944,16 +1023,16 @@ _FILTERS = {
     "sum": sum,
     "min": min,
     "max": max,
-    "reverse": lambda value: list(reversed(value)),
-    "sort": lambda value, reverse=False: sorted(value, reverse=reverse),
-    "unique": lambda value: list(dict.fromkeys(value)),
-    "items": lambda value: list(value.items()),
+    "reverse": lambda value: (
+        value[::-1] if isinstance(value, str) else list(reversed(value))
+    ),
+    "sort": _filter_sort,
+    "unique": _filter_unique,
+    "items": lambda value: [] if value is UNDEFINED else list(value.items()),
     "dictsort": lambda value, by="key", reverse=False: sorted(
         value.items(), key=lambda pair: pair[0 if by == "key" else 1], reverse=reverse
     ),
-    "indent": lambda value, width=4, first=False, blank=False: _to_text(value).replace(
-        "\n", "\n" + " " * width
-    ),
+    "indent": _filter_indent,
     "selectattr": _filter_selectattr,
     "rejectattr": _filter_rejectattr,
     "select": _filter_select,

@@ -23,15 +23,36 @@ def _templates():
     if not _MODEL_DIR.is_dir():
         return {}
     found = {}
-    for config in sorted(_MODEL_DIR.glob("*/tokenizer_config.json")):
+    for checkpoint in sorted(_MODEL_DIR.iterdir()):
+        if not checkpoint.is_dir():
+            continue
+        standalone = checkpoint / "chat_template.jinja"
         try:
-            data = json.loads(config.read_text(encoding="utf-8"))
+            if standalone.is_file():
+                template = standalone.read_bytes().decode("utf-8")
+            else:
+                config = checkpoint / "tokenizer_config.json"
+                data = json.loads(config.read_text(encoding="utf-8"))
+                template = data.get("chat_template") if isinstance(data, dict) else None
         except (OSError, ValueError):
             continue
-        template = data.get("chat_template")
         if isinstance(template, str) and template.strip():
-            found.setdefault(template, config.parent.name)
+            found.setdefault(template, checkpoint.name)
     return found
+
+
+def test_corpus_discovers_standalone_templates(tmp_path, monkeypatch):
+    standalone = tmp_path / "standalone"
+    standalone.mkdir()
+    (standalone / "chat_template.jinja").write_text("first", encoding="utf-8")
+    override = tmp_path / "override"
+    override.mkdir()
+    (override / "tokenizer_config.json").write_text(
+        json.dumps({"chat_template": "inline"}), encoding="utf-8"
+    )
+    (override / "chat_template.jinja").write_text("second", encoding="utf-8")
+    monkeypatch.setitem(globals(), "_MODEL_DIR", tmp_path)
+    assert _templates() == {"first": "standalone", "second": "override"}
 
 
 _TEMPLATES = _templates()
