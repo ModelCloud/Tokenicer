@@ -50,6 +50,9 @@ Eligible BPE and SentencePiece batches use their engine's batch path with the
 thread count from `RuntimeConfig`. With `skip_special_tokens=True`, decoding
 omits special IDs resolved from checkpoint token names and configured padding.
 The filter reads integer-like token IDs through their `__index__` method.
+Serialized BPE and WordPiece graphs use their saved decoder's filtering
+rules for normalized added specials. Their checkpoint decoder also accepts
+one-shot ID iterators.
 
 ## What it reads
 
@@ -110,6 +113,7 @@ current messages, configuration, and keyword arguments.
   checkpoints skip unmapped IDs during decode. The loader uses the saved
   graph when distinct vocabulary entries decode to identical byte strings
   or an added token shares an ID with a different model piece.
+  The saved ByteLevel decoder also applies its byte alphabet to added specials.
   The loader verifies that its byte-rank representation preserves the exact
   declared merge pairs. Graphs that need pair-specific ranks use the
   serialized backend. BPE graphs with a `Digits` stage also use the serialized

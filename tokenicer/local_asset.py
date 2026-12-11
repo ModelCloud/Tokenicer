@@ -5,6 +5,7 @@
 
 import codecs
 import json
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from .chat_asset import load_chat_template
@@ -63,7 +64,11 @@ class _SerializedTokenizer:
             return list(self._input_template) if special_tokens else []
         return row.ids
 
-    def decode(self, ids: list[int], *, skip_special_tokens: bool = False) -> str:
+    def decode(
+        self, ids: Sequence[int] | Iterator[int], *, skip_special_tokens: bool = False
+    ) -> str:
+        if isinstance(ids, Iterator):
+            ids = tuple(ids)
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 
     def _truncation_limit(self, max_length: int) -> int:
