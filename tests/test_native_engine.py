@@ -667,6 +667,7 @@ def test_native_matches_reference_pretokenization():
 
 def test_native_batch_matches_sequential():
     ranks = {bytes([value]): value for value in range(256)}
+    ranks[b"word"] = 300
     encoding = Encoding(
         "batch", pat_str=r"\p{L}+|\s+", mergeable_ranks=ranks, special_tokens={}
     )

@@ -1001,9 +1001,10 @@ void tc_batch_free(tc_batch *batch) {
     batch->count = 0;
 }
 
-int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
-                    const size_t *lengths, size_t count, int threads,
-                    tc_batch *out) {
+static int tc_encode_batch_impl(const tc_encoder *encoder,
+                                const uint8_t *const *texts, const size_t *lengths,
+                                size_t count, int threads, tc_batch *out,
+                                int compact_output) {
     size_t total_bytes = 0;
     size_t nonempty = 0;
     size_t index;
@@ -1065,7 +1066,9 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
         status = tc_encode_batch_segmented(encoder, texts, lengths, count,
                                            total_bytes, threads, out);
         if (status == 0) {
-            tc_batch_shrink_ids(out, total_bytes);
+            if (compact_output) {
+                tc_batch_shrink_ids(out, total_bytes);
+            }
             return 0;
         }
         if (status != -1) {
@@ -1094,12 +1097,23 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
                               &batch_status);
         status = tc_batch_result(&error);
     }
-    if (status == 0) {
+    if (status != 0) {
+        tc_batch_free(out);
+    } else if (compact_output) {
         tc_batch_compact(out);
         tc_batch_shrink_ids(out, total_bytes);
     }
-    if (status != 0) {
-        tc_batch_free(out);
-    }
     return status;
+}
+
+int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
+                    const size_t *lengths, size_t count, int threads,
+                    tc_batch *out) {
+    return tc_encode_batch_impl(encoder, texts, lengths, count, threads, out, 1);
+}
+
+int tc_encode_batch_rows(const tc_encoder *encoder, const uint8_t *const *texts,
+                         const size_t *lengths, size_t count, int threads,
+                         tc_batch *out) {
+    return tc_encode_batch_impl(encoder, texts, lengths, count, threads, out, 0);
 }

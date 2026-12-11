@@ -97,6 +97,12 @@ int tc_encode_batch(const tc_encoder *encoder, const uint8_t *const *texts,
                     const size_t *lengths, size_t count, int threads,
                     tc_batch *out);
 
+/* Temporary result for callers that read each row using its offset and count.
+ * There may be gaps between rows, and offsets[count] can exceed the ID count. */
+int tc_encode_batch_rows(const tc_encoder *encoder, const uint8_t *const *texts,
+                         const size_t *lengths, size_t count, int threads,
+                         tc_batch *out);
+
 void tc_batch_free(tc_batch *batch);
 
 #ifdef __cplusplus
