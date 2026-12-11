@@ -260,12 +260,6 @@ tc_cache *tc_cache_acquire_for_text(uint64_t owner, size_t text_length) {
     return tc_cache_acquire_tier(owner, wanted);
 }
 
-void tc_cache_hint(uint64_t owner, size_t text_length) {
-    if (text_length >= (32u << 10)) {
-        (void)tc_cache_acquire_for_text(owner, text_length);
-    }
-}
-
 int tc_cache_get_on(tc_cache *cache, const uint8_t *key, size_t length,
                     uint32_t *out, size_t capacity, size_t *out_len) {
     uint64_t packed;

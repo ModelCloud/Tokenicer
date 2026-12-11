@@ -408,6 +408,8 @@ typedef struct {
     const uint8_t *text;
     tc_buffer *out;
     tc_cache *cache;
+    size_t cache_hint;
+    int cache_checked;
     int error;
 } tc_encode_context;
 
@@ -429,6 +431,11 @@ static inline int tc_encode_piece(void *raw, size_t start, size_t end) {
                               &produced)) {
         context->out->length += produced;
         return 0;
+    }
+    if (!context->cache_checked) {
+        context->cache = tc_cache_acquire_for_text(context->encoder->id,
+                                                   context->cache_hint);
+        context->cache_checked = 1;
     }
     /* The caller reserved room for the whole subject, so no per-piece grow. */
     if (tc_cache_get_on(context->cache, context->text + start, piece_length,
@@ -456,7 +463,7 @@ static inline int tc_encode_piece(void *raw, size_t start, size_t end) {
 
 int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
                        size_t length, tc_buffer *out) {
-    tc_encode_context context;
+    tc_encode_context context = {0};
     int result;
 
     if (encoder == NULL || out == NULL || (length && text == NULL)) {
@@ -468,8 +475,7 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
     context.encoder = encoder;
     context.text = text;
     context.out = out;
-    context.cache = tc_cache_acquire_for_text(encoder->id, length);
-    context.error = 0;
+    context.cache_hint = length;
     if (tc_buffer_reserve(out, out->length + length) != 0) {
         return -1;
     }
@@ -741,20 +747,22 @@ static void tc_run_worker(void *raw, size_t index) {
     tc_run *run = &context->runs[index];
     size_t offset = context->out->offsets[run->doc];
     const uint32_t *steps = context->out->ids + offset;
-    const uint8_t *text = context->texts[run->doc];
     tc_buffer buffer = {context->out->ids + offset + run->start,
                         0, run->end - run->start};
+    tc_encode_context encode = {
+        .encoder = context->encoder,
+        .text = context->texts[run->doc],
+        .out = &buffer,
+        .cache_hint = run->end - run->start,
+    };
     size_t position = run->start;
 
     if (!tc_batch_should_run(&context->error, index)) {
         return;
     }
-    tc_cache_hint(tc_encoder_identity(context->encoder),
-                  run->end - run->start);
     while (position < run->end) {
         uint32_t step = steps[position];
         size_t length = step & ~TC_RUN_GAP;
-        int result;
         if (length == 0 || length > run->end - position) {
             tc_batch_record_error(&context->error, index, -1);
             return;
@@ -765,10 +773,8 @@ static void tc_run_worker(void *raw, size_t index) {
         }
         /* At most one ID is emitted per input byte, so this write cannot
          * extend past the current piece into an unread plan entry. */
-        result = tc_encode_single_piece(context->encoder, text + position,
-                                         length, &buffer);
-        if (result != 0) {
-            tc_batch_record_error(&context->error, index, result);
+        if (tc_encode_piece(&encode, position, position + length) != 0) {
+            tc_batch_record_error(&context->error, index, encode.error);
             return;
         }
         position += length;
