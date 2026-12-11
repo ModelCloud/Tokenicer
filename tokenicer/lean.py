@@ -88,7 +88,12 @@ def _apply_normalizer(text: str, node: Any) -> str:
         elif kind == "Lowercase":
             text = text.lower()
         elif kind == "Strip":
-            text = text.strip()
+            strip_left = step.get("strip_left", True)
+            strip_right = step.get("strip_right", True)
+            if strip_left:
+                text = text.strip() if strip_right else text.lstrip()
+            elif strip_right:
+                text = text.rstrip()
         elif kind == "Prepend":
             text = str(step.get("prepend", "")) + text
         elif kind == "Replace":
