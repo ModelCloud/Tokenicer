@@ -14,12 +14,14 @@ _RESERVED = pcre.compile(
 )
 
 
-@lru_cache(maxsize=64)
-def _compile(compiler, source):
+def _try_compile(compiler, source):
     try:
         return compiler(source)
     except ValueError:
         return None
+
+
+_compile = lru_cache(maxsize=64)(_try_compile)
 
 
 def _plain_text(tokenizer, conversation, compiler, options):
@@ -41,7 +43,12 @@ def _plain_text(tokenizer, conversation, compiler, options):
         )
     ):
         return None
-    template = _compile(compiler, source)
+    try:
+        hash(compiler)
+    except TypeError:
+        template = _try_compile(compiler, source)
+    else:
+        template = _compile(compiler, source)
     if template is None:
         return None
     try:
