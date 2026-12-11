@@ -122,8 +122,10 @@ keyword. Pass `runtime=RuntimeConfig(threads=N)` to an `Encoding`,
 the per-call keyword overrides it. There is no environment-variable switch.
 
 `threads=0` (the default) uses up to eight physical cores, counting each SMT
-core once. On Linux, the default is calculated from CPU affinity on first
-use. Native BPE may use fewer threads based on batch size and document length.
+core once. On Linux, the default is calculated from CPU affinity when an
+automatic batch first needs workers. Loading an encoding and using an explicit
+worker count skip this discovery. Native BPE may use fewer threads based on
+batch size and document length.
 `threads=1` runs inline. Each batch uses at most the requested number of
 threads, including the caller, even when the pool has more workers available.
 If worker items fail, native encoding reports the first failure in input

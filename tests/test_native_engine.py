@@ -776,6 +776,38 @@ def test_default_threads_uses_physical_cores_with_cap():
     assert default <= backend.cpu_count()
 
 
+@pytest.mark.parametrize("jit", [False, True])
+def test_encoding_discovers_automatic_workers_only_when_needed(monkeypatch, jit):
+    from tokenicer.engines import tiktoken
+
+    queries = []
+
+    def discover_workers():
+        queries.append(True)
+        return 2
+
+    target = native(EngineConfig()) if jit else tiktoken
+    monkeypatch.setattr(target, "default_threads", discover_workers)
+    encoding = Encoding(
+        "inline",
+        pat_str=".",
+        mergeable_ranks={b"a": 97, b"b": 98},
+        special_tokens={},
+        runtime=RuntimeConfig(threads=1),
+        engine_config=EngineConfig(jit=jit),
+    )
+    assert encoding.encode_ordinary_batch(["a", "b"]) == [[97], [98]]
+    assert encoding.decode_batch([[97], [98]]) == ["a", "b"]
+    assert queries == []
+
+    monkeypatch.setattr(sys, "_is_gil_enabled", lambda: False, raising=False)
+    assert encoding.decode_batch([[97], [98]], threads=0) == ["a", "b"]
+    assert queries == []
+    for _ in range(2):
+        assert encoding.decode_batch([[97] * 4096] * 16, threads=0) == ["a" * 4096] * 16
+    assert queries == [True]
+
+
 def test_runtime_selects_batch_workers():
     ranks = {bytes([value]): value for value in range(256)}
     encoding = Encoding(

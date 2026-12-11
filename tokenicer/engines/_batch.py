@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .config import default_threads
 
 
-def map_batch(fn, items, threads, *, auto_parallel, optimal=None):
+def map_batch(fn, items, threads, *, auto_parallel, worker_default=default_threads):
     size = len(items)
     if size < 2 or threads == 1:
         return [fn(item) for item in items]
@@ -24,7 +24,7 @@ def map_batch(fn, items, threads, *, auto_parallel, optimal=None):
         if size < 16 or sum(map(len, items)) < 65536:
             return [fn(item) for item in items]
     if automatic:
-        workers = min(size, optimal or default_threads())
+        workers = min(size, worker_default())
     else:
         workers = min(size, threads)
     if workers == 1:

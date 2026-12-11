@@ -386,11 +386,12 @@ class Encoding:
             )
         self._native_encoder = None
         native_backend = native(engine_config)
-        self._default_threads = (
-            native_backend.default_threads()
+        self._discover_default_threads = (
+            native_backend.default_threads
             if native_backend is not None
-            else default_threads()
+            else default_threads
         )
+        self._default_threads = None
         if native_backend is not None:
             blob, offsets, ranks, ids = _pack_vocabulary(
                 mergeable_ranks, self._token_ids
@@ -589,8 +590,14 @@ class Encoding:
             text,
             threads,
             auto_parallel=False,
-            optimal=self._default_threads,
         )
+
+    def _automatic_decode_threads(self) -> int:
+        if self._default_threads is None:
+            with self._fallback_lock():
+                if self._default_threads is None:
+                    self._default_threads = self._discover_default_threads()
+        return self._default_threads
 
     def _ordinary_batch_native(self, text: list[str], threads: int) -> list[list[int]]:
         try:
@@ -658,7 +665,6 @@ class Encoding:
             text,
             self._threads(threads),
             auto_parallel=False,
-            optimal=self._default_threads,
         )
 
     def decode_batch(
@@ -673,7 +679,7 @@ class Encoding:
             batch,
             self._threads(threads),
             auto_parallel=True,
-            optimal=self._default_threads,
+            worker_default=self._automatic_decode_threads,
         )
 
     def _raise_disallowed(self, token: str):
