@@ -12,6 +12,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pcre
 import pytest
@@ -109,6 +110,7 @@ def test_native_jit_configuration_from_cold_cache(tmp_path, setting):
             """
 import sys
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 import tokenicer
@@ -177,6 +179,71 @@ def test_native_batch_matches_sequential():
     expected = [encoding.encode_ordinary(text) for text in texts]
     for threads in (1, 2, 4, 8):
         assert encoding.encode_ordinary_batch(texts, threads=threads) == expected
+
+
+def test_first_special_decodes_share_initialized_backend(monkeypatch):
+    from tokenicer.engines import tiktoken
+
+    encoding = Encoding(
+        "special",
+        pat_str=".",
+        mergeable_ranks={b"a": 0},
+        special_tokens={"<s>": 1},
+    )
+    backend = tiktoken.kernels(EngineConfig())
+    bind = backend.bind_byte_pair_encoder
+    binding = Event()
+    release = Event()
+    second_decode = Event()
+    bind_count = 0
+
+    def wait_to_bind(ranks):
+        nonlocal bind_count
+        binding.set()
+        assert release.wait(timeout=5)
+        bind_count += 1
+        return bind(ranks)
+
+    monkeypatch.setattr(backend, "bind_byte_pair_encoder", wait_to_bind)
+
+    def decode_second():
+        second_decode.set()
+        return encoding.decode([1])
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(encoding.decode, [1])
+        try:
+            assert binding.wait(timeout=5)
+            second = pool.submit(decode_second)
+            assert second_decode.wait(timeout=5)
+            assert encoding._backend is None
+        finally:
+            release.set()
+        assert first.result(timeout=5) == "<s>"
+        assert second.result(timeout=5) == "<s>"
+    assert bind_count == 1
+
+
+def test_failed_backend_binding_can_retry(monkeypatch):
+    from tokenicer.engines import tiktoken
+
+    encoding = Encoding(
+        "special",
+        pat_str=".",
+        mergeable_ranks={b"a": 0},
+        special_tokens={"<s>": 1},
+    )
+    backend = tiktoken.kernels(EngineConfig())
+
+    def fail_to_bind(ranks):
+        raise RuntimeError("could not bind")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, "bind_byte_pair_encoder", fail_to_bind)
+        with pytest.raises(RuntimeError, match="could not bind"):
+            encoding.decode([1])
+
+    assert encoding.decode([1]) == "<s>"
 
 
 def test_native_is_thread_safe():
