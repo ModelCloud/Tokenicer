@@ -1,4 +1,4 @@
-![TokeNicer — a nicer tokenizer](docs/assets/tokenicer-banner.png)
+![TokeNicer — a nicer tokenizer](docs/assets/tokenicer-banner.webp)
 
 <p align="center">
   <a href="https://github.com/ModelCloud/Tokenicer/releases"><img src="https://img.shields.io/github/release/ModelCloud/Tokenicer.svg" alt="GitHub release"></a>
