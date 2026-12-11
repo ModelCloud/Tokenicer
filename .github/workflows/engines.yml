@@ -74,13 +74,21 @@ jobs:
           CC: gcc
         run: |
           @'
+          import subprocess
           from concurrent.futures import ThreadPoolExecutor
+          from pathlib import Path
           from threading import Barrier
 
           from tokenicer.engines import Encoding
 
           encoding = Encoding("windows", pat_str=".", mergeable_ranks={b"a": 0}, special_tokens={"<eos>": 1})
-          assert encoding._native_encoder is not None
+          if encoding._native_encoder is None:
+              assert encoding._backend.__file__.endswith(".pyd")
+              cache = Path.home() / ".cache" / "tokenicer" / "native"
+              for extension in cache.glob("*/*.pyd"):
+                  imports = subprocess.check_output(["objdump", "-p", str(extension)], text=True)
+                  print(*(line.strip() for line in imports.splitlines() if "DLL Name" in line), sep="\n")
+              raise AssertionError("native extension could not be loaded")
           barrier = Barrier(8)
 
           def run(length):
