@@ -93,7 +93,8 @@ ids = tokenizer.encode(prompt, special_tokens=False)
 When calling `render_chat(..., compile=...)`, the custom compiler can handle
 simple single-line templates with `add_generation_prompt`. If you pass other
 options, `render_chat()` forwards them to the tokenizer's own
-`apply_chat_template()`.
+`apply_chat_template()`. Compilers can be any callable.
+An unhashable callable is invoked without a compiled-template cache.
 
 ### Load Dream's published BPE files
 

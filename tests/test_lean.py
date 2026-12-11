@@ -718,7 +718,44 @@ def test_relative_chat_template_cache_detects_file_replacement(tmp_path, monkeyp
     assert len(loaded_paths) == 2
 
     template.unlink()
-    assert tokenizer.apply_chat_template(messages) == "cache-me.jinja"
+    with pytest.raises(FileNotFoundError, match="cache-me.jinja"):
+        tokenizer.apply_chat_template(messages)
+
+
+def test_missing_configured_chat_template_reports_file(tmp_path):
+    (tmp_path / "vocab.txt").write_text("[UNK]\na\n")
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"chat_template": "missing.jinja"})
+    )
+    tokenizer = load(tmp_path)
+    with pytest.raises(FileNotFoundError, match="missing.jinja"):
+        tokenizer.apply_chat_template([{"role": "user", "content": "a"}])
+
+
+def test_render_chat_accepts_unhashable_compiler():
+    from dataclasses import dataclass
+
+    from tokenicer import render_chat
+    from tokenicer.chat_asset import compile_chat_template
+
+    @dataclass
+    class Compiler:
+        calls: int = 0
+
+        def __call__(self, source):
+            self.calls += 1
+            return compile_chat_template(source)
+
+    class Checkpoint:
+        chat_template = "{{ messages[0].content }}"
+
+        def apply_chat_template(self, messages, **kwargs):
+            raise AssertionError("expected the compiler path")
+
+    compiler = Compiler()
+    messages = [{"role": "user", "content": "hello"}]
+    assert render_chat(Checkpoint(), messages, compile=compiler) == "hello"
+    assert compiler.calls == 1
 
 
 def test_render_chat_preserves_custom_options_when_compiler_is_supplied():
