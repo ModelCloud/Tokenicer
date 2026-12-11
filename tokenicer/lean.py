@@ -191,12 +191,35 @@ class _ByteLevelPrefixEncoding(Encoding):
         return super().encode_ordinary_batch(prefixed, threads=threads)
 
 
+def _can_flatten_bpe_merges(
+    declared: dict[bytes, tuple[bytes, bytes]], ranks: dict[bytes, int]
+) -> bool:
+    # Operations outside a token's byte interval can delay an internal merge,
+    # but cannot alter its order. If a merge crosses the interval boundary,
+    # the interval can no longer form a token because merges only join pieces.
+    # Replay each result through the flattened rank table and verify its last
+    # pair. This also validates the whole-piece shortcut for vocabulary hits.
+    from .engines._kernels import _byte_pair_merge_small
+
+    for result, (left, right) in declared.items():
+        if left not in ranks or right not in ranks or len(result) > 256:
+            return False
+        if len(result) <= 2:
+            continue
+        if _byte_pair_merge_small(result, ranks, minimum_parts=2) != [
+            ranks[left],
+            ranks[right],
+        ]:
+            return False
+    return True
+
+
 def _bpe_encoding(
     graph: dict[str, Any],
     config: dict[str, Any],
     name: str,
     runtime: RuntimeConfig,
-) -> Encoding:
+) -> Encoding | _SerializedTokenizer:
     model = graph.get("model") or {}
     vocab: dict[str, int] = model.get("vocab") or {}
     merges = model.get("merges") or []
@@ -228,21 +251,27 @@ def _bpe_encoding(
         if len(raw) == 1:
             merge_ranks.setdefault(raw, priority)
             priority += 1
+    declared: dict[bytes, tuple[bytes, bytes]] = {}
+    requires_pairs = False
     for index, merge in enumerate(merges):
         parts = merge if isinstance(merge, list) else str(merge).split(" ")
         if len(parts) != 2:
             continue
-        merged = _token_bytes(parts[0]) + _token_bytes(parts[1])
+        left, right = _token_bytes(parts[0]), _token_bytes(parts[1])
+        merged = left + right
+        # A merge without a result in the vocabulary cannot emit that token.
+        if merged not in token_ids:
+            continue
+        requires_pairs |= merged in declared or any(part not in vocab for part in parts)
+        declared[merged] = left, right
         merge_ranks.setdefault(merged, 256 + index)
+    if requires_pairs or not _can_flatten_bpe_merges(declared, merge_ranks):
+        return _load_serialized_graph(graph | {"padding": None, "truncation": None})
+
     if model.get("ignore_merges"):
         # These checkpoints can emit a whole piece directly from the vocabulary.
         for raw in token_ids:
             merge_ranks.setdefault(raw, 256 + len(merges) + len(merge_ranks))
-    # A merge whose result is not in the vocabulary cannot be emitted by the
-    # reference BPE model either; drop it instead of keying a missing id.
-    merge_ranks = {
-        token: rank for token, rank in merge_ranks.items() if token in token_ids
-    }
 
     encoding_class = Encoding
     if pre_tokenizer.get("type") == "ByteLevel" and pre_tokenizer.get("add_prefix_space"):
@@ -800,7 +829,9 @@ def load(
             normalizer = None
         else:
             backend = _bpe_encoding(graph, config, label, runtime)
-            normalizer = graph.get("normalizer")
+            normalizer = (
+                None if isinstance(backend, _SerializedTokenizer) else graph.get("normalizer")
+            )
     elif model_type == "WordPiece":
         wordpiece_normalizer = graph.get("normalizer")
         if (

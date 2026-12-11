@@ -1088,9 +1088,9 @@ def bind_byte_pair_encoder(ranks):
 
 @cython.locals(piece=bytes, ranks=dict, size=cython.int, count=cython.int,
                offsets=cython.int[257], priorities=cython.longlong[257],
-               i=cython.int, best=cython.int, neighbor=cython.int,
+               i=cython.int, best=cython.int, neighbor=cython.int, minimum_parts=cython.int,
                priority=cython.longlong, lowest=cython.longlong, missing=cython.longlong, pairs=_BytePairs, raw=cython.p_const_uchar, start=cython.int, rank=cython.int)
-def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None) -> list[int]:
+def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None, minimum_parts=1) -> list[int]:
     """Merge pieces up to 256 bytes using compact boundary and rank arrays."""
     if not piece:
         return []
@@ -1114,7 +1114,7 @@ def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], pairs=None) ->
     priorities[size - 1] = missing
 
     count = size
-    while count > 1:
+    while count > minimum_parts:
         lowest = missing
         best = -1
         for i in range(count - 1):

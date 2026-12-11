@@ -55,6 +55,9 @@ current messages, configuration, and keyword arguments.
   pre-tokenizer honors its saved `add_prefix_space` setting. BPE graphs with
   `ignore_merges` disabled require a declared merge to encode a multi-byte
   vocabulary entry. All vocabulary entries remain available for decoding.
+  The loader verifies that its byte-rank representation preserves the exact
+  declared merge pairs. Graphs that need pair-specific ranks use the
+  serialized backend.
   Non-inverted `Split` graphs with `Isolated` or `Removed` behavior encode
   unmatched spans separately. `Isolated` also encodes the delimiters.
   Graphs that declare ordinary added tokens use the serialized backend for

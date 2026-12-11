@@ -40,6 +40,7 @@
 - Reserve room for checkpoint template tokens when truncating lean batches, preserving required separators and other boundary tokens.
 - Fix `encode_single_token()` returning the merge rank instead of the emitted token id when the two differ, and WordPiece decode missing the reference `n't` / `'m` / `'s` / `'ve` / `'re` cleanup.
 - Allow `load()` to open checkpoint directories containing only a supported SentencePiece model file.
+- Preserve declared left and right BPE merge pairs by using the serialized backend when byte ranks cannot represent them exactly.
 - Stop inventing BPE merges for vocabulary-only entries in checkpoints that use the declared merge list. These entries remain decodable.
 - Prefer the SentencePiece engine when `byte_fallback` is set and a `tokenizer.model` exists, so Gemma/GRMR-style checkpoints load instead of raising a missing-byte `KeyError`.
 - Repair surrogate code points in tiktoken ordinary batches the same way as in scalar encoding.

@@ -502,6 +502,90 @@ def test_load_chat_template_renders_a_local_file(tmp_path):
     ) == "hi<assistant>"
 
 
+@pytest.mark.parametrize(
+    ("vocab_tokens", "merges", "texts"),
+    [
+        (
+            ("a", "b", "c", "d", "bc", "ab", "abc"),
+            [("b", "c"), ("a", "b"), ("ab", "c")],
+            ["ab", "abc", "abcd"],
+        ),
+        (
+            ("a", "b", "c", "d", "bc", "ab", "cd", "abcd"),
+            [("b", "c"), ("a", "b"), ("c", "d"), ("ab", "cd")],
+            ["abc", "abcd"],
+        ),
+        (
+            ("a", "b", "c", "d", "bc", "ab", "abc", "bcd"),
+            [("b", "c"), ("ab", "c"), ("bc", "d"), ("a", "bc"), ("a", "b")],
+            ["abc", "abcd"],
+        ),
+    ],
+)
+@pytest.mark.parametrize("fallback", [False, True])
+def test_bpe_uses_exact_declared_merge_pairs(
+    tmp_path, monkeypatch, vocab_tokens, merges, texts, fallback
+):
+    from tokenizers import Regex
+
+    if fallback:
+        monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
+    vocab = {token: i for i, token in enumerate(vocab_tokens)}
+    reference = Tokenizer(models.BPE(vocab, merges))
+    reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    expected = [reference.encode(text).ids for text in texts]
+    assert [tokenizer.encode(text) for text in texts] == expected
+    assert tokenizer(texts)["input_ids"] == expected
+
+
+def test_flattenable_bpe_pairs_keep_lean_engine(tmp_path):
+    from tokenizers import Regex
+
+    from tokenicer.engines.tiktoken import Encoding
+
+    vocab = {token: i for i, token in enumerate(("a", "b", "c", "d", "bc", "ab", "abc"))}
+    reference = Tokenizer(models.BPE(vocab, [("b", "c"), ("a", "b"), ("a", "bc")]))
+    reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    assert isinstance(tokenizer._backend, Encoding)
+    for text in ("abc", "abcd", "ababcd", "abcbca"):
+        assert tokenizer.encode(text) == reference.encode(text).ids
+
+
+def test_bpe_branching_graphs_match_serialized_reference(tmp_path):
+    from itertools import product
+    from random import Random
+
+    from tokenizers import Regex
+
+    random = Random(191)
+    alphabet = "abcd"
+    texts = ["".join(chars) for size in range(1, 6) for chars in product(alphabet, repeat=size)]
+    path = tmp_path / "tokenizer.json"
+    for _ in range(8):
+        tokens = list(alphabet)
+        merges = []
+        while len(merges) < 12:
+            left, right = random.choices(tokens, k=2)
+            if len(left + right) > 8 or (left, right) in merges:
+                continue
+            merges.append((left, right))
+            if left + right not in tokens:
+                tokens.append(left + right)
+        reference = Tokenizer(models.BPE({token: i for i, token in enumerate(tokens)}, merges))
+        reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
+        reference.save(str(path))
+
+        tokenizer = load(path)
+        expected = [entry.ids for entry in reference.encode_batch(texts)]
+        assert tokenizer(texts)["input_ids"] == expected
+
+
 @pytest.mark.parametrize("fallback", [False, True])
 def test_bpe_vocab_entry_without_merge_is_decode_only(tmp_path, monkeypatch, fallback):
     if fallback:
