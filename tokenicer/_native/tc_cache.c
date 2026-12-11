@@ -43,8 +43,8 @@ typedef struct {
     uint32_t ids_offset;
     uint32_t key_offset; /* byte offset in the key blob, long keys only */
     uint16_t ids_length;
-    uint8_t key_length;  /* 0 marks an empty slot */
-    uint8_t long_key;
+    uint8_t key_length;
+    uint8_t generation;
 } tc_cache_entry;
 
 struct tc_cache {
@@ -58,8 +58,9 @@ struct tc_cache {
     uint32_t key_used;
     uint32_t id_used;
     uint32_t count;
-    uint32_t smaller_acquires;
     uint32_t smaller_max_slots;
+    uint16_t smaller_acquires;
+    uint8_t generation;
 };
 
 #if defined(_WIN32)
@@ -118,7 +119,12 @@ static inline void tc_cache_copy(uint32_t *out, const uint32_t *source,
 }
 
 static void tc_cache_reset(tc_cache *cache, uint64_t owner) {
-    memset(cache->entries, 0, (size_t)cache->slots * sizeof(tc_cache_entry));
+    /* A slot is occupied only in the current generation. Clear once before
+     * reusing a generation so old offsets cannot refer to new arena data. */
+    if (++cache->generation == 0) {
+        memset(cache->entries, 0, (size_t)cache->slots * sizeof(tc_cache_entry));
+        cache->generation = 1;
+    }
     cache->key_used = 0;
     cache->id_used = 0;
     cache->count = 0;
@@ -208,6 +214,7 @@ static int tc_cache_allocate(tc_cache *cache, uint32_t slots) {
     cache->key_used = 0;
     cache->id_used = 0;
     cache->count = 0;
+    cache->generation = 1;
     return 0;
 }
 
@@ -294,11 +301,10 @@ int tc_cache_get_on(tc_cache *cache, const uint8_t *key, size_t length,
         slot = tc_cache_slot(packed, (uint8_t)length, cache->slots - 1);
         for (uint32_t probe = 0; probe < cache->slots; probe++) {
             tc_cache_entry *entry = &cache->entries[slot];
-            if (entry->key_length == 0) {
+            if (entry->generation != cache->generation) {
                 return 0;
             }
-            if (!entry->long_key && entry->key == packed &&
-                entry->key_length == length) {
+            if (entry->key == packed && entry->key_length == length) {
                 if (entry->ids_length > capacity) {
                     return 0;
                 }
@@ -315,11 +321,10 @@ int tc_cache_get_on(tc_cache *cache, const uint8_t *key, size_t length,
     slot = tc_cache_slot(packed, (uint8_t)length, cache->slots - 1);
     for (uint32_t probe = 0; probe < cache->slots; probe++) {
         tc_cache_entry *entry = &cache->entries[slot];
-        if (entry->key_length == 0) {
+        if (entry->generation != cache->generation) {
             return 0;
         }
-        if (entry->long_key && entry->key == packed &&
-            entry->key_length == length &&
+        if (entry->key == packed && entry->key_length == length &&
             memcmp(cache->keys + entry->key_offset, key, length) == 0) {
             if (entry->ids_length > capacity) {
                 return 0;
@@ -354,10 +359,10 @@ void tc_cache_put_on(tc_cache *cache, const uint8_t *key, size_t length,
     }
     for (uint32_t probe = 0; probe < cache->slots; probe++) {
         tc_cache_entry *entry = &cache->entries[slot];
-        if (entry->key_length == 0) {
+        if (entry->generation != cache->generation) {
             entry->key = packed;
-            entry->long_key = (uint8_t)long_key;
             entry->key_length = (uint8_t)length;
+            entry->generation = cache->generation;
             entry->key_offset = cache->key_used;
             entry->ids_offset = cache->id_used;
             entry->ids_length = (uint16_t)count;
@@ -371,8 +376,7 @@ void tc_cache_put_on(tc_cache *cache, const uint8_t *key, size_t length,
             cache->count++;
             return;
         }
-        if (entry->long_key == (uint8_t)long_key && entry->key == packed &&
-            entry->key_length == length &&
+        if (entry->key == packed && entry->key_length == length &&
             (!long_key ||
              memcmp(cache->keys + entry->key_offset, key, length) == 0)) {
             return;

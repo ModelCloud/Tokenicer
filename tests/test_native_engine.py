@@ -970,6 +970,17 @@ def test_piece_cache_releases_large_tier_after_owner_or_workload_change(tmp_path
     source.write_text(
         """
 #include <assert.h>
+#include <string.h>
+
+static size_t cleared_bytes;
+
+static void *record_clear(void *target, int value, size_t length) {
+    cleared_bytes += length;
+    return memset(target, value, length);
+}
+
+#undef memset
+#define memset record_clear
 #include "tc_cache.c"
 
 int main(void) {
@@ -1011,7 +1022,28 @@ int main(void) {
         cache = tc_cache_acquire(4);
     }
     assert(cache->slots == TC_CACHE_TIER0_SLOTS);
-    assert(tc_cache_acquire_for_text(4, 512u << 10)->slots == TC_CACHE_TIER3_SLOTS);
+    cache = tc_cache_acquire_for_text(4, 512u << 10);
+    assert(cache->slots == TC_CACHE_TIER3_SLOTS);
+
+    /* Same-tier switches invalidate short and long keys, including at wrap. */
+    const uint8_t long_piece[] = "dictionary";
+    tc_cache_put_on(cache, piece, 5, &input_id, 1);
+    tc_cache_put_on(cache, long_piece, 10, &input_id, 1);
+    cleared_bytes = 0;
+    for (int i = 0; i < 255; ++i) {
+        cache = tc_cache_acquire_for_text(5 - i % 2, 512u << 10);
+        assert(cache->slots == TC_CACHE_TIER3_SLOTS);
+        assert(!tc_cache_get_on(cache, piece, 5, &returned_id, 1, &returned_count));
+        assert(!tc_cache_get_on(cache, long_piece, 10, &returned_id, 1,
+                                &returned_count));
+        if (i < 254) {
+            assert(cleared_bytes == 0);
+        }
+    }
+    assert(cleared_bytes == TC_CACHE_TIER3_SLOTS * sizeof(tc_cache_entry));
+    tc_cache_put_on(cache, long_piece, 10, &input_id, 1);
+    assert(tc_cache_get_on(cache, long_piece, 10, &returned_id, 1, &returned_count));
+    assert(returned_count == 1 && returned_id == 42);
     return 0;
 }
 """,

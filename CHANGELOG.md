@@ -62,6 +62,7 @@
 
 - Size the native piece cache for the incoming document when a worker switches encoders.
 - Reduce the native piece cache tier after sustained smaller requests to the same encoder.
+- Invalidate native piece-cache entries without clearing the table on each same-tier encoder switch.
 - Skip native cache allocation for direct rank lookups and pieces longer than 255 bytes. Reuse the cache handle across each segmented worker run.
 - Emit byte IDs directly for long native BPE pieces with no initial merge candidates.
 - Keep segmented encoding parallel beyond 1 MiB with compact match metadata and one shared output buffer.
