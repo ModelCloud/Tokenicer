@@ -800,6 +800,29 @@ def test_cached_id_results_outlive_the_encoder_after_concurrent_first_use():
     assert results == [[3000]] * 8
 
 
+@pytest.mark.skipif(
+    not sysconfig.get_config_var("Py_GIL_DISABLED"),
+    reason="requires free-threaded CPython",
+)
+def test_other_workers_do_not_share_the_owners_cached_python_id():
+    encoding = Encoding(
+        "cached-id", pat_str=".", mergeable_ranks={b"a": 3000}, special_tokens={}
+    )
+    encoder = encoding._native_encoder
+    owner = encoder.encode_ordinary("a")
+    assert encoder.encode_ordinary("a")[0] is owner[0]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(encoder.encode_batch, ["a"], 1).result(timeout=5)
+        large = pool.submit(encoder.encode_batch, ["a" * 4096, "a"], 1).result(
+            timeout=5
+        )
+    assert worker == [owner]
+    assert worker[0][0] is not owner[0]
+    assert large == [owner * 4096, owner]
+    assert large[0][0] is large[1][0]
+    assert large[1][0] is not owner[0]
+
+
 def test_native_reports_missing_byte():
     encoding = Encoding(
         "missing",
@@ -1044,6 +1067,37 @@ int main(void) {
     tc_cache_put_on(cache, long_piece, 10, &input_id, 1);
     assert(tc_cache_get_on(cache, long_piece, 10, &returned_id, 1, &returned_count));
     assert(returned_count == 1 && returned_id == 42);
+
+    /* A warm worker cycling through 1 KiB rows should not flush the
+     * whole working set once it fills the initial table. */
+    cache = tc_cache_acquire_for_text(7, 1024);
+    assert(cache->slots == TC_CACHE_TIER0_SLOTS);
+    tc_cache_put_on(cache, long_piece, 10, &input_id, 1);
+    for (uint32_t i = 0; i < TC_CACHE_TIER0_SLOTS; ++i) {
+        uint8_t key[] = {'a', (uint8_t)i, (uint8_t)(i >> 8)};
+        if (i % 64 == 0) {
+            cache = tc_cache_acquire_for_text(7, 1024);
+        }
+        tc_cache_put_on(cache, key, sizeof(key), &i, 1);
+    }
+    assert(cache->slots == 2 * TC_CACHE_TIER0_SLOTS);
+    assert(tc_cache_get_on(cache, long_piece, 10, &returned_id, 1,
+                           &returned_count));
+    assert(returned_count == 1 && returned_id == 42);
+    for (int i = 0; i < 128; ++i) {
+        cache = tc_cache_acquire_for_text(7, 1024);
+        assert(cache->slots == 2 * TC_CACHE_TIER0_SLOTS);
+    }
+    for (uint32_t i = 0; i < TC_CACHE_TIER0_SLOTS; ++i) {
+        uint8_t key[] = {'a', (uint8_t)i, (uint8_t)(i >> 8)};
+        assert(tc_cache_get_on(cache, key, sizeof(key), &returned_id, 1,
+                               &returned_count));
+        assert(returned_count == 1 && returned_id == i);
+    }
+    for (int i = 0; i < 64; ++i) {
+        cache = tc_cache_acquire_for_text(7, 63);
+    }
+    assert(cache->slots == TC_CACHE_TIER0_SLOTS);
     return 0;
 }
 """,
