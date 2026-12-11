@@ -47,7 +47,11 @@ omits special IDs resolved from checkpoint token names and configured padding.
   `sentencepiece.model`: SentencePiece BPE or unigram models. Pass the
   directory containing the model to `load()`. The model file alone is enough.
 - `vocab.txt`: WordPiece vocabularies for BERT-family checkpoints that do not
-  ship `tokenizer.json`.
+  ship `tokenizer.json`. Files use LF records and ignore trailing Unicode
+  whitespace on each line. The loader resolves the conventional BERT
+  special-token names, or names declared in the tokenizer configuration,
+  against the vocabulary. When both CLS and SEP are present, it inserts
+  them around each input by default.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /
   `add_eos_token`.
 
