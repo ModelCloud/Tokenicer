@@ -185,7 +185,10 @@ current messages, configuration, and keyword arguments.
   in legacy and non-legacy modes. With added-token metadata, the loader
   rebuilds the fast pipeline and keeps its declared IDs, matching flags,
   and byte fallback decoder. Legacy fast checkpoints can also declare IDs
-  in `added_tokens.json`.
+  in `added_tokens.json`. A compatible legacy fast model recognizes its own
+  control pieces and unknown token even without an added-token table. An
+  explicit `LlamaTokenizerFast` class selects that path when `use_fast` is
+  absent.
 - `TemplateProcessing`, `BertProcessing`, and `RobertaProcessing`
   post-processors, including
   `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`. A template

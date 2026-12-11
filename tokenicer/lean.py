@@ -1381,13 +1381,16 @@ def _sentencepiece_checkpoint(
     model_file: Path, config: dict[str, Any], runtime: RuntimeConfig
 ) -> SentencePieceProcessor | _SerializedTokenizer:
     prefix = config.get("add_prefix_space")
-    if config.get("tokenizer_class") not in ("LlamaTokenizer", "LlamaTokenizerFast"):
+    tokenizer_class = config.get("tokenizer_class")
+    if tokenizer_class not in ("LlamaTokenizer", "LlamaTokenizerFast"):
         return SentencePieceProcessor(model_file=model_file, runtime=runtime)
     fast = config.get("use_fast")
     legacy = config.get("legacy")
     declarations = config.get("added_tokens_decoder")
     has_declarations = isinstance(declarations, dict) and bool(declarations)
-    legacy_fast = legacy is True and fast is True
+    legacy_fast = legacy is True and (
+        fast is True or (fast is None and tokenizer_class == "LlamaTokenizerFast")
+    )
     nonlegacy_fast = legacy is False and fast is not False
     if not (legacy_fast or (nonlegacy_fast and has_declarations)):
         return SentencePieceProcessor(model_file=model_file, runtime=runtime)
@@ -1408,13 +1411,19 @@ def _sentencepiece_checkpoint(
         and spec.escape_whitespaces
         and not proto.denormalizer_spec.precompiled_charsmap
     )
+    controls = (
+        {piece.piece for piece in proto.pieces if piece.type == CONTROL}
+        if compatible
+        else set()
+    )
     legacy_added = None
     if compatible and legacy_fast:
         added_path = model_file.with_name("added_tokens.json")
-        if has_declarations or added_path.is_file():
+        has_added_file = added_path.is_file()
+        if controls or has_declarations or has_added_file:
             legacy_added = (
                 _parse_json_object(added_path.read_bytes(), added_path)
-                if added_path.is_file()
+                if has_added_file
                 else {}
             )
     if compatible and (nonlegacy_fast or legacy_added is not None):
@@ -1424,7 +1433,6 @@ def _sentencepiece_checkpoint(
             add_prefix_space=prefix is not False,
             legacy_added=legacy_added,
         )
-        controls = {piece.piece for piece in proto.pieces if piece.type == CONTROL}
         trainer = proto.trainer_spec
         for field, piece in (
             ("bos_token", trainer.bos_piece),
