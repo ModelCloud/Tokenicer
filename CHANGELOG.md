@@ -27,8 +27,10 @@
 - Invalidate cached native and Cython builds when `PATH` resolves a different compiler or linker.
 - Resolve relative JIT tool paths from the caller's working directory and include macOS toolchain settings and executable updates in build cache keys.
 - Preserve Windows separators in JIT tool commands, key Cython caches by MSVC settings, and retain fallback when compiler diagnostics use a different encoding.
+- Resolve GCC-compatible compiler search paths before JIT builds and include them in cache keys.
 
 - Ship the changelog, documentation linked by the README, and native-engine diagrams in the source distribution.
+- Fix the benchmark guide link in source archives.
 - Prefer versioned tokenizer graphs over sibling vocabularies and model files. Preserve saved Split and Replace behavior, including unknown symbols in sparse BPE vocabularies.
 - Apply serialized post-processors once and preserve repeated or empty input slots with special tokens disabled.
 - Preserve all boundary tokens emitted by composed post-processors when truncating a checkpoint batch.

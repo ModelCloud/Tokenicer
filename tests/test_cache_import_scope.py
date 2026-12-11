@@ -243,6 +243,34 @@ def test_windows_cython_cache_separates_msvc_settings(tmp_path, monkeypatch, nam
     assert len(cache_dirs) == 2
 
 
+@pytest.mark.parametrize("build", ["_build_native", "_native"])
+@pytest.mark.parametrize("name", ["CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH"])
+def test_jit_cache_separates_compiler_search_paths(tmp_path, monkeypatch, build, name):
+    from tokenicer.engines import _jit
+
+    cache_dirs = set()
+    child_paths = []
+
+    def stop_before_compile(command, *, cwd, env, **kwargs):
+        cache_dirs.add(Path(cwd).parent)
+        child_paths.append(Path(env[name]))
+        return subprocess.CompletedProcess(command, 1, stdout="stop before compile")
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(_jit.subprocess, "run", stop_before_compile)
+    monkeypatch.setenv(name, "toolchain")
+    expected = []
+    for application in ("one", "two"):
+        work = tmp_path / application
+        work.mkdir()
+        monkeypatch.chdir(work)
+        expected.append(Path.cwd() / "toolchain")
+        with pytest.raises(RuntimeError, match="stop before compile"):
+            getattr(_jit, build)()
+    assert child_paths == expected
+    assert len(cache_dirs) == 2
+
+
 def test_cython_jit_cache_separates_linker_overrides(tmp_path, monkeypatch):
     from tokenicer.engines import _jit
 

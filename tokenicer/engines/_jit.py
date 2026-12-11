@@ -30,6 +30,8 @@ _native_backend = None
 _native_failed = False
 _build_lock_fd = None
 _MACOS_BUILD_ENV = ("MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "DEVELOPER_DIR")
+_C_HEADER_PATHS = ("CPATH", "C_INCLUDE_PATH")
+_C_TOOLCHAIN_PATHS = (*_C_HEADER_PATHS, "LIBRARY_PATH", "COMPILER_PATH")
 _MSVC_BUILD_ENV = (
     "CL",
     "_CL_",
@@ -176,17 +178,24 @@ def _executable_identity(program):
     return path, real_path, identity
 
 
+def _absolute_search_path(path, *, current_on_empty):
+    # Preserve traversal through symlinks in search paths containing "..".
+    return os.pathsep.join(
+        entry if os.path.isabs(entry) or (not entry and not current_on_empty) else str(Path(entry).absolute())
+        for entry in path.split(os.pathsep)
+    )
+
+
 def _build_environment(*tools):
     """Keep the caller's tool lookup when running from the build directory."""
     from ._native_build import _split_tool_command
 
     env = os.environ.copy()
-    path = env.get("PATH")
-    if path:
-        # Preserve traversal through symlinks in PATH entries containing "..".
-        env["PATH"] = os.pathsep.join(
-            entry if os.path.isabs(entry) else str(Path(entry).absolute()) for entry in path.split(os.pathsep)
-        )
+    if env.get("PATH"):
+        env["PATH"] = _absolute_search_path(env["PATH"], current_on_empty=True)
+    for name in _C_TOOLCHAIN_PATHS:
+        if name in env:
+            env[name] = _absolute_search_path(env[name], current_on_empty=name in _C_HEADER_PATHS)
     for name in tools:
         try:
             command = _split_tool_command(env.get(name, ""))
@@ -217,7 +226,9 @@ def _native():
     digest = hashlib.sha256(builder.read_bytes())
     digest.update((root / "_kernels.py").read_bytes())
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    compiler_env = ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "ARCHFLAGS", "LDSHARED", *_MACOS_BUILD_ENV)
+    env = _build_environment("CC", "LDSHARED")
+    compiler_env = ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "ARCHFLAGS", "LDSHARED")
+    compiler_env += _MACOS_BUILD_ENV + _C_TOOLCHAIN_PATHS
     if sys.platform == "win32":
         compiler_env += _MSVC_BUILD_ENV
     # Co-installed distributions load extensions in separate Python package namespaces.
@@ -229,7 +240,7 @@ def _native():
         sysconfig.get_platform(),
         version("Cython"),
         version("setuptools"),
-        *(os.getenv(key, "") for key in compiler_env),
+        *(env.get(key, "") for key in compiler_env),
         *_cython_build_tool_identity("CC"),
         *_cython_build_tool_identity("LDSHARED"),
     ):
@@ -243,7 +254,7 @@ def _native():
                 result = subprocess.run(
                     _builder_command(builder, dependencies=("Cython", "setuptools")),
                     cwd=build,
-                    env=_build_environment("CC", "LDSHARED"),
+                    env=env,
                     check=False,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
@@ -274,8 +285,11 @@ def kernels(config: EngineConfig):
         return _backend
 
 
-def _native_digest():
+def _native_digest(env=None):
     from ._native_build import _compiler
+
+    if env is None:
+        env = _build_environment("CC")
 
     try:
         compiler = _compiler()[0]
@@ -302,9 +316,7 @@ def _native_digest():
         sys.version,
         platform.machine(),
         sysconfig.get_platform(),
-        os.getenv("CC", ""),
-        os.getenv("CFLAGS", ""),
-        *(os.getenv(key, "") for key in _MACOS_BUILD_ENV),
+        *(env.get(key, "") for key in ("CC", "CFLAGS", *_MACOS_BUILD_ENV, *_C_TOOLCHAIN_PATHS)),
         *_executable_identity(compiler),
     ):
         digest.update(b"\0" + value.encode())
@@ -314,7 +326,8 @@ def _native_digest():
 def _build_native():
     builder = Path(__file__).parent / "_native_build.py"
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    cache = Path.home() / ".cache" / "tokenicer" / "native" / _native_digest()
+    env = _build_environment("CC")
+    cache = Path.home() / ".cache" / "tokenicer" / "native" / _native_digest(env)
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = cache / ("_toknicer" + suffix)
     with _build_lock(cache / "build.lock"):
@@ -324,7 +337,7 @@ def _build_native():
                 result = subprocess.run(
                     _builder_command(builder, "--output", str(output), dependencies=("pcre",)),
                     cwd=build,
-                    env=_build_environment("CC"),
+                    env=env,
                     check=False,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
