@@ -23,6 +23,7 @@
 - Fix `tokenicer.load()` crashing on `*_token_id: null` in `tokenizer_config.json`, on a BPE merge whose result is absent from the vocabulary, and on inline `chat_template` strings (it now compiles the Jinja source stored in the config instead of requiring a `.jinja` path).
 - Reserve room for checkpoint template tokens when truncating lean batches, preserving required separators and other boundary tokens.
 - Fix `encode_single_token()` returning the merge rank instead of the emitted token id when the two differ, and WordPiece decode missing the reference `n't` / `'m` / `'s` / `'ve` / `'re` cleanup.
+- Allow `load()` to open checkpoint directories containing only a supported SentencePiece model file.
 - Prefer the SentencePiece engine when `byte_fallback` is set and a `tokenizer.model` exists, so Gemma/GRMR-style checkpoints load instead of raising a missing-byte `KeyError`.
 - Translate Rust `\uXXXX`, `\u{...}` and `\UXXXXXXXX` escapes for PCRE2, so checkpoints such as K2-Horizon load.
 - Honor the saved `add_prefix_space` setting on standalone ByteLevel pre-tokenizers.
@@ -57,7 +58,6 @@
 - PyPcre ABI 2 also caches up to four per-thread match states keyed by pattern id, so a thread serving several tokenizers no longer rebuilds match data and JIT stacks on every pattern switch.
 - Skip normalization for WordPiece graphs without a normalizer, respect the BERT normalizer’s Han character setting, and use the serialized backend for other normalizers.
 - Reuse the WordPiece decode lookup across calls, retain special tokens by default, and preserve the continuation prefix on the first decoded token.
-- Allow `load()` to open checkpoint directories containing only a supported SentencePiece model file.
 
 ## 0.0.29 (unreleased)
 
