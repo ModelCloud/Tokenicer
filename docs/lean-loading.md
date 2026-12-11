@@ -21,6 +21,8 @@ batch. Use `padding="max_length", max_length=128` to pad shorter sequences
 to 128 tokens. Also pass `truncation=True` to limit longer sequences.
 Truncation reserves room for checkpoint template tokens such as `[CLS]` and
 `[SEP]`. It raises `ValueError` if `max_length` cannot fit them.
+Composed post-processors reserve room for every emitted boundary token,
+including tokens repeated by a later stage.
 A saved `only_second` truncation strategy raises `ValueError` when a single
 input requires truncation. Inputs within the token budget still encode normally.
 The padding ID comes from `pad_token_id`, the vocabulary entry named by
