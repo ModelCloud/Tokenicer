@@ -113,7 +113,10 @@ current messages, configuration, and keyword arguments.
   build an equivalent content pipeline on demand for non-ASCII input.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
   the continuation prefix on the first decoded token. Vocabulary-only BERT
-  recognizes configured plain special tokens already present in the vocabulary.
+  uses the serialized backend for ordinary added tokens, IDs outside the base
+  vocabulary, and matching flags such as `normalized`, `single_word`, `lstrip`,
+  and `rstrip` in `added_tokens_decoder`. The backend must preserve the
+  checkpoint's declared IDs.
   The processor builds its ID-to-token lookup once when it loads the vocabulary.
 - SentencePiece BPE and unigram model files (Llama-2, Mistral, TinyLlama,
   Gemma, T5, BART, XLM-R, and compatible checkpoints). A saved Unigram graph is

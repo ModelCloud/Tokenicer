@@ -30,7 +30,7 @@ from .engines.tiktoken import Encoding
 from .engines.wordpiece import WordPieceProcessor
 from .local_asset import (
     _load_serialized_graph,
-    _load_wordpiece_unicode,
+    _load_wordpiece_backend,
     _SerializedTokenizer,
 )
 
@@ -280,7 +280,7 @@ class _UnicodeContent:
             with _unicode_load_lock:
                 if self._backend is None:
                     if isinstance(self._content, WordPieceProcessor):
-                        backend = _load_wordpiece_unicode(self._content)
+                        backend = _load_wordpiece_backend(self._content)
                     else:
                         # Compatible lean pipelines need no legacy graph rewrite.
                         backend = _load_serialized_content({}, self._content)
@@ -735,8 +735,7 @@ def _wordpiece_encoding(
 def _wordpiece_from_vocab(
     vocab_path: Path,
     config: dict[str, Any],
-    name: str,
-) -> WordPieceProcessor:
+) -> tuple[WordPieceProcessor | _SerializedTokenizer, int | None]:
     with vocab_path.open(encoding="utf-8", newline="\n") as rows:
         vocab = {line.rstrip(_STRIP_SPACE): index for index, line in enumerate(rows)}
 
@@ -756,27 +755,45 @@ def _wordpiece_from_vocab(
         if isinstance(token, str) and token in vocab:
             special.setdefault(token, vocab[token])
 
-    declared_tokens = set()
-    added_tokens = config.get("added_tokens_decoder")
-    if isinstance(added_tokens, dict):
-        for declared_id, entry in added_tokens.items():
+    added_tokens = {}
+    needs_serialized = False
+    declarations = config.get("added_tokens_decoder")
+    if isinstance(declarations, dict):
+        for declared_id, entry in declarations.items():
             if not isinstance(entry, dict) or not isinstance(
                 token := entry.get("content"), str
             ):
                 continue
-            declared_tokens.add(token)
-            token_id = vocab.get(token)
+            if not token or not declared_id.isascii() or not declared_id.isdecimal():
+                continue
+            token_id = int(declared_id)
+            vocab_id = vocab.get(token)
+            if vocab_id is not None and vocab_id != token_id:
+                raise ValueError(
+                    f"Tokenicer: added token {token!r} does not occupy ID {token_id}"
+                )
+            is_special = entry.get("special") is True
+            descriptor = {
+                "id": token_id,
+                "content": token,
+                "special": is_special,
+                "normalized": entry.get("normalized", not is_special),
+                "single_word": entry.get("single_word", False),
+                "lstrip": entry.get("lstrip", False),
+                "rstrip": entry.get("rstrip", False),
+            }
+            added_tokens[token] = descriptor
+            if is_special:
+                special.setdefault(token, token_id)
             if (
-                token
-                and token_id is not None
-                and str(token_id) == declared_id
-                and entry.get("special") is True
-                and all(
-                    entry.get(flag, False) is False
+                not is_special
+                or vocab_id is None
+                or any(
+                    descriptor[flag]
                     for flag in ("normalized", "single_word", "lstrip", "rstrip")
                 )
             ):
-                special.setdefault(token, token_id)
+                needs_serialized = True
 
     extras = config.get("extra_special_tokens")
     if isinstance(extras, dict):
@@ -787,29 +804,24 @@ def _wordpiece_from_vocab(
                 isinstance(token, str)
                 and token
                 and token in vocab
-                and token not in declared_tokens
+                and token not in added_tokens
             ):
                 special.setdefault(token, vocab[token])
 
     cls, sep = names["cls_token"], names["sep_token"]
-    post_processor = None
+    boundaries = None
     if (
         isinstance(cls, str)
         and isinstance(sep, str)
         and cls in special
         and sep in special
     ):
-        post_processor = _post_processor(
-            {
-                "post_processor": {
-                    "type": "BertProcessing",
-                    "cls": (cls, special[cls]),
-                    "sep": (sep, special[sep]),
-                }
-            },
-            vocab,
-        )
-    return WordPieceProcessor(
+        boundaries = {
+            "type": "BertProcessing",
+            "cls": (cls, special[cls]),
+            "sep": (sep, special[sep]),
+        }
+    processor = WordPieceProcessor(
         vocab,
         unk_token=str(names["unk_token"]),
         continuing_subword_prefix=str(config.get("continuing_subword_prefix") or "##"),
@@ -817,8 +829,14 @@ def _wordpiece_from_vocab(
         strip_accents=config.get("strip_accents"),
         handle_chinese_chars=bool(config.get("tokenize_chinese_chars", True)),
         special_tokens=special,
-        post_processor=post_processor,
+        post_processor=_post_processor({"post_processor": boundaries}, vocab),
     )
+    pad_id = special.get(_BERT_PAD_TOKEN)
+    if needs_serialized:
+        return _load_wordpiece_backend(
+            processor, added_tokens=added_tokens, post_processor=boundaries
+        ), pad_id
+    return processor, pad_id
 
 
 def _token_content(value: Any) -> Any:
@@ -1188,6 +1206,8 @@ def load(
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
     json_vocab = _json_vocab(graph)
     special_ids = _special_tokens(graph, config).values()
+    vocab_only_wordpiece = False
+    vocab_pad_id = None
     processor_type = (graph.get("post_processor") or {}).get("type")
     if processor_type == "Sequence":
         backend = _load_serialized_content(graph, content)
@@ -1243,8 +1263,10 @@ def load(
         backend = _load_serialized_content(graph, content)
         normalizer = None
     elif content is None and vocab_file is not None and vocab_file.is_file():
-        backend = _wordpiece_from_vocab(vocab_file, config, label)
-        special_ids = backend.special_tokens.values()
+        vocab_only_wordpiece = True
+        backend, vocab_pad_id = _wordpiece_from_vocab(vocab_file, config)
+        if isinstance(backend, WordPieceProcessor):
+            special_ids = backend.special_tokens.values()
         normalizer = None
     else:
         # A serialized graph whose model type the lean engines do not
@@ -1253,7 +1275,8 @@ def load(
         backend = _load_serialized_content(graph, content)
         normalizer = None
     serialized_post_processor = isinstance(backend, _SerializedTokenizer) and (
-        processor_type
+        vocab_only_wordpiece
+        or processor_type
         in ("Sequence", "TemplateProcessing", "BertProcessing", "RobertaProcessing")
     )
     tokenizer = LeanTokenizer(
@@ -1302,8 +1325,8 @@ def load(
         if model_config.is_file():
             pad_id = _read_json(model_config).get("pad_token_id")
         if content is None and not (type(pad_id) is int and pad_id >= 0):
-            if isinstance(backend, WordPieceProcessor):
-                pad_id = backend.special_tokens.get(_BERT_PAD_TOKEN)
+            if vocab_only_wordpiece:
+                pad_id = vocab_pad_id
             elif isinstance(backend, SentencePieceProcessor):
                 pad_id = backend.pad_id()
     if tokenizer._pad is None and type(pad_id) is int and pad_id >= 0:

@@ -114,8 +114,22 @@ def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
     return _SerializedTokenizer(backend, copies, input_template)
 
 
-def _load_wordpiece_unicode(processor):
-    """Build a serialized BERT content pipeline from an existing vocabulary."""
+def _load_wordpiece_backend(processor, *, added_tokens=None, post_processor=None):
+    """Build a serialized BERT pipeline from vocabulary-only checkpoint files."""
+    tokens = {
+        token: {
+            "id": token_id,
+            "content": token,
+            "single_word": False,
+            "lstrip": False,
+            "rstrip": False,
+            "normalized": False,
+            "special": True,
+        }
+        for token, token_id in processor.special_tokens.items()
+    }
+    if added_tokens is not None:
+        tokens.update(added_tokens)
     graph = {
         "version": "1.0",
         "normalizer": {
@@ -133,20 +147,21 @@ def _load_wordpiece_unicode(processor):
             "max_input_chars_per_word": processor.max_input_chars_per_word,
             "vocab": processor.vocab,
         },
-        "added_tokens": [
-            {
-                "id": token_id,
-                "content": token,
-                "single_word": False,
-                "lstrip": False,
-                "rstrip": False,
-                "normalized": False,
-                "special": True,
-            }
-            for token, token_id in processor.special_tokens.items()
-        ],
+        "added_tokens": sorted(tokens.values(), key=lambda entry: entry["id"]),
+        "post_processor": post_processor,
+        "decoder": {
+            "type": "WordPiece",
+            "prefix": processor.prefix,
+            "cleanup": processor.cleanup,
+        },
     }
-    return _load_serialized_graph(graph, apply_batch_defaults=False)
+    backend = _load_serialized_graph(graph, apply_batch_defaults=False)
+    for token, entry in tokens.items():
+        if backend._token_to_id(token) != entry["id"]:
+            raise ValueError(
+                f"Tokenicer: added token {token!r} does not occupy ID {entry['id']}"
+            )
+    return backend
 
 
 def load_serialized(tokenizer_file):
