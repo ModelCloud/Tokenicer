@@ -114,8 +114,8 @@ def main(argv: list[str]) -> int:
     text = corpus_text()
 
     encode_cases = {
-        "small (32 B)": 32,
-        "medium (4 KiB)": 4096,
+        "small (32 chars)": 32,
+        "medium (4K chars)": 4096,
         "128K chars": 128 * 1024,
         "512K chars": 512 * 1024,
         "1M chars": 1 << 20,
@@ -125,16 +125,14 @@ def main(argv: list[str]) -> int:
     for label, size in encode_cases.items():
         sample = fit(text, size).replace("<|endoftext|>", " ")
         normalized = unicodedata.normalize("NFC", sample)
+        input_bytes = len(normalized.encode("utf-8"))
         expected = ours.encode_ordinary(normalized)
         assert reference_encode(normalized) == expected
         assert hf_engine.encode(normalized, add_special_tokens=False).ids == expected
         number = 1 if size > 100_000 else (10 if size > 1000 else 200)
         for name, function in (
             ("tokenicer", lambda: ours.encode_ordinary(normalized)),
-            (
-                "tiktoken",
-                lambda: reference_encode(unicodedata.normalize("NFC", sample)),
-            ),
+            ("tiktoken", lambda: reference_encode(normalized)),
             (
                 "hf-rust",
                 lambda: hf_engine.encode(normalized, add_special_tokens=False).ids,
@@ -144,7 +142,7 @@ def main(argv: list[str]) -> int:
             elapsed = time_call(function, repeat=5, number=number)
             print(
                 f"{label:16s} {name:12s} {elapsed * 1000:10.4f} "
-                f"{size / elapsed / 1e6:10.2f} {len(expected) / elapsed / 1e6:12.2f}"
+                f"{input_bytes / elapsed / 1e6:10.2f} {len(expected) / elapsed / 1e6:12.2f}"
             )
 
     tokens = ours.encode_ordinary(
@@ -180,11 +178,11 @@ def main(argv: list[str]) -> int:
 
     documents = corpus_documents()
     batch_cases = (
-        ("256 x 4 KiB", 256, 4 * 1024),
-        ("64 x 16 KiB", 64, 16 * 1024),
-        ("16 x 64 KiB", 16, 64 * 1024),
-        ("4 x 256 KiB", 4, 256 * 1024),
-        ("1 x 1 MiB", 1, 1 << 20),
+        ("256 x 4K chars", 256, 4 * 1024),
+        ("64 x 16K chars", 64, 16 * 1024),
+        ("16 x 64K chars", 16, 64 * 1024),
+        ("4 x 256K chars", 4, 256 * 1024),
+        ("1 x 1M chars", 1, 1 << 20),
     )
 
     def document_at(index: int, size: int) -> str:
@@ -214,7 +212,7 @@ def main(argv: list[str]) -> int:
         assert [
             row.ids for row in hf_engine.encode_batch(texts, add_special_tokens=False)
         ] == expected
-        total_chars = sum(len(value) for value in texts)
+        input_bytes = sum(len(value.encode("utf-8")) for value in texts)
         total_tokens = sum(len(row) for row in expected)
         for name, function in (
             ("tokenicer", lambda: ours.encode_ordinary_batch(texts)),
@@ -236,7 +234,7 @@ def main(argv: list[str]) -> int:
             elapsed = time_call(function, repeat=5, number=1)
             print(
                 f"{label:16s} {name:12s} {elapsed * 1000:10.4f} "
-                f"{total_chars / elapsed / 1e6:10.2f} "
+                f"{input_bytes / elapsed / 1e6:10.2f} "
                 f"{total_tokens / elapsed / 1e6:12.2f}"
             )
 
