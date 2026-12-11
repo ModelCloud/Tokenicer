@@ -41,7 +41,6 @@
 typedef struct {
     uint64_t key;      /* packed bytes (<=8) or FNV hash (>8) */
     uint32_t ids_offset; /* inline token ID when ids_length is one */
-    uint32_t key_offset; /* byte offset in the key blob, long keys only */
     uint16_t ids_length;
     uint8_t key_length;
     uint8_t generation;
@@ -50,6 +49,7 @@ typedef struct {
 struct tc_cache {
     uint64_t owner;
     tc_cache_entry *entries;
+    uint32_t *key_offsets; /* indexed by slot and stored after the entries */
     uint8_t *keys;
     uint32_t *ids;
     uint32_t slots;
@@ -73,6 +73,24 @@ static pthread_key_t tc_cache_key;
 static pthread_once_t tc_cache_once = PTHREAD_ONCE_INIT;
 #endif
 
+/* The key length is compared separately. For 4–8 bytes the first and last
+ * words cover the key even when the words overlap. Both loads stay in bounds. */
+static inline uint64_t tc_pack_key(const uint8_t *data, size_t length) {
+    if (length >= 4) {
+        uint32_t first;
+        uint32_t last;
+        memcpy(&first, data, sizeof(first));
+        memcpy(&last, data + length - sizeof(last), sizeof(last));
+        return ((uint64_t)last << 32) | first;
+    }
+    if (length >= 2) {
+        uint16_t first;
+        memcpy(&first, data, sizeof(first));
+        return ((uint64_t)data[length - 1] << 16) | first;
+    }
+    return data[0];
+}
+
 static uint64_t tc_cache_hash(const uint8_t *data, size_t length) {
     uint64_t hash = 0xcbf29ce484222325ull;
     while (length >= 8) {
@@ -85,19 +103,11 @@ static uint64_t tc_cache_hash(const uint8_t *data, size_t length) {
         length -= 8;
     }
     if (length) {
-        uint64_t word = 0;
-        memcpy(&word, data, length);
-        hash ^= word;
+        hash ^= tc_pack_key(data, length);
         hash *= 0x100000001b3ull;
         hash ^= hash >> 32;
     }
     return hash;
-}
-
-static inline uint64_t tc_pack_key(const uint8_t *data, size_t length) {
-    uint64_t word = 0;
-    memcpy(&word, data, length);
-    return word;
 }
 
 static inline uint32_t tc_cache_slot(uint64_t key, uint8_t length,
@@ -189,12 +199,15 @@ static int tc_cache_thread_set(tc_cache *cache) {
 /* Preserving offsets is safe on growth because both backing arenas grow. */
 static int tc_cache_resize(tc_cache *cache, uint32_t slots, int keep_entries) {
     tc_cache_entry *entries;
+    uint32_t *key_offsets;
     uint8_t *keys;
     uint32_t *ids;
     uint32_t key_bytes = slots * 8u;
     uint32_t id_bytes = slots * 8u;
 
-    entries = (tc_cache_entry *)calloc(slots, sizeof(tc_cache_entry));
+    /* Keep long-key offsets out of the probed entries. Allocate the two
+     * arrays together so they stay tied to the same cache lifetime. */
+    entries = (tc_cache_entry *)calloc(slots, sizeof(*entries) + sizeof(*key_offsets));
     keys = (uint8_t *)malloc(key_bytes);
     ids = (uint32_t *)malloc(id_bytes);
     if (entries == NULL || keys == NULL || ids == NULL) {
@@ -203,6 +216,7 @@ static int tc_cache_resize(tc_cache *cache, uint32_t slots, int keep_entries) {
         free(ids);
         return -1;
     }
+    key_offsets = (uint32_t *)(entries + slots);
     if (keep_entries) {
         uint32_t mask = slots - 1;
         memcpy(keys, cache->keys, cache->key_used);
@@ -219,6 +233,9 @@ static int tc_cache_resize(tc_cache *cache, uint32_t slots, int keep_entries) {
             }
             entry.generation = 1;
             entries[slot] = entry;
+            if (entry.key_length > TC_CACHE_INLINE_KEY) {
+                key_offsets[slot] = cache->key_offsets[i];
+            }
         }
     } else {
         cache->key_used = 0;
@@ -230,6 +247,7 @@ static int tc_cache_resize(tc_cache *cache, uint32_t slots, int keep_entries) {
     free(cache->keys);
     free(cache->ids);
     cache->entries = entries;
+    cache->key_offsets = key_offsets;
     cache->keys = keys;
     cache->ids = ids;
     cache->slots = slots;
@@ -383,7 +401,7 @@ int tc_cache_get_on(tc_cache *cache, const uint8_t *key, size_t length,
             return 0;
         }
         if (entry->key == packed && entry->key_length == length &&
-            memcmp(cache->keys + entry->key_offset, key, length) == 0) {
+            memcmp(cache->keys + cache->key_offsets[slot], key, length) == 0) {
             if (entry->ids_length > capacity) {
                 return 0;
             }
@@ -432,9 +450,9 @@ void tc_cache_put_on(tc_cache *cache, const uint8_t *key, size_t length,
             entry->key = packed;
             entry->key_length = (uint8_t)length;
             entry->generation = cache->generation;
-            entry->key_offset = cache->key_used;
             entry->ids_length = (uint16_t)count;
             if (long_key) {
+                cache->key_offsets[slot] = cache->key_used;
                 memcpy(cache->keys + cache->key_used, key, length);
                 cache->key_used += (uint32_t)length;
             }
@@ -450,7 +468,7 @@ void tc_cache_put_on(tc_cache *cache, const uint8_t *key, size_t length,
         }
         if (entry->key == packed && entry->key_length == length &&
             (!long_key ||
-             memcmp(cache->keys + entry->key_offset, key, length) == 0)) {
+             memcmp(cache->keys + cache->key_offsets[slot], key, length) == 0)) {
             return;
         }
         slot = (slot + 1) & (cache->slots - 1);

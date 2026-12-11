@@ -1159,6 +1159,22 @@ int main(void) {
     assert(tc_cache_get_on(cache, (const uint8_t *)"a\\0\\0", 3, &returned_id, 1,
                            &returned_count));
     assert(returned_count == 1 && returned_id == 0);
+
+    /* Use exact-sized buffers at both sides of the inline-key boundary. */
+    for (size_t length = 1; length <= 16; ++length) {
+        uint8_t *key = malloc(length);
+        assert(key != NULL);
+        for (size_t index = 0; index < length; ++index) {
+            key[index] = (uint8_t)(0x80u + index);
+        }
+        uint32_t id = (uint32_t)length;
+        tc_cache_put_on(cache, key, length, &id, 1);
+        assert(tc_cache_get_on(cache, key, length, &returned_id, 1, &returned_count));
+        assert(returned_count == 1 && returned_id == id);
+        key[length - 1] ^= 1u;
+        assert(!tc_cache_get_on(cache, key, length, &returned_id, 1, &returned_count));
+        free(key);
+    }
     return 0;
 }
 """,
@@ -1701,7 +1717,15 @@ def test_native_pretokenizer_uses_runtime_unicode_properties(pattern):
     # Cyrillic U+1C89 became a letter in Unicode 16. Kawi U+11F50
     # became a decimal digit in Unicode 15.
     # U+3C88 collides with U+1C89 in the bounded property cache.
-    fragments = ["a\u1c89", "7\U00011f50!", "a\u3c88", "'\u017f"]
+    fragments = [
+        "a\u1c89",
+        "7\U00011f50!",
+        "a\u3c88",
+        "'\u017f",
+        "plainASCIIword中Go!",
+        "HELLOWorld𝟙tail",
+        "ABC_δXYZñ",
+    ]
     ranks = {bytes([value]): value for value in range(256)}
     for fragment in fragments:
         raw = fragment.encode()

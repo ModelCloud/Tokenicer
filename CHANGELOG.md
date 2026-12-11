@@ -7,6 +7,7 @@
 - Decode short ordinary-token batches with one native call on CPython 3.13 and newer.
 - Extend native serial decoding to typical 8 KiB batches and skip ID collection when a batch exceeds the native budget.
 - Reduce native encoding cache churn across streams of medium rows and reuse more Python integers within large concurrent batches.
+- Reduce UTF-8 scanner and piece-cache lookup overhead during native BPE encoding.
 
 ## 0.1.0
 

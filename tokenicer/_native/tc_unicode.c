@@ -87,8 +87,8 @@ void tc_unicode_free(tc_unicode_classifier *classifier) {
     }
 }
 
-int tc_unicode_class(tc_unicode_classifier *classifier, uint32_t cp,
-                     const uint8_t *text, size_t length) {
+static int tc_unicode_class(tc_unicode_classifier *classifier, uint32_t cp,
+                            const uint8_t *text, size_t length) {
     static const uint8_t folds[] = {'v', 't', 's', 'r', 'm', 'l', 'e', 'd'};
     size_t slot = (cp ^ (cp >> TC_CLASS_CACHE_BITS)) & (TC_CLASS_CACHE_SIZE - 1);
     _Atomic uint32_t *entry = &classifier->classes[slot];
@@ -131,4 +131,83 @@ int tc_unicode_class(tc_unicode_classifier *classifier, uint32_t cp,
     atomic_store_explicit(entry, (cp << TC_CLASS_ENTRY_BITS) | cls,
                           memory_order_relaxed);
     return (int)cls;
+}
+
+static inline int tc_utf8(const uint8_t *text, size_t length, size_t index,
+                          uint32_t *cp, size_t *next) {
+    uint8_t b0 = text[index];
+
+    if ((b0 & 0xe0) == 0xc0) {
+        uint8_t b1;
+        uint32_t value;
+        if (index + 1 >= length) {
+            return -1;
+        }
+        b1 = text[index + 1];
+        if ((b1 & 0xc0) != 0x80) {
+            return -1;
+        }
+        value = ((uint32_t)(b0 & 0x1f) << 6) | (b1 & 0x3f);
+        if (value < 0x80) {
+            return -1;
+        }
+        *cp = value;
+        *next = index + 2;
+        return 0;
+    }
+    if ((b0 & 0xf0) == 0xe0) {
+        uint8_t b1;
+        uint8_t b2;
+        uint32_t value;
+        if (index + 2 >= length) {
+            return -1;
+        }
+        b1 = text[index + 1];
+        b2 = text[index + 2];
+        if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80) {
+            return -1;
+        }
+        value = ((uint32_t)(b0 & 0x0f) << 12) |
+                ((uint32_t)(b1 & 0x3f) << 6) | (b2 & 0x3f);
+        if (value < 0x800 || (value >= 0xd800 && value <= 0xdfff)) {
+            return -1;
+        }
+        *cp = value;
+        *next = index + 3;
+        return 0;
+    }
+    if ((b0 & 0xf8) == 0xf0) {
+        uint8_t b1;
+        uint8_t b2;
+        uint8_t b3;
+        uint32_t value;
+        if (index + 3 >= length) {
+            return -1;
+        }
+        b1 = text[index + 1];
+        b2 = text[index + 2];
+        b3 = text[index + 3];
+        if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80 ||
+            (b3 & 0xc0) != 0x80) {
+            return -1;
+        }
+        value = ((uint32_t)(b0 & 0x07) << 18) |
+                ((uint32_t)(b1 & 0x3f) << 12) |
+                ((uint32_t)(b2 & 0x3f) << 6) | (b3 & 0x3f);
+        if (value < 0x10000 || value > 0x10ffff) {
+            return -1;
+        }
+        *cp = value;
+        *next = index + 4;
+        return 0;
+    }
+    return -1;
+}
+
+int tc_unicode_classify_utf8(tc_unicode_classifier *classifier, const uint8_t *text,
+                             size_t length, size_t index, uint32_t *cp, size_t *next) {
+    if (tc_utf8(text, length, index, cp, next) != 0) {
+        return -1;
+    }
+    return tc_unicode_class(classifier, *cp, text + index, *next - index);
 }
