@@ -475,6 +475,52 @@ def test_wordpiece_respects_graph_decoder(tmp_path, decoder):
         assert tokenizer.decode(ids) == reference.decode(ids)
 
 
+def test_wordlevel_serialized_graph_keeps_checkpoint_facade(tmp_path):
+    ref = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1, "[PAD]": 2}))
+    ref.pre_tokenizer = pre_tokenizers.Whitespace()
+    ref.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "chat_template.jinja").write_text("{{ messages[0].content }}")
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"pad_token": "[PAD]"}))
+
+    tokenizer = load(tmp_path)
+    assert tokenizer(["x", "x x"], padding=True)["input_ids"] == [[1, 2], [1, 1]]
+    assert tokenizer.apply_chat_template([{"role": "user", "content": "Hi"}]) == "Hi"
+
+
+def test_model_config_supplies_missing_pad_id(tmp_path):
+    (tmp_path / "vocab.txt").write_text("[UNK]\nx\ny\n[PAD]\n")
+    (tmp_path / "config.json").write_text(json.dumps({"pad_token_id": 3}))
+
+    assert load(tmp_path)(["x", "x y"], padding=True) == {
+        "input_ids": [[1, 3], [1, 2]],
+        "attention_mask": [[1, 0], [1, 1]],
+    }
+
+
+def test_sequence_post_processor_preserves_boundaries(tmp_path):
+    ref = Tokenizer(models.BPE({"a": 0, "b": 1, "<s>": 2, "</s>": 3}, []))
+    ref.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    ref.post_processor = processors.Sequence(
+        [
+            processors.TemplateProcessing(single="<s> $A", special_tokens=[("<s>", 2)]),
+            processors.TemplateProcessing(
+                single="$A </s>", special_tokens=[("</s>", 3)]
+            ),
+        ]
+    )
+    ref.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    for add_special_tokens in (False, True):
+        assert tokenizer.encode("ab", special_tokens=add_special_tokens) == (
+            ref.encode("ab", add_special_tokens=add_special_tokens).ids
+        )
+    ref.enable_truncation(3)
+    assert tokenizer(["ab"], truncation=True, max_length=3)["input_ids"] == [
+        ref.encode("ab").ids
+    ]
+
+
 @pytest.mark.parametrize("max_length", [1, 2, 3, 5])
 @pytest.mark.parametrize("processor_kind", ["template", "bert"])
 def test_lean_truncation_preserves_wordpiece_boundaries(
@@ -1236,15 +1282,25 @@ def test_regex_replace_normalizer(tmp_path):
     assert tokenizer.encode("aaab", special_tokens=False) == [2, 1]
 
 
-def test_load_dispatches_legacy_qwen_assets(tmp_path, monkeypatch):
-    (tmp_path / "vocab.json").write_text("{}")
-    (tmp_path / "merges.txt").write_text("")
-    (tmp_path / "tokenizer_config.json").write_text("{}")
-    sentinel = object()
-    from tokenicer import local_asset
-
-    monkeypatch.setattr(local_asset, "load_qwen_bpe", lambda *args, **kwargs: sentinel)
-    assert load(tmp_path) is sentinel
+def test_legacy_qwen_assets_keep_checkpoint_facade(tmp_path):
+    (tmp_path / "vocab.json").write_text(
+        json.dumps({"a": 0, "Ġ": 1, "<|endoftext|>": 2})
+    )
+    (tmp_path / "merges.txt").write_text("#version: 0.2\n")
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({
+            "tokenizer_class": "DreamTokenizer",
+            "added_tokens_decoder": {"2": {"content": "<|endoftext|>", "special": True}},
+            "eos_token": "<|endoftext|>",
+            "pad_token": "<|endoftext|>",
+            "chat_template": "{{ messages[0].content }}",
+        })
+    )
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("a") == [0]
+    assert tokenizer(["a", "aa"], padding=True)["input_ids"] == [[0, 2], [0, 0]]
+    assert tokenizer.decode([2, 0], skip_special_tokens=True) == "a"
+    assert tokenizer.apply_chat_template([{"role": "user", "content": "a"}]) == "a"
 
 
 def test_bpe_ordinary_added_tokens_match_serialized_graph(tmp_path):

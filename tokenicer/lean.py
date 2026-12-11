@@ -635,6 +635,7 @@ class LeanTokenizer:
             if isinstance(backend, WordPieceProcessor)
             else post_processor
         )
+        self._serialized_post_processor = False
         self._special_ids = set(special_ids or ())
         self.runtime = runtime
         self._bos = self._token_id("bos_token")
@@ -709,6 +710,8 @@ class LeanTokenizer:
         return ids
 
     def encode(self, text: str, *, special_tokens: bool = True) -> list[int]:
+        if self._serialized_post_processor:
+            return self._backend.encode(text, special_tokens=special_tokens)
         ids = self._encode_content(text)
         return self._add_boundary_tokens(ids) if special_tokens else ids
 
@@ -729,6 +732,8 @@ class LeanTokenizer:
                 if value is not None
             )
             ids = [token for token in ids if token not in special]
+        if isinstance(self._backend, _SerializedTokenizer):
+            return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
         return self._backend.decode(ids)
 
     def __call__(
@@ -743,13 +748,19 @@ class LeanTokenizer:
         single = isinstance(texts, str)
         batch = [texts] if single else list(texts)
         if truncation and max_length is not None:
-            limit = self._content_limit(max_length)
             side = self.config.get("truncation_side") or self._graph_truncation_side
-            keep = slice(-limit, None) if side == "left" and limit else slice(limit)
-            rows = [
-                self._add_boundary_tokens(self._encode_content(text)[keep])
-                for text in batch
-            ]
+            if self._serialized_post_processor:
+                rows = [
+                    self._backend._encode_truncated(text, max_length, side)
+                    for text in batch
+                ]
+            else:
+                limit = self._content_limit(max_length)
+                keep = slice(-limit, None) if side == "left" and limit else slice(limit)
+                rows = [
+                    self._add_boundary_tokens(self._encode_content(text)[keep])
+                    for text in batch
+                ]
         else:
             rows = [self.encode(text) for text in batch]
         if padding:
@@ -826,18 +837,11 @@ def load(
         else root.with_name("tokenizer_config.json")
     )
     vocab_file = root / "vocab.txt" if root.is_dir() else None
+    legacy_qwen = False
     if root.is_dir() and not graph_path.is_file():
         qwen_vocab = root / "vocab.json"
         qwen_merges = root / "merges.txt"
-        qwen_config = root / "tokenizer_config.json"
-        if qwen_vocab.is_file() and qwen_merges.is_file() and qwen_config.is_file():
-            from .local_asset import load_qwen_bpe
-
-            return load_qwen_bpe(
-                qwen_vocab,
-                merges_file=qwen_merges,
-                tokenizer_config_file=qwen_config,
-            )
+        legacy_qwen = qwen_vocab.is_file() and qwen_merges.is_file() and config_path.is_file()
     model_file = None
     for candidate in (
         "tokenizer.model",
@@ -851,6 +855,7 @@ def load(
             break
     if (
         not graph_path.is_file()
+        and not legacy_qwen
         and model_file is None
         and not (vocab_file is not None and vocab_file.is_file())
     ):
@@ -874,7 +879,20 @@ def load(
     pattern = _pre_tokenizer_pattern(graph.get("pre_tokenizer"))
     json_vocab = _json_vocab(graph)
     special_ids = _special_tokens(graph, config).values()
-    if model_type == "BPE" and _complex_added_tokens(graph, before_normalization=False):
+    serialized_post_processor = (graph.get("post_processor") or {}).get(
+        "type"
+    ) == "Sequence"
+    if serialized_post_processor:
+        backend = _load_serialized_content(graph)
+        normalizer = None
+    elif legacy_qwen:
+        from .local_asset import load_qwen_bpe
+
+        backend = load_qwen_bpe(
+            qwen_vocab, merges_file=qwen_merges, tokenizer_config_file=config_path
+        )
+        normalizer = None
+    elif model_type == "BPE" and _complex_added_tokens(graph, before_normalization=False):
         backend = _load_serialized_content(graph)
         normalizer = None
     elif (
@@ -921,7 +939,8 @@ def load(
         # A serialized graph whose model type the lean engines do not
         # implement (for example WordLevel).  Fall back to the graph backend,
         # which reads the same file with the ``tokenizers`` runtime.
-        return _load_serialized_graph(graph)
+        backend = _load_serialized_content(graph)
+        normalizer = None
     tokenizer = LeanTokenizer(
         backend,
         config,
@@ -934,14 +953,18 @@ def load(
         ),
         special_ids=special_ids,
     )
+    tokenizer._serialized_post_processor = serialized_post_processor
     tokenizer._checkpoint_dir = config_path.parent.absolute()
     padding = graph.get("padding")
-    if isinstance(padding, dict):
-        if padding.get("direction") == "Left":
-            tokenizer._graph_padding_side = "left"
-        pad_id = padding.get("pad_id")
-        if type(pad_id) is int and pad_id >= 0:
-            tokenizer._graph_pad_id = pad_id
+    pad_id = padding.get("pad_id") if isinstance(padding, dict) else None
+    if isinstance(padding, dict) and padding.get("direction") == "Left":
+        tokenizer._graph_padding_side = "left"
+    if tokenizer._pad is None and not (type(pad_id) is int and pad_id >= 0):
+        model_config = config_path.parent / "config.json"
+        if model_config.is_file():
+            pad_id = _read_json(model_config).get("pad_token_id")
+    if type(pad_id) is int and pad_id >= 0:
+        tokenizer._graph_pad_id = pad_id
     truncation = graph.get("truncation")
     if isinstance(truncation, dict) and truncation.get("direction") == "Left":
         tokenizer._graph_truncation_side = "left"

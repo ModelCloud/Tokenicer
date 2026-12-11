@@ -52,6 +52,15 @@ class _SerializedTokenizer:
     def decode(self, ids: list[int], *, skip_special_tokens: bool = False) -> str:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 
+    def _encode_truncated(self, text: str, max_length: int, side: str) -> list[int]:
+        limit = max_length - self._backend.num_special_tokens_to_add(False)
+        if limit < 0:
+            raise ValueError("max_length must fit the tokenizer's special tokens")
+        row = self._backend.encode(text, add_special_tokens=False)
+        if len(row.ids) > limit:
+            row.truncate(limit, direction=side)
+        return self._backend.post_process(row).ids
+
     def _token_to_id(self, token: str) -> int | None:
         return self._backend.token_to_id(token)
 

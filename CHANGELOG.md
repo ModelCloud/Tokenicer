@@ -27,6 +27,7 @@
 - Make dependencies from the enabled Python user site available to both isolated JIT builders.
 - Honor the saved left and right flags on Strip normalizers.
 - Expose `tokenicer.chat_template.parse(source)` for static template inspection and `renderer_fingerprint()` for cache keys. Fix `lstrip_blocks` stripping a space before a mid-line block tag.
+- Keep batching and chat on serialized and legacy Qwen loaders, apply composed post-processors, and read the model configuration padding ID.
 - Resolve configured special token IDs from explicit IDs or checkpoint token names. Honor `max_length` when the lean batch call uses `padding="max_length"`.
 - Honor checkpoint padding and truncation sides when batching, with truncation applied before boundary tokens are inserted.
 - Keep short rows in native batches when another row needs generic fallback, and stop reading Linux CPU topology once the automatic worker cap is reached.
