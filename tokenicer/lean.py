@@ -1030,6 +1030,7 @@ class LeanTokenizer:
     _inferred_chat_roles: dict[str, str] | None = None
     _serialized_wide_special_ids: frozenset[int] | None = None
     _skip_unknown_bpe_ids = False
+    _missing_symbol_content: _UnicodeContent | None = None
 
     def __init__(
         self,
@@ -1170,9 +1171,12 @@ class LeanTokenizer:
             try:
                 return self._backend.encode(normalized, allowed_special=self._special)
             except KeyError:
+                retry = self._missing_symbol_content
                 if saved_content is not None and normalized.isascii():
+                    retry = saved_content
+                if retry is not None:
                     # The saved BPE can skip unknown symbols and merge across them.
-                    ids = saved_content.encode(text)
+                    ids = retry.encode(text)
                     if ids is not None:
                         return ids
                 raise
@@ -1196,7 +1200,10 @@ class LeanTokenizer:
                 try:
                     return backend.encode_ordinary_batch(normalized, threads=threads)
                 except KeyError:
-                    if self._unicode_content is None:
+                    if (
+                        self._unicode_content is None
+                        and self._missing_symbol_content is None
+                    ):
                         raise
                     # Retry by row so only missing symbols use the saved graph.
         if len(texts) > 1:
@@ -1720,14 +1727,21 @@ def load(
         }
     elif wordpiece_roles:
         tokenizer._inferred_chat_roles = wordpiece_roles
+    standalone_split = (
+        isinstance(backend, Encoding)
+        and (graph.get("pre_tokenizer") or {}).get("type") == "Split"
+    )
     if content is not None and "version" in graph:
         tokenizer._skip_unknown_bpe_ids = isinstance(backend, Encoding)
-        standalone_split = (
-            isinstance(backend, Encoding)
-            and (graph.get("pre_tokenizer") or {}).get("type") == "Split"
-        )
         if standalone_split or _needs_saved_unicode(graph, backend):
             tokenizer._unicode_content = _UnicodeContent(content)
+    elif (
+        content is not None
+        and standalone_split
+        and (graph.get("decoder") or {}).get("type") == "ByteLevel"
+    ):
+        # Legacy graphs retain their lean split semantics for known symbols.
+        tokenizer._missing_symbol_content = _UnicodeContent(content)
     elif (
         content is None
         and isinstance(backend, WordPieceProcessor)

@@ -154,7 +154,8 @@ current messages, configuration, and keyword arguments.
   Versioned regex Replace and empty-literal Replace normalizers use the
   serialized pipeline to preserve its match boundaries. Sparse saved
   standalone Split graphs also use that pipeline when a lean encode
-  encounters an unknown symbol.
+  encounters an unknown symbol, including older graphs with a saved
+  ByteLevel decoder and no version field.
   Saved Unicode-property splits use their serialized pipeline for non-ASCII
   text, while ASCII content can use the native engine.
 - WordPiece with the BERT pre-tokenizer, an optional BERT normalizer, `##` continuations,
