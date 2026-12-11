@@ -158,6 +158,30 @@ def test_native_jit_cache_separates_apple_toolchain_settings(monkeypatch, settin
     assert _jit._native_digest() != first
 
 
+@pytest.mark.parametrize(
+    ("build", "variable"),
+    [("_build_native", "CC"), ("_native", "CC"), ("_native", "LDSHARED")],
+)
+def test_jit_cache_separates_tools_updated_in_place(tmp_path, monkeypatch, build, variable):
+    from tokenicer.engines import _jit
+
+    tool = tmp_path / "compiler"
+    monkeypatch.setenv(variable, shlex.quote(tool.as_posix()))
+    cache_dirs = set()
+
+    def stop_before_compile(command, *, cwd, **kwargs):
+        cache_dirs.add(Path(cwd).parent)
+        return subprocess.CompletedProcess(command, 1, stdout="stop before compile")
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(_jit.subprocess, "run", stop_before_compile)
+    for body in ("first tool", "updated tool"):
+        tool.write_text(body, encoding="utf-8")
+        with pytest.raises(RuntimeError, match="stop before compile"):
+            getattr(_jit, build)()
+    assert len(cache_dirs) == 2
+
+
 def test_cython_jit_cache_separates_linker_overrides(tmp_path, monkeypatch):
     from tokenicer.engines import _jit
 

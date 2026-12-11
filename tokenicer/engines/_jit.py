@@ -148,13 +148,19 @@ def _builder_command(builder, *args, dependencies=()):
     ]
 
 
-def _executable_paths(program):
-    # Separate builds when PATH resolves the same tool name differently.
+def _executable_identity(program):
+    # Retain both the selected path and the file behind it.
     executable = program if os.path.isabs(program) else shutil.which(program)
     if not executable:
-        return "", ""
+        return "", "", ""
     path = os.path.abspath(executable)
-    return path, os.path.realpath(path)
+    real_path = os.path.realpath(path)
+    try:
+        stat = os.stat(real_path)
+    except OSError:
+        return path, real_path, ""
+    identity = f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
+    return path, real_path, identity
 
 
 def _build_environment(*tools):
@@ -175,14 +181,14 @@ def _build_environment(*tools):
     return env
 
 
-def _cython_build_tool_paths(name):
+def _cython_build_tool_identity(name):
     command = os.environ.get(name, sysconfig.get_config_var(name))
     try:
         arguments = shlex.split(command or "")
     except ValueError:
         # The build subprocess still interprets and reports its own options.
-        return "", ""
-    return _executable_paths(arguments[0]) if arguments else ("", "")
+        return "", "", ""
+    return _executable_identity(arguments[0]) if arguments else ("", "", "")
 
 
 def _native():
@@ -202,8 +208,8 @@ def _native():
         version("Cython"),
         version("setuptools"),
         *(os.getenv(key, "") for key in compiler_env),
-        *_cython_build_tool_paths("CC"),
-        *_cython_build_tool_paths("LDSHARED"),
+        *_cython_build_tool_identity("CC"),
+        *_cython_build_tool_identity("LDSHARED"),
     ):
         digest.update(b"\0" + value.encode())
     cache = Path.home() / ".cache" / "tokenicer" / "jit" / digest.hexdigest()
@@ -276,7 +282,7 @@ def _native_digest():
         os.getenv("CC", ""),
         os.getenv("CFLAGS", ""),
         *(os.getenv(key, "") for key in _MACOS_BUILD_ENV),
-        *_executable_paths(compiler),
+        *_executable_identity(compiler),
     ):
         digest.update(b"\0" + value.encode())
     return digest.hexdigest()

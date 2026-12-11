@@ -33,7 +33,9 @@ The native JIT compiler honors `CC` with shell-style quoting and arguments,
 such as `CC="cc -pipe"` or `CC="ccache clang"`. Both JIT builders resolve
 relative `PATH` entries and relative compiler or linker paths from the
 caller's working directory. The cache distinguishes macOS deployment target,
-SDK selection, and developer tool directory settings. For sanitizer testing, `TOKENICER_NATIVE_MODULE` can point to a
+SDK selection, and developer tool directory settings. It also tracks the
+selected compiler and linker files so an in-place tool upgrade invalidates
+the cached build. For sanitizer testing, `TOKENICER_NATIVE_MODULE` can point to a
 prebuilt `_toknicer` extension. If the extension filename is unsupported or
 the module fails to load, Tokenicer logs a warning and tries the usual JIT
 build. On POSIX, a forked child gets its own JIT initialization lock and
