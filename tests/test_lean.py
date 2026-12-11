@@ -2947,3 +2947,148 @@ def test_chat_compiler_reuses_small_standalone_source_until_replacement(
     assert render("three") == "new:three"
     assert reads == [path, path]
     assert compiler.calls == 2
+
+
+def test_chat_helpers_pass_standard_options_through_forwarding_wrappers():
+    from tokenicer import encode_chat, render_chat
+
+    class ExternalTokenizer:
+        def apply_chat_template(self, messages, **options):
+            return self.render(messages, **options)
+
+        @staticmethod
+        def render(messages, *, tokenize=True, add_generation_prompt=False):
+            if tokenize:
+                return {"input_ids": [1]}
+            return messages[0]["content"] + ("!" if add_generation_prompt else "")
+
+        def encode(self, text, **options):
+            return self.encode_text(text, **options)
+
+        @staticmethod
+        def encode_text(text, *, add_special_tokens=True):
+            assert isinstance(text, str)
+            return [0, 1] if add_special_tokens else [1]
+
+    tokenizer = ExternalTokenizer()
+    messages = [{"role": "user", "content": "hi"}]
+    assert render_chat(tokenizer, messages, add_generation_prompt=True) == "hi!"
+    assert encode_chat(tokenizer, messages, special_tokens=False) == [1]
+
+
+def test_chat_encode_preserves_the_explicit_tokenicer_option_on_wrappers():
+    from tokenicer import encode_chat
+
+    class ExternalTokenizer:
+        def apply_chat_template(self, messages, **options):
+            return messages[0]["content"]
+
+        def encode(self, text, *, special_tokens=True, **options):
+            assert "add_special_tokens" not in options
+            return [0, 1] if special_tokens else [1]
+
+    assert encode_chat(
+        ExternalTokenizer(), [{"role": "user", "content": "hi"}], special_tokens=False
+    ) == [1]
+
+
+def test_chat_text_helpers_fall_back_on_non_text_compiler_results():
+    from tokenicer import encode_chat, render_chat
+
+    class Compiled:
+        def render(self, **context):
+            return [1]
+
+    def compiler(source):
+        return Compiled()
+
+    class ExternalTokenizer:
+        chat_template = "{{ messages[0].content }}"
+
+        def apply_chat_template(self, messages, *, tokenize=True):
+            assert not tokenize
+            return messages[0]["content"]
+
+        def encode(self, text, *, add_special_tokens=True):
+            assert text == "hi"
+            return [1]
+
+    tokenizer = ExternalTokenizer()
+    messages = [{"role": "user", "content": "hi"}]
+    assert render_chat(tokenizer, messages, compile=compiler) == "hi"
+    assert encode_chat(tokenizer, messages, compile=compiler) == [1]
+
+
+@pytest.mark.parametrize("output", [None, [1], {"input_ids": [1]}])
+def test_chat_text_helpers_reject_non_text_formatter_outputs(output):
+    from tokenicer import encode_chat, render_chat
+
+    class ExternalTokenizer:
+        def apply_chat_template(self, messages, *, tokenize=True):
+            return output
+
+        def encode(self, text, **options):
+            raise AssertionError("invalid prompt must not reach encode")
+
+    tokenizer = ExternalTokenizer()
+    messages = [{"role": "user", "content": "hi"}]
+    for helper in (render_chat, encode_chat):
+        with pytest.raises(TypeError, match="must return prompt text"):
+            helper(tokenizer, messages)
+
+
+def test_local_chat_requires_a_message_dictionary_iterable(tmp_path):
+    from types import MappingProxyType
+
+    _write_checkpoint(tmp_path)
+    (tmp_path / "chat_template.jinja").write_text("{{ messages|length }}")
+    tokenizer = load(tmp_path)
+
+    for conversation in (
+        "",
+        b"",
+        bytearray(),
+        memoryview(b""),
+        {},
+        MappingProxyType({}),
+    ):
+        with pytest.raises(TypeError, match="conversation of message dictionaries"):
+            tokenizer.apply_chat_template(conversation)
+    assert tokenizer.apply_chat_template([]) == "0"
+    assert (
+        tokenizer.apply_chat_template(iter([{"role": "user", "content": "hi"}])) == "1"
+    )
+
+
+def test_local_chat_extra_options_keep_precedence_over_cached_compiler(tmp_path):
+    from tokenicer import render_chat
+    from tokenicer.chat_template import Template
+
+    _write_checkpoint(tmp_path)
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"bos_token": "<s>"}))
+    (tmp_path / "chat_template.jinja").write_text(
+        "{{ bos_token }}:{{ (tools or [])|length }}:{{ (documents or [])|length }}:"
+        "{{ messages[0].content }}"
+    )
+    tokenizer = load(tmp_path)
+    messages = [{"role": "user", "content": "hi"}]
+    compilations = []
+
+    def compiler(source):
+        compilations.append(source)
+        return Template(source)
+
+    assert render_chat(tokenizer, messages, compile=compiler) == "<s>:0:0:hi"
+    assert (
+        render_chat(
+            tokenizer,
+            messages,
+            compile=compiler,
+            bos_token="override",
+            tools=[{"name": "search"}],
+            documents=[{"text": "one"}, {"text": "two"}],
+        )
+        == "override:1:2:hi"
+    )
+    assert render_chat(tokenizer, messages, compile=compiler) == "<s>:0:0:hi"
+    assert len(compilations) == 1

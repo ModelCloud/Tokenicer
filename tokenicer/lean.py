@@ -14,7 +14,7 @@ import json
 import operator
 import os
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -38,6 +38,7 @@ from .local_asset import (
     _load_wordpiece_backend,
     _SerializedTokenizer,
 )
+
 
 _GPT2_PATTERN = (
     r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"
@@ -1316,6 +1317,8 @@ class LeanTokenizer:
     def apply_chat_template(self, messages: Iterable[dict[str, Any]], **kwargs) -> str:
         from .chat_asset import _checkpoint_template
 
+        if isinstance(messages, (str, bytes, bytearray, memoryview, Mapping)):
+            raise TypeError("Tokenicer expects a conversation of message dictionaries")
         template = _checkpoint_template(self._chat_template_name(), self._checkpoint_dir)
         return template.render(list(messages), **(self._chat_template_variables() | kwargs))
 

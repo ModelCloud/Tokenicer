@@ -114,8 +114,12 @@ An explicit compiler passed to `render_chat` or `encode_chat` can decline a
 template by raising `Unsupported`. The helper then uses the tokenizer's own
 formatter. Explicit compilers for local checkpoints receive the same
 conversation shape, special tokens, and default `tools` and `documents`
-values as the checkpoint formatter. For an external formatter with a
-`tokenize` parameter, the helper always requests text.
+values as the checkpoint formatter. External formatters with a `tokenize`
+parameter or variadic keyword arguments receive `tokenize=False`. A
+non-text compiler result selects the tokenizer formatter, which must
+return prompt text. External encoders receive `add_special_tokens` when
+declared or accepted through variadic keywords. An explicitly declared
+`special_tokens` parameter takes precedence.
 
 The explicit compiler cache retains successful compiled templates by callable
 identity. A declined compilation can be retried on a later request. For
