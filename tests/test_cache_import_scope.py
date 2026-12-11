@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import shlex
 import shutil
 import site
 import subprocess
@@ -9,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+
 
 HF_CACHE_ENV_VARS = ("HF_HOME", "HF_HUB_CACHE", "TRANSFORMERS_CACHE", "HF_MODULES_CACHE")
 
@@ -119,6 +121,41 @@ assert sys.flags.isolated
         check=True,
         timeout=30,
     )
+
+
+@pytest.mark.parametrize(
+    ("build", "variable"),
+    [("_build_native", "CC"), ("_native", "CC"), ("_native", "LDSHARED")],
+)
+def test_jit_resolves_relative_tool_paths_before_changing_directory(tmp_path, monkeypatch, build, variable):
+    from tokenicer.engines import _jit
+
+    def stop_before_compile(command, *, cwd, env, **kwargs):
+        assert Path(cwd) != tmp_path
+        assert Path(env["PATH"].split(os.pathsep)[0]).resolve() == (tmp_path / "tool bin").resolve()
+        tool, *args = shlex.split(env[variable])
+        assert Path(tool).resolve() == (tmp_path / "tool bin" / "compiler").resolve()
+        assert args == ["-pipe"]
+        return subprocess.CompletedProcess(command, 1, stdout="stop before compile")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(_jit.subprocess, "run", stop_before_compile)
+    monkeypatch.setenv("PATH", "tool bin", prepend=os.pathsep)
+    monkeypatch.setenv(variable, "'./tool bin/compiler' -pipe")
+
+    with pytest.raises(RuntimeError, match="stop before compile"):
+        getattr(_jit, build)()
+
+
+@pytest.mark.parametrize("setting", ["MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "DEVELOPER_DIR"])
+def test_native_jit_cache_separates_apple_toolchain_settings(monkeypatch, setting):
+    from tokenicer.engines import _jit
+
+    monkeypatch.setenv(setting, "first")
+    first = _jit._native_digest()
+    monkeypatch.setenv(setting, "second")
+    assert _jit._native_digest() != first
 
 
 def test_cython_jit_cache_separates_linker_overrides(tmp_path, monkeypatch):
