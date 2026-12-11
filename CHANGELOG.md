@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Include standalone checkpoint chat templates in benchmarks and Jinja parity tests, and explain BPE benchmark checkpoint requirements.
+- Require CPython 3.10 or newer at import.
 
 - Keep segmented encoding parallel beyond 1 MiB with compact match metadata and one shared output buffer.
 - Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.

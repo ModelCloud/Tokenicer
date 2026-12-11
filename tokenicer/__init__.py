@@ -15,7 +15,12 @@
 
 from importlib import import_module
 
-from .local_asset import load_chat_template, load_qwen_bpe
+from sys import implementation as _implementation
+
+if _implementation.name != "cpython":
+    raise ImportError("Tokenicer requires CPython 3.10 or newer")
+
+from .local_asset import load_chat_template, load_qwen_bpe  # noqa: E402
 
 _EXPORT_MODULES = {
     "Encoding": ".engines",
