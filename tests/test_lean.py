@@ -882,6 +882,7 @@ def test_bpe_uses_exact_declared_merge_pairs(
     vocab = {token: i for i, token in enumerate(vocab_tokens)}
     reference = Tokenizer(models.BPE(vocab, merges))
     reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
+    reference.decoder = decoders.ByteLevel()
     reference.save(str(tmp_path / "tokenizer.json"))
 
     tokenizer = load(tmp_path)
@@ -922,6 +923,7 @@ def test_flattenable_bpe_pairs_keep_lean_engine(tmp_path):
     vocab = {token: i for i, token in enumerate(("a", "b", "c", "d", "bc", "ab", "abc"))}
     reference = Tokenizer(models.BPE(vocab, [("b", "c"), ("a", "b"), ("a", "bc")]))
     reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
+    reference.decoder = decoders.ByteLevel()
     reference.save(str(tmp_path / "tokenizer.json"))
 
     tokenizer = load(tmp_path)
@@ -952,6 +954,7 @@ def test_bpe_branching_graphs_match_serialized_reference(tmp_path):
                 tokens.append(left + right)
         reference = Tokenizer(models.BPE({token: i for i, token in enumerate(tokens)}, merges))
         reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\S+"), behavior="isolated")
+        reference.decoder = decoders.ByteLevel()
         reference.save(str(path))
 
         tokenizer = load(path)
@@ -1090,6 +1093,7 @@ def test_bpe_split_whitespace_preserves_unmatched_text(
     vocab = {"a": 0, "b": 1, "ab": 2, " ": 3, "\t": 4, "\n": 5}
     reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
     reference.pre_tokenizer = pre_tokenizers.Split(Regex(r"\s+"), behavior=behavior)
+    reference.decoder = decoders.ByteLevel()
     reference.save(str(tmp_path / "tokenizer.json"))
 
     tokenizer = load(tmp_path)
@@ -1240,6 +1244,39 @@ def test_sentencepiece_bpe_from_tokenizer_json(tmp_path):
     tokenizer = load(tmp_path)
     assert tokenizer.encode("a b", special_tokens=False) == [4, 5]
     assert tokenizer.decode([4, 5]) == "a b"
+
+
+def test_bpe_graph_without_decoder_preserves_space_join(tmp_path):
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    assert load(tmp_path).decode([0, 1]) == reference.decode([0, 1]) == "a b"
+
+
+@pytest.mark.parametrize(
+    ("normalizer", "text"),
+    [
+        (normalizers.Lowercase(), "ΟΣ"),
+        (normalizers.BertNormalizer(), "É漢"),
+        (normalizers.NFC(), "\U000105d2\u0307"),
+    ],
+)
+def test_bpe_unicode_normalizer_matches_saved_graph(tmp_path, normalizer, text):
+    from tokenicer.lean import _BYTE_ENCODER
+
+    reference = Tokenizer(
+        models.BPE({char: byte for byte, char in _BYTE_ENCODER.items()}, [])
+    )
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.normalizer = normalizer
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    expected = reference.encode(text).ids
+    assert tokenizer.encode(text) == expected
+    assert tokenizer([text])["input_ids"] == [expected]
 
 
 @pytest.mark.parametrize(

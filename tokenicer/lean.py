@@ -252,7 +252,21 @@ def _bpe_requires_serialized(
     return (
         model.get("unk_token") is not None
         or model.get("ignore_merges", False)
-        or decoder.get("type") not in (None, "ByteLevel")
+        or ("decoder" in graph and decoder.get("type") != "ByteLevel")
+        or any(
+            step.get("type")
+            in {
+                "NFC",
+                "NFD",
+                "NFKC",
+                "NFKD",
+                "Lowercase",
+                "BertNormalizer",
+                "Precompiled",
+                "ByteLevel",
+            }
+            for step in _normalizer_chain(graph.get("normalizer"))
+        )
         or (
             split is not None
             and (
