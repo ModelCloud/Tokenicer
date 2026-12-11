@@ -38,6 +38,7 @@
 - Validate chat conversation envelopes and prompt outputs. Forward text and special-token options through external tokenizer wrappers.
 - Match Jinja numeric chat indices and Unicode filter selectors, preserve safe text in string transforms, and support explicit trim characters.
 - Skip reading oversized chat template files for the explicit compiler and honor the chat `tojson(ensure_ascii=...)` option.
+- Preserve safe text across supported chat indexing and arithmetic operations, match namespace tests, yield filter results on demand, and accept unparenthesized test arguments.
 - Validate single-token input types, accept integer index objects when decoding token bytes, and round-trip configured special IDs outside the native 32-bit range.
 - Invalidate cached native and Cython builds when `PATH` resolves a different compiler or linker.
 - Resolve relative JIT tool paths from the caller's working directory and include macOS toolchain settings and executable updates in build cache keys.

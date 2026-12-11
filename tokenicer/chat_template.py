@@ -179,6 +179,9 @@ class _Namespace(dict):
 class _SafeText(str):
     """Internal text already marked safe or escaped by a filter."""
 
+    def __getitem__(self, key):
+        return _SafeText(super().__getitem__(key))
+
 
 _STRING_METHODS = frozenset(
     {
@@ -580,8 +583,18 @@ class _Parser:
                 if name[1] not in _TESTS:
                     raise Unsupported(f"unsupported test {name[1]!r}")
                 args = []
-                if self.peek() == ("op", "("):
+                argument = self.peek()
+                if argument == ("op", "("):
                     args, _ = self.arguments()
+                elif name[1] in _TESTS_WITH_ARGUMENT and (
+                    argument[0] in ("str", "int", "float")
+                    or argument in (("op", "["), ("op", "{"))
+                    or (
+                        argument[0] == "name"
+                        and argument[1] not in ("and", "or", "not", "if", "else", "is")
+                    )
+                ):
+                    args.append(self.postfix())
                 node = ("test", node, name[1], args, negated)
                 continue
             if not self.accept("op", "|"):
@@ -939,16 +952,14 @@ def _attribute_value(value, path, default=UNDEFINED):
 
 def _filter_selected(value, test, args, kwargs, *, attribute=None, reject=False):
     if not _truthy(value):
-        return []
+        return
     function = _truthy if test is None else _TESTS.get(test)
     if function is None:
         raise Unsupported(f"unsupported test {test!r}")
     path = _attribute_path(attribute)
-    return [
-        item
-        for item in value
-        if bool(function(_attribute_value(item, path), *args, **kwargs)) != reject
-    ]
+    for item in value:
+        if bool(function(_attribute_value(item, path), *args, **kwargs)) != reject:
+            yield item
 
 
 def _filter_select(value, test=None, *args, **kwargs):
@@ -969,21 +980,25 @@ def _filter_reject(value, test=None, *args, **kwargs):
 
 def _filter_map(value, *args, **kwargs):
     if not _truthy(value):
-        return []
+        return
     if not args and "attribute" in kwargs:
         path = _attribute_path(kwargs.pop("attribute"))
         default = kwargs.pop("default", None)
         if kwargs:
             raise TypeError("unexpected keyword in attribute map")
         fallback = UNDEFINED if default is None else default
-        return [_attribute_value(item, path, fallback) for item in value]
+        yield from (_attribute_value(item, path, fallback) for item in value)
+        return
     if not args:
         raise TypeError("map expects a filter name or an attribute")
     name, *arguments = args
     function = _FILTERS.get(name)
     if function is None:
         raise Unsupported(f"unsupported filter {name!r}")
-    return [function(item, *arguments, **kwargs) for item in value]
+    if arguments or kwargs:
+        yield from (function(item, *arguments, **kwargs) for item in value)
+    else:
+        yield from map(function, value)
 
 
 _JOIN_DELIMITER_UNSET = object()
@@ -1033,7 +1048,6 @@ def _filter_dictsort(value, case_sensitive=False, by="key", reverse=False):
 
 def _filter_unique(value, case_sensitive=False, attribute=None):
     path = _attribute_path(attribute)
-    result = []
     seen = set()
     for item in value:
         key = _attribute_value(item, path)
@@ -1041,8 +1055,7 @@ def _filter_unique(value, case_sensitive=False, attribute=None):
             key = key.lower()
         if key not in seen:
             seen.add(key)
-            result.append(item)
-    return result
+            yield item
 
 
 def _filter_replace(value, old, new, count=None):
@@ -1201,9 +1214,10 @@ _TESTS = {
     "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
     "float": lambda value: isinstance(value, float),
     "boolean": lambda value: isinstance(value, bool),
-    "mapping": lambda value: isinstance(value, dict),
+    "mapping": lambda value: isinstance(value, dict) and type(value) is not _Namespace,
     "sequence": _is_sequence,
-    "iterable": lambda value: hasattr(value, "__iter__"),
+    "iterable": lambda value: type(value) is not _Namespace
+    and hasattr(value, "__iter__"),
     "callable": callable,
     "true": lambda value: value is True,
     "false": lambda value: value is False,
@@ -1222,6 +1236,10 @@ _TESTS = {
     "odd": lambda value: value % 2 == 1,
     "even": lambda value: value % 2 == 0,
 }
+
+_TESTS_WITH_ARGUMENT = frozenset(
+    {"divisibleby", "sameas", "in", "eq", "equalto", "ne", "lt", "le", "gt", "ge"}
+)
 
 
 def _namespace(*args, **fields):
@@ -1303,6 +1321,8 @@ def _binary(op, left, right):
         raise TemplateError("undefined value used in an expression")
     if op == "+":
         if isinstance(left, str) and isinstance(right, str):
+            if type(left) is _SafeText or type(right) is _SafeText:
+                return _SafeText(_filter_escape(left) + _filter_escape(right))
             return left + right
         if type(left) in (list, tuple) and type(left) is type(right):
             return left + right
@@ -1317,9 +1337,9 @@ def _binary(op, left, right):
         if _is_number(left) and _is_number(right):
             return left * right
         if isinstance(left, (str, list, tuple)) and isinstance(right, int):
-            return left * right
+            return _preserve_safe_text(left, left * right)
         if isinstance(left, int) and isinstance(right, (str, list, tuple)):
-            return left * right
+            return _preserve_safe_text(right, left * right)
         raise TemplateError("unsupported operands for '*'")
     if op == "/":
         if not (_is_number(left) and _is_number(right)):

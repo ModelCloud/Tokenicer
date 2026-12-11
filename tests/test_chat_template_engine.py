@@ -615,3 +615,64 @@ def test_chat_numeric_indices_and_unicode_filter_selectors(source, expected):
 )
 def test_chat_text_filters_preserve_safe_input_when_jinja_does(source, expected):
     assert Template(source).render() == expected
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ ('<a>'|safe)[0]|e }}", "<"),
+        ("{{ ('<a>'|safe)[1:]|e }}", "a>"),
+        ("{{ ('<a>'|safe).0|e }}", "<"),
+        ("{{ (('<i>'|safe) + '<b>')|e }}", "<i>&lt;b&gt;"),
+        ("{{ ('<b>' + ('<i>'|safe))|e }}", "&lt;b&gt;<i>"),
+        (
+            "{{ ('<a>' + '<b>' + ('<i>'|safe) + '<c>')|e }}",
+            "&lt;a&gt;&lt;b&gt;<i>&lt;c&gt;",
+        ),
+        ("{{ (('<i>'|safe) * 2)|e }}", "<i><i>"),
+        ("{{ (2 * ('<i>'|safe))|e }}", "<i><i>"),
+        ("{{ (('<i>'|safe) + ('<b>'|safe))|e }}", "<i><b>"),
+        ("{{ (('<i>'|safe) ~ '<b>')|e }}", "&lt;i&gt;&lt;b&gt;"),
+    ],
+)
+def test_chat_safe_text_operators(source, expected):
+    assert Template(source).render() == expected
+
+
+def test_chat_namespace_is_an_attribute_container():
+    source = (
+        "{% set ns = namespace(label='東京') %}"
+        "{{ ns is mapping }}|{{ ns is iterable }}|{{ ns is sequence }}|{{ ns.label }}|"
+        "{{ {} is mapping }}|{{ [] is iterable }}"
+    )
+    assert Template(source).render() == "False|False|False|東京|True|True"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "[1, none]|select('lt', 2)",
+        "[1, none]|reject('ge', 2)",
+        "[1, none]|map('abs')",
+        "[1, [2]]|unique",
+        "[{'n':1}, {'n':none}]|selectattr('n', 'lt', 2)|map(attribute='n')",
+    ],
+)
+def test_chat_first_consumes_one_filtered_result(expression):
+    assert Template("{{ " + expression + "|first }}").render() == "1"
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("{{ true is sameas true }}", "True"),
+        ("{{ true is sameas(true) }}", "True"),
+        ("{{ 15 is divisibleby 3 }}", "True"),
+        ("{{ 13 is divisibleby 3 + 2 }}", "2"),
+        ("{{ 15 is divisibleby options.divisor and true }}", "True"),
+        ("{{ none is not sameas options.divisor }}", "True"),
+        ("{{ 1 is in [1, 2] }}", "True"),
+    ],
+)
+def test_chat_tests_accept_unparenthesized_argument(source, expected):
+    assert Template(source).render(options={"divisor": 3}) == expected
