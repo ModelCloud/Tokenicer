@@ -219,10 +219,11 @@ eight-core cap, using the process affinity for the current request.
 The thread-local piece cache starts at 4k slots (~160 KiB per thread) so a
 process with hundreds of short-lived request threads does not pay megabytes
 per thread. Document sizes of 32 KiB, 128 KiB, and 512 KiB select tiers of
-16k, 64k, and 128k slots respectively. A thread keeps a larger tier while
-serving the same encoder. Switching encoders selects a new tier from the
-incoming document size, so small requests do not inherit or repeatedly
-clear a large table.
+16k, 64k, and 128k slots respectively. For the same encoder, 64 consecutive
+cache acquisitions below the current tier resize the cache to the largest
+tier requested in that window. This preserves a warmed cache during brief
+changes in input size. Switching encoders selects a new tier from the
+incoming document size.
 
 Pieces of eight bytes or fewer keep their bytes inline in the cache entry, so
 a hit is one key compare and no second read into the key blob. The encoder
