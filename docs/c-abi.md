@@ -64,8 +64,9 @@ ranks cover the full `uint32_t` range, including `UINT32_MAX`.
 ### Pre-split pieces (ABI v2)
 
 Call `encode_single_piece(enc, piece, length, &out)` when the caller has
-already identified a single pre-tokenizer piece. It runs the BPE merge engine
-on the supplied bytes without splitting them or requiring valid UTF-8.
+already identified a single pre-tokenizer piece. It uses an exact vocabulary
+hit when available and otherwise merges the supplied bytes. It accepts raw
+bytes without splitting them or requiring valid UTF-8.
 The output appends to a zero-initialized or existing ABI buffer. Release it
 with `buffer_free` when finished. A zero-length piece is a no-op.
 
