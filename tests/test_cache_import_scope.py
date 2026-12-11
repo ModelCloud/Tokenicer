@@ -150,3 +150,4 @@ def test_windows_native_link_uses_cpython_import_library(
     assert "-pthread" not in command
     assert "-Wl,-Bstatic" in command
     assert "-static-libgcc" in command
+    assert ("-DPy_GIL_DISABLED=1" in command) is free_threaded

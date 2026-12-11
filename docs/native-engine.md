@@ -36,6 +36,7 @@ The isolated JIT builders resolve build dependencies from their installed
 locations, including pip target directories on the application's import
 path. On Windows, the native builder links the matching CPython import
 library from the base Python installation and includes the compiler runtime.
+For free-threaded builds it also selects CPython’s free-threaded header layout.
 The Cython builder uses a local source copy to keep generated paths short.
 
 ## Design
