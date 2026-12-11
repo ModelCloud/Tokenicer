@@ -501,21 +501,30 @@ def _wordpiece_encoding(
     graph: dict[str, Any],
     config: dict[str, Any],
     name: str,
-) -> WordPieceProcessor:
+) -> WordPieceProcessor | _SerializedTokenizer:
     model = graph.get("model") or {}
+    normalizer = graph.get("normalizer") or {}
+    pre_tokenizer = graph.get("pre_tokenizer") or {}
+    decoder = graph.get("decoder") or {}
+    prefix = str(model.get("continuing_subword_prefix", "##"))
+    if (
+        (normalizer and normalizer.get("type") != "BertNormalizer")
+        or pre_tokenizer.get("type") != "BertPreTokenizer"
+        or decoder.get("type") != "WordPiece"
+        or decoder.get("prefix", "##") != prefix
+    ):
+        return _load_serialized_graph(graph)
     vocab = {
         str(token): int(index) for token, index in (model.get("vocab") or {}).items()
     }
     if not vocab:
         raise ValueError("Tokenicer: WordPiece tokenizer.json has no vocabulary")
-    normalizer = graph.get("normalizer") or {}
     bert_defaults = bool(normalizer)
     special = _special_tokens(graph, config)
-    decoder = graph.get("decoder") or {}
     return WordPieceProcessor(
         vocab,
         unk_token=str(model.get("unk_token", "[UNK]")),
-        continuing_subword_prefix=str(model.get("continuing_subword_prefix", "##")),
+        continuing_subword_prefix=prefix,
         max_input_chars_per_word=int(model.get("max_input_chars_per_word", 100)),
         lowercase=bool(normalizer.get("lowercase", bert_defaults)),
         strip_accents=normalizer.get("strip_accents"),
@@ -833,14 +842,6 @@ def load(
                 None if isinstance(backend, _SerializedTokenizer) else graph.get("normalizer")
             )
     elif model_type == "WordPiece":
-        wordpiece_normalizer = graph.get("normalizer")
-        if (
-            wordpiece_normalizer is not None
-            and wordpiece_normalizer.get("type") != "BertNormalizer"
-        ):
-            from .local_asset import load_serialized
-
-            return load_serialized(graph_path)
         backend = _wordpiece_encoding(graph, config, label)
         normalizer = None
     elif model_type == "Unigram":
@@ -868,7 +869,9 @@ def load(
         normalizer,
         runtime,
         post_processor=(
-            None if model_type == "WordPiece" else _post_processor(graph, json_vocab)
+            None
+            if isinstance(backend, WordPieceProcessor)
+            else _post_processor(graph, json_vocab)
         ),
         special_ids=special_ids,
     )
