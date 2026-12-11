@@ -21,7 +21,6 @@
 #include <pthread.h>
 #endif
 
-#define TC_CACHE_MAX_KEY 255u
 #define TC_CACHE_MAX_IDS 255u
 
 /*
@@ -258,12 +257,6 @@ tc_cache *tc_cache_acquire_for_text(uint64_t owner, size_t text_length) {
         wanted = TC_CACHE_TIER0_SLOTS;
     }
     return tc_cache_acquire_tier(owner, wanted);
-}
-
-void tc_cache_hint(uint64_t owner, size_t text_length) {
-    if (text_length >= (32u << 10)) {
-        (void)tc_cache_acquire_for_text(owner, text_length);
-    }
 }
 
 int tc_cache_get_on(tc_cache *cache, const uint8_t *key, size_t length,

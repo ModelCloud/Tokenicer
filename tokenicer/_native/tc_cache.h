@@ -15,6 +15,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define TC_CACHE_MAX_KEY 255u
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -44,12 +46,6 @@ int tc_cache_get(uint64_t owner, const uint8_t *key, size_t length,
 
 void tc_cache_put(uint64_t owner, const uint8_t *key, size_t length,
                   const uint32_t *ids, size_t count);
-
-/*
- * Grow this thread's cache when the next document is large enough that the
- * default tier would thrash.  Cheap to call once per document.
- */
-void tc_cache_hint(uint64_t owner, size_t text_length);
 
 #ifdef __cplusplus
 }

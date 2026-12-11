@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, Event
@@ -927,6 +928,118 @@ int main(void) {
         timeout=30,
     )
     subprocess.run([str(executable)], check=True, timeout=10)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("cc") is None,
+    reason="needs a POSIX C compiler",
+)
+def test_native_piece_cache_checked_out_only_when_needed_and_once_per_run(tmp_path):
+    source = tmp_path / "cache_reads.c"
+    source.write_text(
+        """
+#include <stdatomic.h>
+#include <pthread.h>
+
+static atomic_size_t reads;
+
+static void *counted_getspecific(pthread_key_t key) {
+    atomic_fetch_add(&reads, 1);
+    return pthread_getspecific(key);
+}
+
+#define pthread_getspecific counted_getspecific
+#include "tc_cache.c"
+
+size_t take_cache_reads(void) {
+    return atomic_exchange(&reads, 0);
+}
+""",
+        encoding="utf-8",
+    )
+    repo = Path(__file__).resolve().parents[1]
+    native_dir = repo / "tokenicer" / "_native"
+    pcre_include = Path(pcre.__file__).resolve().parent / "include"
+    module = tmp_path / "native_cache_probe.so"
+    linker_flags = ["-undefined", "dynamic_lookup"] if sys.platform == "darwin" else []
+    subprocess.run(
+        [
+            "cc",
+            "-std=c11",
+            "-fPIC",
+            "-shared",
+            "-pthread",
+            *linker_flags,
+            "-I",
+            sysconfig.get_path("include"),
+            "-I",
+            str(pcre_include),
+            "-I",
+            str(native_dir),
+            "-I",
+            str(repo / "tokenicer" / "include"),
+            str(source),
+            *(
+                str(path)
+                for path in sorted(native_dir.glob("*.c"))
+                if path.name != "tc_cache.c"
+            ),
+            "-o",
+            str(module),
+        ],
+        check=True,
+        timeout=30,
+    )
+    output = subprocess.check_output(
+        [
+            sys.executable,
+            "-c",
+            r"""
+import ctypes
+import sys
+
+from tokenicer.engines import Encoding
+
+counter = ctypes.CDLL(sys.argv[1]).take_cache_reads
+counter.restype = ctypes.c_size_t
+ranks = {bytes([value]): value for value in range(256)}
+ranks[b"token"] = 256
+direct = Encoding("direct", pat_str=".", mergeable_ranks=ranks, special_tokens={})
+assert direct._native_encoder is not None
+assert direct.encode_ordinary("a") == [97]
+direct_reads = counter()
+
+segmented = Encoding("segmented", pat_str=r"\S+|\s+", mergeable_ranks=ranks, special_tokens={})
+native_encoder = segmented._native_encoder
+assert native_encoder is not None
+long_piece = b"0123456789abcdef" * 32_768
+assert segmented.encode_ordinary(long_piece.decode()) == list(long_piece)
+long_document_reads = counter()
+assert native_encoder.encode_single_piece(long_piece) == list(long_piece)
+long_piece_reads = counter()
+assert segmented.encode_ordinary(long_piece.decode() + " token") == [*long_piece, 32, 256]
+mixed_reads = counter()
+assert native_encoder.encode_batch(["token " * 32_000], 4) == [[256, 32] * 32_000]
+print(direct_reads, long_document_reads, long_piece_reads, mixed_reads, counter())
+""",
+            str(module),
+        ],
+        env={**os.environ, "TOKENICER_NATIVE_MODULE": str(module)},
+        text=True,
+        timeout=20,
+    )
+    (
+        direct_reads,
+        long_document_reads,
+        long_piece_reads,
+        mixed_reads,
+        segmented_reads,
+    ) = map(int, output.split())
+    assert direct_reads == 0
+    assert long_document_reads == 0
+    assert long_piece_reads == 0
+    assert mixed_reads == 1
+    assert 0 < segmented_reads < 128
 
 
 @pytest.mark.skipif(
