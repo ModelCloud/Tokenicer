@@ -58,12 +58,13 @@ def render_chat(tokenizer, conversation, *, compile=None, **options):
 
     ``compile`` is an optional ``source -> template`` callable that may render
     a simple single-line template without the tokenizer's Jinja environment.
-    Every other request is forwarded to ``tokenizer.apply_chat_template``.
+    Requests with options beyond ``add_generation_prompt`` and templates
+    outside that fast path go through ``tokenizer.apply_chat_template``.
     """
     apply = getattr(tokenizer, "apply_chat_template", None)
     if apply is None:
         raise TypeError("render_chat expects an object with apply_chat_template()")
-    if compile is not None:
+    if compile is not None and options.keys() <= {"add_generation_prompt"}:
         rendered = _plain_text(tokenizer, conversation, compile, options)
         if rendered is not None:
             return rendered

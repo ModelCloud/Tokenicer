@@ -327,6 +327,62 @@ def test_lean_inline_chat_template(tmp_path):
     assert "user: hi" in rendered
 
 
+def test_lean_chat_template_supplies_checkpoint_special_tokens(tmp_path):
+    _write_checkpoint(tmp_path)
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "chat_template": "{{ bos_token }}{{ messages[0].content }}{{ eos_token }}",
+                "bos_token": "<s>",
+                "eos_token": {"content": "</s>"},
+            }
+        )
+    )
+    tokenizer = load(tmp_path)
+    messages = [{"role": "user", "content": "hi"}]
+
+    assert tokenizer.apply_chat_template(messages) == "<s>hi</s>"
+    assert tokenizer.apply_chat_template(messages, bos_token="", eos_token="!") == "hi!"
+
+
+@pytest.mark.parametrize("from_graph", [False, True])
+def test_lean_chat_template_resolves_relative_file_from_checkpoint(
+    tmp_path, monkeypatch, from_graph
+):
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    _write_checkpoint(checkpoint)
+    (checkpoint / "tokenizer_config.json").write_text(
+        json.dumps({"chat_template": "templates/prompt.jinja"})
+    )
+    (checkpoint / "templates").mkdir()
+    (checkpoint / "templates" / "prompt.jinja").write_text("{{ messages[0].content }}!")
+
+    monkeypatch.chdir(tmp_path)
+    tokenizer = load("checkpoint/tokenizer.json" if from_graph else "checkpoint")
+    somewhere_else = tmp_path / "other"
+    (somewhere_else / "templates").mkdir(parents=True)
+    (somewhere_else / "templates" / "prompt.jinja").write_text("wrong template")
+    monkeypatch.chdir(somewhere_else)
+    assert tokenizer.apply_chat_template([{"role": "user", "content": "hi"}]) == "hi!"
+
+
+def test_render_chat_preserves_custom_options_when_compiler_is_supplied():
+    from tokenicer import render_chat
+    from tokenicer.chat_asset import compile_chat_template
+
+    class TokenizerWithChat:
+        chat_template = "{{ label }}"
+
+        def apply_chat_template(self, messages, **kwargs):
+            return compile_chat_template(self.chat_template).render(messages, **kwargs)
+
+    tokenizer = TokenizerWithChat()
+    messages = [{"role": "user", "content": "hi"}]
+    assert render_chat(tokenizer, messages, label="ABC") == "ABC"
+    assert render_chat(tokenizer, messages, compile=compile_chat_template, label="ABC") == "ABC"
+
+
 def test_encode_chat_renders_and_encodes(tmp_path):
     _write_checkpoint(tmp_path)
     template = "{% for message in messages %}{{ message['content'] }}{% endfor %}"
