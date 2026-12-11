@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Normalize sdist archives when SOURCE_DATE_EPOCH is set and use the checkout commit timestamp for release builds.
+
 - Validate the installed source and release version before PyPI publication. Document compiler requirements for a clean PyPcre install.
 
 - Preserve saved BPE decoder and added-token behavior, including ByteLevel special tokens and decoder-free graphs.

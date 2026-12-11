@@ -12,6 +12,7 @@ on:
       - 'MANIFEST.in'
       - 'pyproject.toml'
       - 'requirements.txt'
+      - 'setup.py'
   workflow_dispatch:
     inputs:
       upload_pypi:
@@ -37,7 +38,7 @@ jobs:
 
       - name: Build package
         run: |
-          python -m build --sdist
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" python -m build --sdist
           twine check dist/*
 
       - name: Test installed source package
