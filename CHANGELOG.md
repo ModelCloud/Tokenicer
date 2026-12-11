@@ -33,6 +33,8 @@
 - Resolve relative JIT tool paths from the caller's working directory and include macOS toolchain settings and executable updates in build cache keys.
 - Preserve Windows separators in JIT tool commands, key Cython caches by MSVC settings, and retain fallback when compiler diagnostics use a different encoding.
 - Resolve GCC-compatible compiler search paths before JIT builds and include them in cache keys.
+- Preserve literal double quotes in Windows JIT compiler options.
+- Include compilers launched through explicit wrapper commands in JIT cache keys.
 
 - Ship the changelog, documentation linked by the README, and native-engine diagrams in the source distribution.
 - Fix the benchmark guide link in source archives.

@@ -91,6 +91,9 @@ jobs:
 
           from tokenicer.engines import Encoding, _jit
 
+          options_header = Path(os.environ["RUNNER_TEMP"]) / "tokenicer-jit-options.h"
+          options_header.write_text("static const char tokenicer_smoke[] = TOKENICER_JIT_SMOKE;\n", encoding="ascii")
+          os.environ["CC"] += rf' -DTOKENICER_JIT_SMOKE=\"ready\" -include "{options_header.as_posix()}"'
           encoding = Encoding("windows", pat_str=".", mergeable_ranks={b"a": 0}, special_tokens={"<eos>": 1})
           if encoding._native_encoder is None:
               assert encoding._backend.__file__.endswith(".pyd")

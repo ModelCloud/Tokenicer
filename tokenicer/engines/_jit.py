@@ -32,6 +32,7 @@ _build_lock_fd = None
 _MACOS_BUILD_ENV = ("MACOSX_DEPLOYMENT_TARGET", "SDKROOT", "DEVELOPER_DIR")
 _C_HEADER_PATHS = ("CPATH", "C_INCLUDE_PATH")
 _C_TOOLCHAIN_PATHS = (*_C_HEADER_PATHS, "LIBRARY_PATH", "COMPILER_PATH")
+_COMPILER_WRAPPERS = {"ccache", "sccache", "distcc", "icecc"}
 _MSVC_BUILD_ENV = (
     "CL",
     "_CL_",
@@ -178,6 +179,17 @@ def _executable_identity(program):
     return path, real_path, identity
 
 
+def _toolchain_identity(command):
+    identity = []
+    for tool in command:
+        selected = _executable_identity(tool)
+        identity.extend(selected)
+        names = (Path(tool).stem.casefold(), Path(selected[1]).stem.casefold())
+        if _COMPILER_WRAPPERS.isdisjoint(names):
+            break
+    return tuple(identity)
+
+
 def _absolute_search_path(path, *, current_on_empty):
     # Preserve traversal through symlinks in search paths containing "..".
     return os.pathsep.join(
@@ -217,7 +229,7 @@ def _cython_build_tool_identity(name):
     except ValueError:
         # The build subprocess still interprets and reports its own options.
         return "", "", ""
-    return _executable_identity(arguments[0]) if arguments else ("", "", "")
+    return _toolchain_identity(arguments) if arguments else ("", "", "")
 
 
 def _native():
@@ -292,7 +304,7 @@ def _native_digest(env=None):
         env = _build_environment("CC")
 
     try:
-        compiler = _compiler()[0]
+        compiler = _compiler()
     except ValueError as exc:
         raise RuntimeError(f"Invalid CC command: {exc}") from exc
     root = Path(__file__).parent.parent / "_native"
@@ -317,7 +329,7 @@ def _native_digest(env=None):
         platform.machine(),
         sysconfig.get_platform(),
         *(env.get(key, "") for key in ("CC", "CFLAGS", *_MACOS_BUILD_ENV, *_C_TOOLCHAIN_PATHS)),
-        *_executable_identity(compiler),
+        *_toolchain_identity(compiler),
     ):
         digest.update(b"\0" + value.encode())
     return digest.hexdigest()
