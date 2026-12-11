@@ -7,6 +7,7 @@ import importlib.util
 import logging
 import os
 import platform
+import site
 import subprocess
 import sys
 import sysconfig
@@ -53,6 +54,34 @@ def _build_lock(path):
         os.close(fd)
 
 
+_USER_SITE_BUILDER = """
+import runpy
+import sys
+
+user_site, before, *args = sys.argv[1:]
+sys.argv = args
+index = sys.path.index(before) if before in sys.path else len(sys.path)
+sys.path.insert(index, user_site)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def _builder_command(builder, *args):
+    isolated = [sys.executable, "-I"]
+    script = [str(builder.resolve()), *args]
+    if not site.ENABLE_USER_SITE:
+        return [*isolated, *script]
+    user_site = os.path.abspath(site.getusersitepackages())
+    if user_site not in sys.path:
+        return [*isolated, *script]
+    # Keep the user site ahead of system packages only when it precedes them
+    # in the parent. Do not add the working directory or process user .pth files.
+    following = sys.path[sys.path.index(user_site) + 1 :]
+    system_sites = site.getsitepackages()
+    before = next((path for path in following if path in system_sites), "")
+    return [*isolated, "-c", _USER_SITE_BUILDER, user_site, before, *script]
+
+
 def _native():
     root = Path(__file__).parent
     builder = root / "_build.py"
@@ -69,8 +98,9 @@ def _native():
     with _build_lock(cache / "build.lock"):
         if not target.is_file():
             with tempfile.TemporaryDirectory(dir=cache) as build:
-                result = subprocess.run([sys.executable, "-I", str(builder.resolve())], cwd=build,
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                result = subprocess.run(
+                    _builder_command(builder), cwd=build, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+                )
                 if result.returncode:
                     raise RuntimeError(result.stdout[-4000:])
                 os.replace(Path(build) / target.name, target)
@@ -129,7 +159,7 @@ def _build_native():
             with tempfile.TemporaryDirectory(dir=cache) as build:
                 output = Path(build) / target.name
                 result = subprocess.run(
-                    [sys.executable, "-I", str(builder.resolve()), "--output", str(output)],
+                    _builder_command(builder, "--output", str(output)),
                     cwd=build,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
