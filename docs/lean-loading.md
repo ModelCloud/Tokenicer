@@ -33,6 +33,8 @@ padding with zeros. The `padding_side` and `truncation_side` settings in
 Both default to right when the checkpoint omits them. Enable padding or
 truncation on the batch call to use the corresponding setting. This also
 applies when a WordPiece or BPE graph uses the serialized backend.
+An explicit `max_length` must be a nonnegative integer. Integer-like values
+such as NumPy integers are accepted through their `__index__` method.
 When omitted, `max_length` uses a finite checkpoint `model_max_length` for
 `padding="max_length"` and truncation. If there is no finite model limit,
 `truncation=True` uses the truncation maximum saved in `tokenizer.json` and

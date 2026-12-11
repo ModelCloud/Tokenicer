@@ -1180,6 +1180,13 @@ class LeanTokenizer:
             raise ValueError(
                 "padding must be a bool, 'longest', 'max_length', or 'do_not_pad'"
             )
+        if max_length is not None:
+            try:
+                max_length = operator.index(max_length)
+            except TypeError as exc:
+                raise TypeError("max_length must be an integer") from exc
+            if max_length < 0:
+                raise ValueError("max_length must be nonnegative")
         batch = [texts] if isinstance(texts, str) else list(texts)
         if max_length is None and (truncation or padding == "max_length"):
             model_max_length = self.config.get("model_max_length")
