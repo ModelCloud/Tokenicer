@@ -65,7 +65,9 @@ The filter reads integer-like token IDs through their `__index__` method.
   over configured names and defaults.
   For legacy metadata without `added_tokens_decoder`, the loader also reads
   named and additional special tokens from `special_tokens_map.json` and
-  preserves the added token IDs in `added_tokens.json`.
+  preserves the added token IDs in `added_tokens.json`. If both files name
+  a token, its descriptor supplies the matching flags and the ID table
+  supplies its ID.
   `additional_special_tokens` entries already in the vocabulary retain their IDs
   and matching options.
   When `tokenizer_config.json` declares `BertTokenizer` or

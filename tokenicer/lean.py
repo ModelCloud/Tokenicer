@@ -778,22 +778,21 @@ def _read_legacy_wordpiece_metadata(vocab_path: Path, config: dict[str, Any]) ->
     if not added_path.is_file():
         return
 
-    special = {
-        token
-        for field in _SPECIAL_TOKEN_FIELDS
-        if isinstance(token := _token_content(config.get(field)), str)
-    }
+    descriptors = [config.get(field) for field in _SPECIAL_TOKEN_FIELDS]
     for metadata in (config, legacy_roles):
         for field in ("extra_special_tokens", "additional_special_tokens"):
             entries = metadata.get(field)
             if isinstance(entries, dict):
                 entries = list(entries.values())
             if isinstance(entries, list):
-                special.update(
-                    token
-                    for entry in entries
-                    if isinstance(token := _token_content(entry), str)
-                )
+                descriptors.extend(entries)
+    special: dict[str, dict[str, Any]] = {}
+    for entry in descriptors:
+        if isinstance(token := _token_content(entry), str):
+            if isinstance(entry, dict):
+                special[token] = entry
+            else:
+                special.setdefault(token, {})
     legacy_added = _parse_json_object(added_path.read_bytes(), added_path)
     declarations: dict[str, dict[str, Any]] = {}
     for token, token_id in legacy_added.items():
@@ -804,7 +803,10 @@ def _read_legacy_wordpiece_metadata(vocab_path: Path, config: dict[str, Any]) ->
             raise ValueError(
                 f"Tokenicer: duplicate added token ID {key} in {added_path}"
             )
-        declarations[key] = {"content": token, "special": token in special}
+        declarations[key] = special.get(token, {}) | {
+            "content": token,
+            "special": token in special,
+        }
     config["added_tokens_decoder"] = declarations
 
 
