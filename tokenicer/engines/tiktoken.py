@@ -355,7 +355,7 @@ class Encoding:
             max(self._token_ids.values()), max(special_tokens.values(), default=0)
         )
         if explicit_n_vocab:
-            assert len(mergeable_ranks) + len(special_tokens) == explicit_n_vocab
+            assert len(self._token_ids) + len(special_tokens) == explicit_n_vocab
             assert self.max_token_value == explicit_n_vocab - 1
         # Kimi's vocabulary uses Rust-style class intersection
         # (``[\p{Lu}&&[^\p{Han}]]``), which is rewritten for PCRE2.
@@ -614,9 +614,9 @@ class Encoding:
     def encode_single_token(self, text_or_bytes: str | bytes) -> int:
         if isinstance(text_or_bytes, str):
             text_or_bytes = text_or_bytes.encode("utf-8")
-        token = self._mergeable_ranks.get(text_or_bytes)
-        if token is not None:
-            return self._token_ids[text_or_bytes]
+        token_id = self._token_ids.get(text_or_bytes)
+        if token_id is not None:
+            return token_id
         try:
             special = text_or_bytes.decode("utf-8")
         except UnicodeDecodeError:
@@ -644,7 +644,7 @@ class Encoding:
             try:
                 return self._native_encoder.decode_bytes(tokens)
             except KeyError:
-                pass  # Special tokens live only in the Python decoder.
+                pass  # Special and decode-only tokens use the Python decoder.
         self._ensure_backend()
         return self._decode_bytes(tokens, self._decoder)
 
@@ -653,7 +653,7 @@ class Encoding:
             try:
                 return self._native_encoder.decode_str(tokens, errors)
             except KeyError:
-                pass  # Special tokens live only in the Python decoder.
+                pass  # Special and decode-only tokens use the Python decoder.
         return self.decode_bytes(tokens).decode("utf-8", errors=errors)
 
     def decode_single_token_bytes(self, token: int) -> bytes:
@@ -663,7 +663,7 @@ class Encoding:
         return [self.decode_single_token_bytes(token) for token in tokens]
 
     def token_byte_values(self) -> list[bytes]:
-        return sorted(self._mergeable_ranks)
+        return sorted(self._token_ids)
 
     def is_special_token(self, token: int) -> bool:
         return token in self._special_token_values

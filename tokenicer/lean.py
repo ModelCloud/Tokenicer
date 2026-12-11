@@ -227,8 +227,10 @@ def _bpe_encoding(
             continue
         merged = _token_bytes(parts[0]) + _token_bytes(parts[1])
         merge_ranks.setdefault(merged, 256 + index)
-    for raw in token_ids:
-        merge_ranks.setdefault(raw, 256 + len(merges) + len(merge_ranks))
+    if model.get("ignore_merges"):
+        # These checkpoints can emit a whole piece directly from the vocabulary.
+        for raw in token_ids:
+            merge_ranks.setdefault(raw, 256 + len(merges) + len(merge_ranks))
     # A merge whose result is not in the vocabulary cannot be emitted by the
     # reference BPE model either; drop it instead of keying a missing id.
     merge_ranks = {
