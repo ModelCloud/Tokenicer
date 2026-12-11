@@ -14,6 +14,10 @@ ids = processor.encode(["Hello", "Good morning"])
 print(processor.decode(ids))
 ```
 
+`IdToPiece`, `GetScore`, `IsUnknown`, `IsControl`, `IsUnused`, and
+`IsByte` accept IDs from zero through `GetPieceSize() - 1`. They raise
+`IndexError` for an ID outside that range.
+
 ## tiktoken-compatible BPE
 
 A rank file supplies the mergeable tokens. Use the pre-tokenization pattern and special-token IDs from the same checkpoint. For example, a model port can construct its encoding as follows.

@@ -13,6 +13,7 @@ without installing the ``sentencepiece`` wheel.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from operator import index as integer_index
 
 from . import _kernels
 from ._batch import map_batch
@@ -143,8 +144,14 @@ class SentencePieceProcessor:
     vocab_size = GetPieceSize
     get_piece_size = GetPieceSize
 
+    def _checked_piece_index(self, index: int) -> int:
+        index = integer_index(index)
+        if not 0 <= index < self.GetPieceSize():
+            raise IndexError("piece id is out of range")
+        return index
+
     def GetScore(self, index: int) -> float:
-        return self._model.vocab.scores[index]
+        return self._model.vocab.scores[self._checked_piece_index(index)]
 
     get_score = GetScore
 
@@ -157,10 +164,7 @@ class SentencePieceProcessor:
     piece_to_id = PieceToId
 
     def IdToPiece(self, index: int) -> str:
-        pieces = self._model.vocab.pieces
-        if index < 0 or index >= len(pieces):
-            return ""
-        return pieces[index].piece
+        return self._model.vocab.pieces[self._checked_piece_index(index)].piece
 
     id_to_piece = IdToPiece
 
@@ -177,16 +181,16 @@ class SentencePieceProcessor:
         return self._model.proto.trainer_spec.pad_id
 
     def IsUnknown(self, index: int) -> bool:
-        return self._model.vocab.types[index] == UNKNOWN
+        return self._model.vocab.types[self._checked_piece_index(index)] == UNKNOWN
 
     def IsControl(self, index: int) -> bool:
-        return self._model.vocab.types[index] == CONTROL
+        return self._model.vocab.types[self._checked_piece_index(index)] == CONTROL
 
     def IsUnused(self, index: int) -> bool:
-        return self._model.vocab.types[index] == UNUSED
+        return self._model.vocab.types[self._checked_piece_index(index)] == UNUSED
 
     def IsByte(self, index: int) -> bool:
-        return self._model.vocab.types[index] == BYTE
+        return self._model.vocab.types[self._checked_piece_index(index)] == BYTE
 
     def Normalize(self, text: str, with_offsets=None) -> str:
         if with_offsets:
