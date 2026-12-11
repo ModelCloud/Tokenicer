@@ -155,6 +155,22 @@ def test_lean_inline_chat_template(tmp_path):
     assert "user: hi" in rendered
 
 
+def test_encode_chat_renders_and_encodes(tmp_path):
+    pytest.importorskip("jinja2")
+    _write_checkpoint(tmp_path)
+    template = "{% for message in messages %}{{ message['content'] }}{% endfor %}"
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"chat_template": template})
+    )
+    tokenizer = load(tmp_path)
+    from tokenicer import encode_chat
+
+    conversation = [{"role": "user", "content": "ab"}]
+    assert encode_chat(tokenizer, conversation, special_tokens=False) == (
+        tokenizer.encode("ab", special_tokens=False)
+    )
+
+
 def test_lean_ignores_merge_missing_from_vocabulary(tmp_path):
     graph = {
         "model": {"type": "BPE", "vocab": {"a": 0, "b": 1}, "merges": ["a b"]},

@@ -69,4 +69,21 @@ def render_chat(tokenizer, conversation, *, compile=None, **options):
     return apply(conversation, **options)
 
 
-__all__ = ["render_chat"]
+def encode_chat(
+    tokenizer,
+    conversation,
+    *,
+    compile=None,
+    special_tokens: bool = True,
+    **options,
+):
+    """Render a conversation and encode the resulting prompt.
+
+    ``render_chat`` returns the prompt text; this composes it with
+    ``tokenizer.encode`` for the common inference path.
+    """
+    prompt = render_chat(tokenizer, conversation, compile=compile, **options)
+    return tokenizer.encode(prompt, special_tokens=special_tokens)
+
+
+__all__ = ["encode_chat", "render_chat"]

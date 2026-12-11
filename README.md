@@ -22,14 +22,19 @@ Pass a checkpoint directory to `tokenicer.load`. It reads `tokenizer.json`, `tok
 from tokenicer import load
 
 tokenizer = load("/path/to/checkpoint")
-batch = tokenizer(["Hello", "How are you?"], padding=True, return_attention_mask=True)
+batch = tokenizer(["Hello", "How are you?"], padding=True)
 print(batch["input_ids"])
 print(batch["attention_mask"])
 ```
 
 ## Render chats
 
-`render_chat(tokenizer, messages, tokenize=False)` returns the checkpoint's rendered prompt. It forwards tokenization options, including assistant masks, to tokenizers that support them. Applications can pass `compile_template=` with a compatible compiler to render simple, single-line text templates. Requests outside that subset use the tokenizer's own chat formatter.
+`render_chat(tokenizer, messages)` returns the checkpoint's rendered prompt
+string. `encode_chat(tokenizer, messages, special_tokens=False)` renders and
+encodes it in one call. Both forward extra options (for example
+`add_generation_prompt`) to the tokenizer's own chat formatter. Applications
+can pass `compile=` with a compatible compiler to render simple, single-line
+text templates; everything else uses the tokenizer's chat formatter.
 
 ## Features
 

@@ -24,6 +24,7 @@ _EXPORT_MODULES = {
     "SentencePieceProcessor": ".engines",
     "load_tiktoken_bpe": ".engines",
     "render_chat": ".chat",
+    "encode_chat": ".chat",
     "load": ".lean",
     "LeanTokenizer": ".lean",
 }
@@ -58,7 +59,7 @@ def __dir__():
     return sorted(set(globals()) | set(__all__))
 
 
-__all__ = [
+__all__ = [  # noqa: PLE0604 - the dict keys are the exported names
     *_EXPORT_MODULES,
     "abi",
     "load_chat_template",
