@@ -260,6 +260,26 @@ def test_decode_skips_index_protocol_special_ids(tmp_path, hashable, serialized)
     )
 
 
+@pytest.mark.parametrize("skip_special_tokens", [False, True])
+def test_wordpiece_decode_requires_integer_token_ids(tmp_path, skip_special_tokens):
+    reference = _wordpiece(tmp_path)
+    tokenizer = load(tmp_path)
+
+    class IndexOnly:
+        def __index__(self):
+            return 1
+
+    ids = [IndexOnly(), 2]
+    assert tokenizer.decode(ids, skip_special_tokens=skip_special_tokens) == (
+        reference.decode(ids, skip_special_tokens=skip_special_tokens)
+    )
+    for ids in ([1.7], ["1"]):
+        with pytest.raises(TypeError):
+            reference.decode(ids, skip_special_tokens=skip_special_tokens)
+        with pytest.raises(TypeError):
+            tokenizer.decode(ids, skip_special_tokens=skip_special_tokens)
+
+
 @pytest.mark.parametrize("pad_source", ["inferred", "model", "tokenizer"])
 def test_vocab_only_wordpiece_padding_precedence(tmp_path, pad_source):
     vocab = tmp_path / "vocab.txt"
@@ -342,6 +362,8 @@ def test_sentencepiece_decode_round_trips_batch_rows(tmp_path, tensor_kind):
         if torch is not None:
             row = torch.tensor(ids, dtype=torch.int64)
         assert tokenizer.decode(row) == reference.decode(ids)
+        if ids:
+            assert tokenizer.decode(row[0]) == reference.decode(ids[0])
 
 
 def test_batch_uses_saved_padding_multiple_and_skips_named_boundaries(tmp_path):

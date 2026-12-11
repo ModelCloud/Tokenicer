@@ -182,9 +182,14 @@ def test_decode_preserves_leading_whitespace_rules(
         def __bool__(self):
             raise ValueError("array truth values are ambiguous")
 
+    class IndexOnly:
+        def __index__(self):
+            return 2
+
     assert processor.decode([1, 1, 2]) == expected
     assert processor.decode(ArrayLikeIds((1, 1, 2))) == expected
     assert processor.decode(ArrayLikeIds()) == ""
+    assert processor.decode(IndexOnly()) == processor.decode(2)
     assert processor.decode(["▁", "▁", "▁a"]) == expected
     assert processor.decode([2, 1, 2]) == (
         "a  a" if dummy_prefix or remove_extra else " a  a"

@@ -351,8 +351,14 @@ class SentencePieceProcessor:
         return self._decode(model, tokens)
 
     def _decode(self, model, tokens):
-        if isinstance(tokens, int):
-            tokens = [tokens]
+        if hasattr(type(tokens), "__index__"):
+            try:
+                token_id = integer_index(tokens)
+            except TypeError:
+                # Arrays can expose the method even when they contain multiple IDs.
+                pass
+            else:
+                return self._decode_ids(model, [token_id])
         if tokens is None or len(tokens) == 0:
             return ""
         if isinstance(tokens[0], list):

@@ -22,6 +22,9 @@ ids = processor.encode(["Hello", "Good morning"])
 print(processor.decode(ids))
 ```
 
+`decode()` also accepts a single integer ID, including an integer scalar
+that implements `__index__`.
+
 `IdToPiece`, `GetScore`, `IsUnknown`, `IsControl`, `IsUnused`, and
 `IsByte` accept IDs from zero through `GetPieceSize() - 1`. They raise
 `IndexError` for an ID outside that range.
