@@ -36,32 +36,6 @@
 /* The module and the published C ABI share one version number. */
 #define TC_ABI_VERSION TOKENICER_ABI_VERSION
 
-/*
- * Shared, immortal PyLong objects for token ids.
- *
- * Building a Python list of token ids is otherwise one allocation per token,
- * which is the dominant cost at high request concurrency.  CPython 3.12+
- * supports immortal objects: their refcount never changes, so any number of
- * threads can share one object without touching a cache line.  We create each
- * id once, publish it atomically, and reuse it forever.
- *
- * When the runtime does not export _Py_SetImmortal (older CPython, non-CPython
- * hosts) the cache stays disabled and the encoder falls back to plain PyLong
- * allocation, which is still correct.
- */
-#if PY_VERSION_HEX >= 0x030C0000 && !defined(_MSC_VER) && !defined(Py_LIMITED_API)
-extern void _Py_SetImmortal(PyObject *) __attribute__((weak));
-#define TC_CAN_IMMORTALIZE 1
-#endif
-
-static int tc_immortal_available(void) {
-#if defined(TC_CAN_IMMORTALIZE)
-    return _Py_SetImmortal != NULL;
-#else
-    return 0;
-#endif
-}
-
 typedef struct {
     PyObject_HEAD
     tc_encoder *encoder;
@@ -87,6 +61,13 @@ static int tc_scratch_ids_reserve(tc_decode_scratch *scratch,
                                   size_t capacity);
 
 static void tc_shared_ids_clear(TcEncoderObject *self) {
+    uint32_t index;
+
+    for (index = 0; index < self->shared_count; index++) {
+        PyObject *item = atomic_load_explicit(&self->shared_ids[index],
+                                            memory_order_acquire);
+        Py_XDECREF(item);
+    }
     free(self->shared_ids);
     self->shared_ids = NULL;
     self->shared_count = 0;
@@ -99,13 +80,14 @@ static void tc_shared_ids_build(TcEncoderObject *self) {
     _Atomic(PyObject *) *slots;
 
     tc_shared_ids_clear(self);
-    if (self->encoder == NULL || !tc_immortal_available()) {
+    if (PY_VERSION_HEX < 0x030C0000 || self->encoder == NULL) {
         return;
     }
     max_id = tc_encoder_max_id(self->encoder);
     if (max_id == 0 || max_id >= (1u << 20)) {
         return;
     }
+    /* One lazily populated slot per ID, owned for this encoder lifetime. */
     size = max_id + 1u;
     slots = (_Atomic(PyObject *) *)calloc(size, sizeof(*slots));
     if (slots == NULL) {
@@ -135,24 +117,19 @@ static PyObject *tc_ids_to_list(TcEncoderObject *self, const uint32_t *ids,
                                         memory_order_acquire);
             if (item == NULL) {
                 PyObject *fresh = PyLong_FromUnsignedLong((unsigned long)id);
+                PyObject *expected = NULL;
                 if (fresh == NULL) {
                     Py_DECREF(list);
                     return NULL;
                 }
-#if defined(TC_CAN_IMMORTALIZE)
-                _Py_SetImmortal(fresh);
-#endif
-                {
-                    PyObject *expected = NULL;
-                    if (!atomic_compare_exchange_strong_explicit(
-                            &self->shared_ids[id], &expected, fresh,
-                            memory_order_acq_rel, memory_order_acquire)) {
-                        /* Another thread published first; `fresh` stays
-                         * immortal and is intentionally never freed. */
-                        item = expected;
-                    } else {
-                        item = fresh;
-                    }
+                if (atomic_compare_exchange_strong_explicit(
+                        &self->shared_ids[id], &expected, fresh,
+                        memory_order_acq_rel, memory_order_acquire)) {
+                    /* Transfer the original reference to the encoder. */
+                    item = fresh;
+                } else {
+                    Py_DECREF(fresh);
+                    item = expected;
                 }
             }
             Py_INCREF(item);

@@ -110,12 +110,13 @@ that looks good on one request.
   with a destructor, or an immutable table owned by the encoder object.
 - A thread-local piece cache starts small (4k slots) and grows only for large
   documents, so 1024 short-lived request threads do not each hold a megabyte.
-- Never leak a `PyObject` to make list construction cheaper; the immortal-int
-  cache is bounded by the vocabulary and published atomically.
+- The token-ID cache holds one reference per occupied slot and releases it
+  when the encoder is destroyed. Slots are bounded by the vocabulary ID
+  range and published atomically.
 - If you add a cache, state its bound and its eviction rule in the code.
 
 **Enforced by.** `tokenicer/_native/tc_cache.c` (tiers and destructor),
-`tokenicer/_native/tokenicer_native.c` (scratch buffers, immortal ids),
+`tokenicer/_native/tokenicer_native.c` (scratch buffers and owned token IDs),
 `tests/test_native_engine.py::test_native_encoder_lifecycle_is_stable`.
 
 ## 5. Accuracy first, then speed

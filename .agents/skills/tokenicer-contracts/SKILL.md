@@ -71,8 +71,8 @@ test in the same change. A contract without a test is a comment.
   with a destructor, or an immutable table owned by the encoder.
 - The piece cache starts small and grows only for large documents, so many
   short-lived request threads stay small.
-- Never leak a `PyObject` to make list construction cheaper. The immortal-int
-  cache is bounded by the vocabulary and published atomically.
+- Bound the token-ID cache by the vocabulary ID range and publish its slots
+  atomically. Release cached references when the encoder is destroyed.
 - If you add a cache, state its bound and eviction rule in the code.
 
 ## 5. Accuracy first, then speed

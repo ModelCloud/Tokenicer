@@ -141,13 +141,12 @@ both pattern families.
 
 ### Shared token-id objects
 
-Building a Python list of token ids is one allocation per token. On CPython
-3.12+ the engine publishes one immortal `int` per id and reuses it: an
-immortal object's refcount never changes, so any number of threads can share
-it without touching a cache line. After warm-up, list construction is a
-pointer store instead of an allocation. On older runtimes, or when the
-runtime does not export `_Py_SetImmortal`, the engine falls back to ordinary
-`PyLong` allocation.
+On CPython 3.12 and newer, each eligible native encoder lazily caches one
+Python integer per token ID and publishes it atomically for concurrent
+callers. The table has at most one slot per ID up to the vocabulary's maximum
+ID and is used when that maximum is below 1,048,576. The encoder releases
+its cached references on destruction. Returned lists hold their own references
+and can outlive the encoder.
 
 ### Adaptive piece cache
 
@@ -348,7 +347,7 @@ curve flattens and dips around 32-64 before recovering as more requests
 amortize the dispatch. At 1024 concurrent requests a no-op task tops out near
 42k requests/s and the engine reaches ~35k. Decode stays ahead at every
 level, 1.4-3.5x over the Rust decoder. The gains come from the fast
-pre-tokenizer, immortal token-id objects, the smaller adaptive piece cache,
+pre-tokenizer, the then-current token-ID cache, the smaller adaptive piece cache,
 the padded single-word decoder, and the fused scanner below.
 
 These numbers are best-of-N on a shared 32-CPU host, so absolute values move

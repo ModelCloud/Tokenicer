@@ -12,7 +12,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event
 
 import pcre
 import pytest
@@ -282,6 +282,58 @@ def test_native_encoder_lifecycle_is_stable():
             ord("e"),
         ]
         del encoding
+
+
+def test_native_encoder_releases_cached_id_objects():
+    import gc
+    import tracemalloc
+    from array import array
+
+    encoder_type = native(EngineConfig()).Encoder
+    offsets = array("I", [0, 1])
+    ranks = array("I", [0])
+    ids = array("I", [3000])
+
+    def encode():
+        encoder = encoder_type(".", b"a", offsets, ranks, ids)
+        return encoder.encode_single_piece(b"a")
+
+    for _ in range(5):
+        assert encode() == [3000]
+
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    try:
+        gc.collect()
+        before = tracemalloc.get_traced_memory()[0]
+        for _ in range(500):
+            assert encode() == [3000]
+        gc.collect()
+        after = tracemalloc.get_traced_memory()[0]
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
+
+    assert after - before < 4096, (before, after)
+
+
+def test_cached_id_results_outlive_the_encoder_after_concurrent_first_use():
+    encoding = Encoding(
+        "cached-id", pat_str=".", mergeable_ranks={b"a": 3000}, special_tokens={}
+    )
+    encoder = encoding._native_encoder
+    ready = Barrier(8)
+
+    def encode(shared_encoder):
+        ready.wait(timeout=5)
+        return shared_encoder.encode_single_piece(b"a")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        calls = [pool.submit(encode, encoder) for _ in range(8)]
+        results = [call.result(timeout=5) for call in calls]
+    del encoder, encoding
+    assert results == [[3000]] * 8
 
 
 def test_native_reports_missing_byte():
