@@ -497,7 +497,7 @@ static int tc_parse_ids(PyObject *tokens_obj, uint32_t **ids_out,
             }
         }
 #endif
-        value = PyLong_AsUnsignedLongMask(item);
+        value = PyLong_AsUnsignedLong(item);
         if (value == (unsigned long)-1 && PyErr_Occurred()) {
             free(ids);
             Py_DECREF(sequence);
@@ -613,6 +613,7 @@ static int tc_scratch_ids_reserve(tc_decode_scratch *scratch,
 static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
                               size_t *length) {
     uint32_t *ids = NULL;
+    uint32_t unknown_id;
     Py_ssize_t count = 0;
     tc_decode_scratch *scratch;
     int result;
@@ -635,7 +636,7 @@ static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
     for (;;) {
         result = tc_encoder_decode_into(self->encoder, ids, (size_t)count,
                                         scratch->bytes, scratch->capacity,
-                                        length);
+                                        length, &unknown_id);
         if (result != -3) {
             break;
         }
@@ -646,6 +647,14 @@ static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
     }
     Py_END_ALLOW_THREADS
     free(ids);
+    if (result == -2) {
+        PyObject *key = PyLong_FromUnsignedLong(unknown_id);
+        if (key != NULL) {
+            PyErr_SetObject(PyExc_KeyError, key);
+            Py_DECREF(key);
+        }
+        return NULL;
+    }
     if (result != 0) {
         tc_error_from_code(result);
         return NULL;

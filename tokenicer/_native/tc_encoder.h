@@ -75,11 +75,12 @@ int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
 
 /*
  * Decode into a caller-owned buffer.  Returns 0, -1, -2 (unknown id), or -3
- * when `capacity` is too small; the caller can grow and retry.
+ * when `capacity` is too small; the caller can grow and retry. On -2,
+ * `unknown_id` receives the first unknown id if supplied.
  */
 int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
                            size_t count, uint8_t *buffer, size_t capacity,
-                           size_t *out_len);
+                           size_t *out_len, uint32_t *unknown_id);
 
 /*
  * Flat result of a batch encode.  `ids` holds every item back to back;

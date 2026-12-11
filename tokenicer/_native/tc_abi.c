@@ -72,7 +72,7 @@ static int tc_abi_decode(const tokenicer_encoder *encoder, const uint32_t *ids,
                          size_t count, uint8_t *buffer, size_t capacity,
                          size_t *out_len) {
     return tc_encoder_decode_into((const tc_encoder *)encoder, ids, count,
-                                  buffer, capacity, out_len);
+                                  buffer, capacity, out_len, NULL);
 }
 
 static void tc_abi_buffer_free(tokenicer_buffer *buffer) {
