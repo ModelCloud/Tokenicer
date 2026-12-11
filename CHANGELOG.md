@@ -2,6 +2,8 @@
 
 ## 0.0.31 (unreleased)
 
+- Reserve room for checkpoint template tokens when truncating lean batches, preserving required separators and other boundary tokens.
+
 - Resolve configured special token IDs from explicit IDs or checkpoint token names. Honor `max_length` when the lean batch call uses `padding="max_length"`.
 - Honor the batch thread limit even after a wider batch warms the native pool. Automatic native BPE fan-out stays within the default physical-core budget of up to eight threads.
 

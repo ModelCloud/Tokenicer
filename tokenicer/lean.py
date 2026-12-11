@@ -500,7 +500,11 @@ class LeanTokenizer:
         self._backend = backend
         self.config = config
         self._normalizer = normalizer
-        self._post_processor = post_processor
+        self._post_processor = (
+            backend._post_processor
+            if isinstance(backend, WordPieceProcessor)
+            else post_processor
+        )
         self._special_ids = set(special_ids or ())
         self.runtime = runtime
         self._bos = self._token_id("bos_token")
@@ -546,27 +550,38 @@ class LeanTokenizer:
             return self._backend.encode_ordinary(text)
         return self._backend.encode(text)
 
-    def encode(self, text: str, *, special_tokens: bool = True) -> list[int]:
+    def _encode_content(self, text: str) -> list[int]:
         normalized = self._normalize(text)
-        if getattr(self._backend, "handles_special_tokens", False):
+        if isinstance(self._backend, WordPieceProcessor):
             return self._backend.encode(
-                normalized,
-                allowed_special=self._special,
-                special_tokens=special_tokens,
+                normalized, allowed_special=self._special, special_tokens=False
             )
         if hasattr(self._backend, "special_tokens_set"):
-            ids = self._backend.encode(normalized, allowed_special=self._special)
-        else:
-            ids = self._encode_ordinary(normalized)
-        if special_tokens:
-            if self._post_processor is not None:
-                ids = self._post_processor(ids)
-            else:
-                if self._add_bos and self._bos is not None:
-                    ids = [self._bos] + ids
-                if self._add_eos and self._eos is not None:
-                    ids = ids + [self._eos]
+            return self._backend.encode(normalized, allowed_special=self._special)
+        return self._encode_ordinary(normalized)
+
+    def _add_boundary_tokens(self, ids: list[int]) -> list[int]:
+        if self._post_processor is not None:
+            return self._post_processor(ids)
+        if isinstance(self._backend, WordPieceProcessor):
+            return ids
+        if self._add_bos and self._bos is not None:
+            ids = [self._bos] + ids
+        if self._add_eos and self._eos is not None:
+            ids = ids + [self._eos]
         return ids
+
+    def encode(self, text: str, *, special_tokens: bool = True) -> list[int]:
+        ids = self._encode_content(text)
+        return self._add_boundary_tokens(ids) if special_tokens else ids
+
+    def _content_limit(self, max_length: int) -> int:
+        special_count = len(self._add_boundary_tokens([]))
+        if max_length < special_count:
+            raise ValueError("max_length must fit the tokenizer's special tokens")
+        # A template can insert the input sequence more than once.
+        sequence_count = len(self._add_boundary_tokens([0])) - special_count
+        return (max_length - special_count) // max(sequence_count, 1)
 
     def decode(self, ids: Sequence[int], *, skip_special_tokens: bool = False) -> str:
         if skip_special_tokens:
@@ -590,9 +605,14 @@ class LeanTokenizer:
     ) -> dict[str, Any]:
         single = isinstance(texts, str)
         batch = [texts] if single else list(texts)
-        rows = [self.encode(text) for text in batch]
         if truncation and max_length is not None:
-            rows = [row[:max_length] for row in rows]
+            limit = self._content_limit(max_length)
+            rows = [
+                self._add_boundary_tokens(self._encode_content(text)[:limit])
+                for text in batch
+            ]
+        else:
+            rows = [self.encode(text) for text in batch]
         if padding:
             if padding == "max_length" and max_length is not None:
                 width = max_length
