@@ -31,6 +31,7 @@
 - Allow `load()` to open checkpoint directories containing only a supported SentencePiece model file.
 - Stop inventing BPE merges for vocabulary-only entries in checkpoints that use the declared merge list. These entries remain decodable.
 - Prefer the SentencePiece engine when `byte_fallback` is set and a `tokenizer.model` exists, so Gemma/GRMR-style checkpoints load instead of raising a missing-byte `KeyError`.
+- Repair surrogate code points in tiktoken ordinary batches the same way as in scalar encoding.
 - Translate Rust `\uXXXX`, `\u{...}` and `\UXXXXXXXX` escapes for PCRE2, so checkpoints such as K2-Horizon load.
 - Honor the saved `add_prefix_space` setting on standalone ByteLevel pre-tokenizers.
 - Preserve unmatched text when BPE checkpoints use an isolated or removed Split delimiter.

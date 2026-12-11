@@ -566,6 +566,20 @@ LLAMA3_PATTERN = (
 )
 
 
+@pytest.mark.parametrize("threads", [1, 2])
+def test_batch_repairs_surrogates_like_scalar_encode(threads):
+    encoding = Encoding(
+        "surrogates",
+        pat_str=QWEN_PATTERN,
+        mergeable_ranks={bytes([value]): value for value in range(256)},
+        special_tokens={},
+    )
+    texts = ["abc", "\ud800", "", "\ud83d\ude00", "x\udc00y"]
+    expected = [list(text.encode()) for text in ["abc", "�", "", "😀", "x�y"]]
+    assert [encoding.encode_ordinary(text) for text in texts] == expected
+    assert encoding.encode_ordinary_batch(texts, threads=threads) == expected
+
+
 @pytest.mark.parametrize("pattern", [QWEN_PATTERN, LLAMA3_PATTERN])
 def test_fast_pretokenizer_matches_pcre(pattern):
     ranks = {bytes([value]): value for value in range(256)}

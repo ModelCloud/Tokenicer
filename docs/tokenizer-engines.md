@@ -36,6 +36,10 @@ def load_encoding(rank_file, pattern, special_tokens):
 
 Use `encoding.encode_ordinary_batch(texts)` to treat special-token spellings as ordinary text. Use `encoding.encode_batch(texts, allowed_special={"<|endoftext|>"})` when the checkpoint defines that token and the caller wants it interpreted. Both return lists of token IDs in input order. Use `encoding.decode_batch(ids)` to decode the batch.
 
+Ordinary batch encoding handles surrogate code points the same way as scalar
+encoding. It combines valid surrogate pairs and replaces isolated surrogates
+with U+FFFD.
+
 ## Local assets
 
 The base distribution loads local SentencePiece models, BPE rank files, and

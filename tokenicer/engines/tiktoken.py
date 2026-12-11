@@ -489,7 +489,11 @@ class Encoding:
     ) -> list[list[int]]:
         threads = self._threads(threads)
         if self._native_encoder is not None and not self._split_gaps:
-            return self._native_encoder.encode_batch(text, threads)
+            try:
+                return self._native_encoder.encode_batch(text, threads)
+            except UnicodeEncodeError:
+                # Apply the scalar path's surrogate repair to this batch.
+                pass
         return map_batch(
             self.encode_ordinary,
             text,
