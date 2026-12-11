@@ -211,6 +211,13 @@ loader fast and predictable.
 `tests/test_lean.py::test_lean_loader_does_not_import_transformers_or_tokenizers`,
 `tests/test_cache_import_scope.py`, `tests/standalone_native_wheel_smoke.py`.
 
+## Regular expressions
+
+All regular expressions in Tokenicer code, tests, and tools use PyPcre. Python
+code imports `pcre`. Native code uses PyPcre's ABI. Python's `re`, direct PCRE2
+bindings, and every other regex engine are prohibited. Add missing capabilities
+upstream in PyPcre.
+
 ## Review checklist
 
 Before opening a pull request, answer each line:

@@ -72,10 +72,10 @@ jobs:
 
       - name: install requirements
         run: |
-          uv pip install parameterized pytest pytest-xdist jinja2 protobuf -U
+          uv pip install parameterized pytest pytest-xdist protobuf -U
 
       - name: Install
-        run: uv pip install .
+        run: uv pip install '.[chat]'
 
       - name: test
         run: pytest -n 8 -v tests/${{ matrix.test_script }}

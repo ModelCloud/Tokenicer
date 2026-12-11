@@ -13,11 +13,12 @@ format follows the destination suffix (``.svg`` or ``.png``).
 
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
-ROW = re.compile(
+import pcre
+
+ROW = pcre.compile(
     r"^(?P<case>.+?)\s+(?P<engine>tokenicer|tiktoken|hf-rust)\s+"
     r"(?P<ms>[\d.]+)\s+(?P<mbs>[\d.]+)\s+(?P<mtok>[\d.]+)$"
 )

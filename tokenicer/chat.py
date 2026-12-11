@@ -3,12 +3,13 @@
 
 """Render a chat template through any tokenizer that exposes one."""
 
-import re
 from functools import lru_cache
 
-_LOOKUP = re.compile(r"\.\s*([A-Za-z_][A-Za-z_0-9]*)")
+import pcre
+
+_LOOKUP = pcre.compile(r"\.\s*([A-Za-z_][A-Za-z_0-9]*)")
 _PLAIN_FIELDS = {"role", "content", "index", "index0", "first", "last", "length"}
-_RESERVED = re.compile(
+_RESERVED = pcre.compile(
     r"\b(?:true|false|none|True|False|None)\b|{%[- ]*\s*for\s+(?:and|or|not|is|if|else|for|in)\b"
 )
 
