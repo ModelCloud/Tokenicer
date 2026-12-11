@@ -1555,7 +1555,6 @@ def load(
         normalizer = None
     if (
         model_type in ("BPE", "WordPiece")
-        and "version" in graph
         and graph.get("normalizer") is not None
         and isinstance(backend, _SerializedTokenizer)
     ):

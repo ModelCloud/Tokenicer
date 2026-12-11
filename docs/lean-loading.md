@@ -48,6 +48,9 @@ Eligible BPE and SentencePiece batches use their engine's batch path with the
 thread count from `RuntimeConfig`. With `skip_special_tokens=True`, decoding
 omits special IDs resolved from checkpoint token names and configured padding.
 The filter reads integer-like token IDs through their `__index__` method.
+Serialized BPE and WordPiece graphs use their saved decoder's filtering
+rules for normalized added specials. Their checkpoint decoder also accepts
+one-shot ID iterators.
 
 ## What it reads
 

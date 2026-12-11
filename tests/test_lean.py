@@ -2369,9 +2369,77 @@ def test_saved_bytelevel_bpe_matches_raw_specials_first(tmp_path, raw, normalize
         ]
 
 
+@pytest.mark.parametrize("versioned", [False, True])
+@pytest.mark.parametrize("configured_role", [False, True])
+def test_serialized_bpe_decode_uses_saved_normalized_special_filter(
+    tmp_path, versioned, configured_role
+):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.normalizer = normalizers.Lowercase()
+    reference.decoder = decoders.Sequence(
+        [decoders.ByteLevel(), decoders.Replace("é", "ê")]
+    )
+    reference.add_special_tokens(
+        [AddedToken("<A>", normalized=True, special=True), "<raw>"]
+    )
+    graph = json.loads(reference.to_str())
+    if not versioned:
+        graph.pop("version")
+    path = tmp_path / "tokenizer.json"
+    path.write_text(json.dumps(graph), encoding="utf-8")
+    reference = Tokenizer.from_file(str(path))
+    normalized_id = reference.token_to_id("<A>")
+    if configured_role:
+        (tmp_path / "tokenizer_config.json").write_text(
+            json.dumps({"bos_token_id": normalized_id}), encoding="utf-8"
+        )
+
+    tokenizer = load(path)
+    texts = ["CAFÉ <A><raw>", "ÈVE <A>", "猫", ""]
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    for loaded in (tokenizer, pickle.loads(pickle.dumps(tokenizer))):
+        assert loaded(texts)["input_ids"] == expected
+        for ids in expected:
+            skip_ids = [token for token in ids if token != normalized_id]
+            assert loaded.decode(ids) == reference.decode(
+                ids, skip_special_tokens=False
+            )
+            assert loaded.decode(ids, skip_special_tokens=True) == reference.decode(
+                skip_ids if configured_role else ids, skip_special_tokens=True
+            )
+
+
+def test_serialized_bpe_decode_accepts_one_shot_ids_after_pickle(tmp_path):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.normalizer = normalizers.Lowercase()
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens(["<tag>"])
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    ids = reference.encode("ÇA<tag>FA").ids
+    for loaded in (tokenizer, pickle.loads(pickle.dumps(tokenizer))):
+        for skip in (False, True):
+            expected = reference.decode(ids, skip_special_tokens=skip)
+            assert loaded.decode(iter(ids), skip_special_tokens=skip) == expected
+            assert (
+                loaded.decode((item for item in ids), skip_special_tokens=skip)
+                == expected
+            )
+
+
+@pytest.mark.parametrize("versioned", [False, True])
 @pytest.mark.parametrize("custom_decoder", [False, True])
 def test_saved_wordpiece_decode_matches_normalized_special_filter(
-    tmp_path, custom_decoder
+    tmp_path, versioned, custom_decoder
 ):
     vocab = {"[UNK]": 0, "hello": 1, "<A>": 2, "##é": 3, "[TAG]": 4}
     reference = Tokenizer(models.WordPiece(vocab))
@@ -2390,7 +2458,11 @@ def test_saved_wordpiece_decode_matches_normalized_special_filter(
         ]
     )
     path = tmp_path / "tokenizer.json"
-    reference.save(str(path))
+    graph = json.loads(reference.to_str())
+    if not versioned:
+        graph.pop("version")
+    path.write_text(json.dumps(graph), encoding="utf-8")
+    reference = Tokenizer.from_file(str(path))
     actual = load(path)
 
     texts = ["", " ", "helloé <A> [TAG]", "helloé <a>", "hello <É>", "你好 <A>"]
