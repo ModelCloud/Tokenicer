@@ -1097,6 +1097,52 @@ def test_batch_uses_saved_graph_truncation_length(tmp_path, saved_length, serial
     ]
 
 
+@pytest.mark.parametrize(
+    "role", ["bos_token", "additional_special_tokens", "extra_special_tokens"]
+)
+@pytest.mark.parametrize("declared_name", [False, True])
+def test_lean_bpe_uses_exact_checkpoint_token_spellings(tmp_path, role, declared_name):
+    from tokenicer.lean import _bytes_to_unicode
+
+    text = "猫"
+    alphabet = _bytes_to_unicode()
+    spelling = "".join(alphabet[byte] for byte in text.encode())
+    vocab = {char: byte for byte, char in alphabet.items()}
+    vocab.update({spelling[:2]: 256, spelling: 257})
+    reference = Tokenizer(
+        models.BPE(vocab, [(spelling[0], spelling[1]), (spelling[:2], spelling[2])])
+    )
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    reference.decoder = decoders.ByteLevel()
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    reference = Tokenizer.from_file(str(path))
+
+    chosen_name = spelling if declared_name else text
+    config = {
+        "bos_token": {"bos_token": chosen_name, "add_bos_token": True},
+        "additional_special_tokens": {"additional_special_tokens": [chosen_name]},
+        "extra_special_tokens": {"extra_special_tokens": {"localized": chosen_name}},
+    }[role]
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps(config), encoding="utf-8")
+    resolved_id = reference.token_to_id(chosen_name)
+    content = reference.encode(text).ids
+    expected = (
+        [resolved_id, *content]
+        if resolved_id is not None and role == "bos_token"
+        else content
+    )
+
+    tokenizer = load(path)
+    for loaded in (tokenizer, pickle.loads(pickle.dumps(tokenizer))):
+        assert loaded.encode(text) == expected
+        assert loaded([text, ""])["input_ids"][0] == expected
+        kept = [token_id for token_id in content if token_id != resolved_id]
+        assert loaded.decode(content, skip_special_tokens=True) == reference.decode(kept)
+
+
 def test_lean_resolves_named_bpe_boundary_tokens(tmp_path, monkeypatch):
     monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
     _write_checkpoint(tmp_path)

@@ -1134,6 +1134,9 @@ class LeanTokenizer:
         if isinstance(backend, Encoding):
             if token in backend._special_tokens:
                 return backend._special_tokens[token]
+            checkpoint_vocab = getattr(backend, "_checkpoint_vocab", None)
+            if checkpoint_vocab is not None:
+                return checkpoint_vocab.get(token)
             try:
                 return backend.encode_single_token(_token_bytes(token))
             except KeyError:
@@ -1702,6 +1705,9 @@ def load(
         or processor_type
         in ("Sequence", "TemplateProcessing", "BertProcessing", "RobertaProcessing")
     )
+    if isinstance(backend, Encoding):
+        # Resolve checkpoint metadata while its vocabulary spellings are available.
+        backend._checkpoint_vocab = json_vocab
     tokenizer = LeanTokenizer(
         backend,
         config,
@@ -1791,6 +1797,8 @@ def load(
             tokenizer._graph_truncation_length = truncation_length
     if content is not None:
         tokenizer._add_graph_extra_special_ids(graph)
+    if isinstance(backend, Encoding):
+        del backend._checkpoint_vocab
     return tokenizer
 
 
