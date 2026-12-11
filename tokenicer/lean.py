@@ -674,17 +674,12 @@ class LeanTokenizer:
         return result
 
     def apply_chat_template(self, messages: Iterable[dict[str, Any]], **kwargs) -> str:
-        from .chat_asset import compile_chat_template, load_chat_template
+        from .chat_asset import _checkpoint_template
 
         template_file = self.config.get("chat_template")
         if not isinstance(template_file, str):
             raise TypeError("Tokenicer: checkpoint does not declare a chat template")
-        path = self._checkpoint_dir / template_file
-        if path.suffix == ".jinja" and path.is_file():
-            template = load_chat_template(path)
-        else:
-            # ``tokenizer_config.json`` stores the Jinja source inline.
-            template = compile_chat_template(template_file)
+        template = _checkpoint_template(template_file, self._checkpoint_dir)
         special_tokens = {
             field: content
             for field in _SPECIAL_TOKEN_FIELDS

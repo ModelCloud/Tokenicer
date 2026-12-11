@@ -8,11 +8,14 @@ chat templates of gptqmodel's model families use.  A template outside that
 subset raises :class:`Unsupported`.
 """
 
+from functools import lru_cache
 from pathlib import Path
+from stat import S_ISREG
 
 from .chat_template import Template, TemplateError, Unsupported
 
 _MAX_TEMPLATE_BYTES = 1 << 20
+_MAX_CACHED_INLINE_CHARS = 1 << 16
 
 __all__ = [
     "TemplateError",
@@ -76,3 +79,35 @@ def load_chat_template(template_file):
     if len(source) > _MAX_TEMPLATE_BYTES:
         raise ValueError("Tokenicer: chat template source exceeds 1 MiB")
     return compile_chat_template(source.decode("utf-8"))
+
+
+# Retain at most 16 compiled sources across tokenizers, with no tokenizer or
+# render context in a key. The renderer builds a fresh context for each call.
+@lru_cache(maxsize=16)
+def _cached_checkpoint_template(source_or_path, file_version=None):
+    if file_version is None:
+        return compile_chat_template(source_or_path)
+    return load_chat_template(source_or_path)
+
+
+def _checkpoint_template(source, directory):
+    if source.endswith(".jinja"):
+        path = directory / source
+        if path.suffix == ".jinja":
+            try:
+                info = path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            else:
+                if S_ISREG(info.st_mode):
+                    version = (
+                        info.st_dev,
+                        info.st_ino,
+                        info.st_size,
+                        info.st_mtime_ns,
+                        info.st_ctime_ns,
+                    )
+                    return _cached_checkpoint_template(path, version)
+    if type(source) is not str or len(source) > _MAX_CACHED_INLINE_CHARS:
+        return compile_chat_template(source)
+    return _cached_checkpoint_template(source)

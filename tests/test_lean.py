@@ -368,6 +368,81 @@ def test_lean_chat_template_resolves_relative_file_from_checkpoint(
     assert tokenizer.apply_chat_template([{"role": "user", "content": "hi"}]) == "hi!"
 
 
+def test_inline_chat_template_reuses_compilation_with_live_context(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tokenicer import chat_asset
+    from tokenicer.lean import LeanTokenizer
+
+    class TokenizerSubclass(LeanTokenizer):
+        __hash__ = None
+
+    compiled_sources = []
+    compile_template = chat_asset.compile_chat_template
+
+    def compile_counted(source):
+        compiled_sources.append(source)
+        return compile_template(source)
+
+    monkeypatch.setattr(chat_asset, "compile_chat_template", compile_counted)
+    source = "{{ bos_token }}inline-cache:{{ messages[0].content }}"
+    tokenizer = TokenizerSubclass(None, {"chat_template": source, "bos_token": "<s>"})
+    messages = [{"role": "user", "content": "hi"}]
+
+    assert tokenizer.apply_chat_template(messages) == "<s>inline-cache:hi"
+    assert tokenizer.apply_chat_template(messages, bos_token="!") == "!inline-cache:hi"
+    tokenizer.config["bos_token"] = "?"
+    assert tokenizer.apply_chat_template(messages) == "?inline-cache:hi"
+
+    def render(prefix):
+        return tokenizer.apply_chat_template(messages, bos_token=prefix)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(render, ["A", "B", "C", "D"])) == [
+            "Ainline-cache:hi",
+            "Binline-cache:hi",
+            "Cinline-cache:hi",
+            "Dinline-cache:hi",
+        ]
+    assert compiled_sources == [source]
+    tokenizer.config["chat_template"] = "updated:{{ messages[0].content }}"
+    assert tokenizer.apply_chat_template(messages) == "updated:hi"
+    assert compiled_sources == [source, tokenizer.config["chat_template"]]
+
+
+def test_relative_chat_template_cache_detects_file_replacement(tmp_path, monkeypatch):
+    from tokenicer import chat_asset
+
+    _write_checkpoint(tmp_path)
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"chat_template": "cache-me.jinja", "bos_token": "<s>"})
+    )
+    template = tmp_path / "cache-me.jinja"
+    template.write_text("{{ bos_token }}one:{{ messages[0].content }}")
+    loaded_paths = []
+    load_template = chat_asset.load_chat_template
+
+    def load_counted(path):
+        loaded_paths.append(path)
+        return load_template(path)
+
+    monkeypatch.setattr(chat_asset, "load_chat_template", load_counted)
+    tokenizer = load(tmp_path)
+    messages = [{"role": "user", "content": "hi"}]
+    assert tokenizer.apply_chat_template(messages) == "<s>one:hi"
+    assert tokenizer.apply_chat_template(messages, bos_token="!") == "!one:hi"
+    assert len(loaded_paths) == 1
+
+    replacement = tmp_path / "replacement.jinja"
+    replacement.write_text("{{ bos_token }}two:{{ messages[0].content }}")
+    replacement.replace(template)
+    assert tokenizer.apply_chat_template(messages) == "<s>two:hi"
+    assert len(loaded_paths) == 2
+
+    template.unlink()
+    assert tokenizer.apply_chat_template(messages) == "cache-me.jinja"
+
+
 def test_render_chat_preserves_custom_options_when_compiler_is_supplied():
     from tokenicer import render_chat
     from tokenicer.chat_asset import compile_chat_template

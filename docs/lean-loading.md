@@ -43,6 +43,11 @@ a path to a `.jinja` file. Relative paths resolve from the checkpoint directory.
 `bos_token` and `eos_token` available to the template. Explicit keyword
 arguments override those values.
 
+Tokenicer caches up to 16 compiled checkpoint templates across tokenizers.
+Inline templates longer than 65,536 characters bypass the cache. Inline source
+changes and file metadata changes trigger recompilation. Each render uses its
+current messages, configuration, and keyword arguments.
+
 ## Supported graphs
 
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
