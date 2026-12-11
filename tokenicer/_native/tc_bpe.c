@@ -54,6 +54,7 @@ struct tc_bpe {
     uint32_t count;
     uint32_t mask;
     size_t blob_len;
+    uint32_t max_span;
 };
 
 static uint64_t tc_hash(const uint8_t *data, size_t length) {
@@ -163,6 +164,9 @@ tc_bpe *tc_bpe_create(const uint8_t *blob, size_t blob_len,
             slot = (slot + 1) & table->mask;
         }
         table->slots[slot] = i + 1;
+        if (span > table->max_span) {
+            table->max_span = span;
+        }
         if (span == 1) {
             table->single[table->blob[begin]] = i;
         } else if (span == 2) {
@@ -195,7 +199,8 @@ static int tc_bpe_find(const tc_bpe *table, const uint8_t *key, size_t length,
     uint64_t hash;
     uint32_t slot;
 
-    if (table == NULL || key == NULL || index_out == NULL) {
+    if (table == NULL || key == NULL || index_out == NULL ||
+        length > table->max_span) {
         return 0;
     }
     hash = tc_hash(key, length);
@@ -245,6 +250,17 @@ static inline int tc_rank_span(const tc_bpe *table, const uint8_t *key,
         return 1;
     }
     return tc_bpe_find(table, key, length, index_out);
+}
+
+int tc_bpe_lookup_id(const tc_bpe *table, const uint8_t *key, size_t length,
+                     uint32_t *id) {
+    uint32_t index;
+    if (length == 0 || length > 0x3fffffffu ||
+        !tc_rank_span(table, key, length, &index)) {
+        return 0;
+    }
+    *id = table->token_ids[index];
+    return 1;
 }
 
 /*

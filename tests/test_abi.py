@@ -575,6 +575,80 @@ _PROBE = textwrap.dedent(
         return PyBool_FromLong(valid);
     }
 
+    static PyObject *probe_scalar_storage(PyObject *self, PyObject *args) {
+        PyObject *capsule;
+        const char *document;
+        Py_ssize_t length;
+        int single_piece;
+        tokenicer_buffer out = {0};
+        const uint32_t ranks[] = {0, 1};
+        const uint32_t ids[] = {17, 19};
+
+        (void)self;
+        if (!PyArg_ParseTuple(args, "Oy#i", &capsule, &document, &length,
+                              &single_piece)) {
+            return NULL;
+        }
+        const TokenicerApi *api = get_api(capsule);
+        if (api == NULL) {
+            return NULL;
+        }
+        size_t width = single_piece ? (size_t)length : 8192;
+        const char *pattern = single_piece ? ".+" : ".{8192}|.";
+        const uint32_t offsets[] = {0, (uint32_t)width, (uint32_t)width + 1};
+        tokenicer_encoder *encoder = api->create(
+            pattern, strlen(pattern), (const uint8_t *)document,
+            width + !single_piece, offsets, single_piece ? 1 : 2,
+            ranks, ids, NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
+            return NULL;
+        }
+
+        int status = 0, valid = 0, rollback = 1;
+        size_t capacity;
+        Py_BEGIN_ALLOW_THREADS
+        if (single_piece) {
+            status = api->encode_single_piece(
+                encoder, (const uint8_t *)document, (size_t)length, &out);
+        } else {
+            status = api->encode(encoder, (const uint8_t *)document, 1, &out);
+            if (status == 0) {
+                status = api->encode(encoder, (const uint8_t *)document, (size_t)length, &out);
+            }
+        }
+        if (status == 0) {
+            size_t expected = single_piece ? 1 : (size_t)length / width + 1;
+            valid = out.length == expected;
+            for (size_t i = 0; valid && i < out.length; ++i) {
+                valid = out.ids[i] == ids[!single_piece && i == 0];
+            }
+        }
+
+        if (valid && !single_piece) {
+            uint8_t *invalid = malloc((size_t)length);
+            rollback = 0;
+            if (invalid != NULL) {
+                memcpy(invalid, document, (size_t)length);
+                memset(invalid + (size_t)length - width, 'b', width);
+                tokenicer_buffer before = out;
+                int failed = api->encode(encoder, invalid, (size_t)length, &out);
+                rollback = failed == -2 && out.ids == before.ids &&
+                    out.capacity == before.capacity && out.length == before.length;
+                for (size_t i = 0; rollback && i < out.length; ++i) {
+                    rollback = out.ids[i] == ids[i == 0];
+                }
+                free(invalid);
+            }
+        }
+        capacity = out.capacity;
+        api->buffer_free(&out);
+        api->destroy(encoder);
+        Py_END_ALLOW_THREADS
+        return Py_BuildValue("(iiiK)", status, valid, rollback,
+                             (unsigned long long)capacity);
+    }
+
     static PyObject *probe_table(PyObject *self, PyObject *ignored) {
         PyObject *module = PyImport_ImportModule("tokenicer");
         PyObject *capsule;
@@ -615,6 +689,7 @@ _PROBE = textwrap.dedent(
         {"table", probe_table, METH_NOARGS, "table completeness"},
         {"batch_storage", probe_batch_storage, METH_VARARGS, "batch output ownership"},
         {"batch_work", probe_batch_work, METH_VARARGS, "batch worker selection"},
+        {"scalar_storage", probe_scalar_storage, METH_VARARGS, "scalar buffer ownership"},
         {"piece_encoder", probe_piece_encoder, METH_O, "create encoder"},
         {"piece", probe_piece, METH_VARARGS, "encode two pre-split pieces"},
         {NULL, NULL, 0, NULL},
@@ -833,6 +908,17 @@ def test_empty_abi_rows_do_not_inflate_worker_selection(probe, shape):
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("single_piece", [False, True])
+def test_abi_scalar_output_does_not_reserve_one_id_per_input_byte(probe, single_piece):
+    document = b"a" * (2 * 1024 * 1024)
+    status, valid, rollback, capacity = probe.scalar_storage(
+        tokenicer.abi(), document, single_piece
+    )
+    assert status == 0
+    assert valid and rollback
+    assert capacity <= (64 if single_piece else 512)
 
 
 def test_abi_encodes_pre_split_pieces(probe):
