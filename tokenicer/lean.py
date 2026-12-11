@@ -353,6 +353,16 @@ def _bpe_requires_serialized(
     elif any(char not in vocab for char in _BYTE_ENCODER.values()):
         return True
 
+    if decoder.get("type") == "ByteLevel" and any(
+        entry.get("special")
+        and isinstance(piece := entry.get("content"), str)
+        and not piece.isascii()
+        and all(char in _BYTE_DECODER for char in piece)
+        for entry in graph.get("added_tokens", [])
+    ):
+        # ByteLevel decodes even special pieces through its byte alphabet.
+        return True
+
     normalizers = _normalizer_chain(graph.get("normalizer"))
     if "version" in graph:
         special_normalization_modes = {
@@ -365,16 +375,6 @@ def _bpe_requires_serialized(
         ):
             # The saved matcher runs the raw pass before normalizing and
             # matching the remaining text, even without a normalizer.
-            return True
-
-        if decoder.get("type") == "ByteLevel" and any(
-            entry.get("special")
-            and isinstance(piece := entry.get("content"), str)
-            and not piece.isascii()
-            and all(char in _BYTE_DECODER for char in piece)
-            for entry in graph.get("added_tokens", [])
-        ):
-            # ByteLevel decodes even special pieces through its byte alphabet.
             return True
 
         split_pattern = (split or {}).get("pattern") or {}

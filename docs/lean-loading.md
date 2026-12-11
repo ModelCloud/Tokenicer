@@ -111,6 +111,7 @@ current messages, configuration, and keyword arguments.
   checkpoints skip unmapped IDs during decode. The loader uses the saved
   graph when distinct vocabulary entries decode to identical byte strings
   or an added token shares an ID with a different model piece.
+  The saved ByteLevel decoder also applies its byte alphabet to added specials.
   The loader verifies that its byte-rank representation preserves the exact
   declared merge pairs. Graphs that need pair-specific ranks use the
   serialized backend. BPE graphs with a `Digits` stage also use the serialized

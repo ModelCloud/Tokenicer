@@ -2306,8 +2306,11 @@ def test_saved_bytelevel_bpe_decodes_added_token_that_shares_model_id(tmp_path):
         )
 
 
+@pytest.mark.parametrize("versioned", [False, True])
 @pytest.mark.parametrize("special", ["<Ġx>", "<é>", "<你好>", "<s>"])
-def test_saved_bytelevel_bpe_decodes_added_special_pieces(tmp_path, special):
+def test_saved_bytelevel_bpe_decodes_added_special_pieces(
+    tmp_path, special, versioned
+):
     from tokenicer.lean import _BYTE_ENCODER
 
     vocab = {char: byte for byte, char in _BYTE_ENCODER.items()}
@@ -2316,17 +2319,21 @@ def test_saved_bytelevel_bpe_decodes_added_special_pieces(tmp_path, special):
     reference.decoder = decoders.ByteLevel()
     reference.add_special_tokens([special])
     path = tmp_path / "tokenizer.json"
-    reference.save(str(path))
+    graph = json.loads(reference.to_str())
+    if not versioned:
+        graph.pop("version")
+    path.write_text(json.dumps(graph), encoding="utf-8")
+    reference = Tokenizer.from_file(str(path))
 
     tokenizer = load(path)
     text = f"a {special} b"
     ids = reference.encode(text).ids
     assert tokenizer.encode(text) == ids
-    for skip_specials in (True, False):
-        assert (
-            tokenizer.decode(ids, skip_special_tokens=skip_specials)
-            == reference.decode(ids, skip_special_tokens=skip_specials)
-        )
+    for loaded in (tokenizer, pickle.loads(pickle.dumps(tokenizer))):
+        for skip_specials in (True, False):
+            assert loaded.decode(ids, skip_special_tokens=skip_specials) == (
+                reference.decode(ids, skip_special_tokens=skip_specials)
+            )
 
 
 @pytest.mark.parametrize(

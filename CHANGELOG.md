@@ -9,7 +9,7 @@
 
 - Preserve saved BPE decoder and added-token behavior, including ByteLevel special tokens and decoder-free graphs.
 - Preserve BPE vocabulary and added-token identities when IDs or decoded bytes coincide, and skip unmapped IDs in versioned checkpoint decode.
-- Honor saved normalized-special decoding in versionless BPE and WordPiece graphs, and accept ID iterators in the serialized decoder.
+- Honor the ByteLevel alphabet and normalized-special filtering in versionless saved graphs, and accept ID iterators in the serialized decoder.
 - Preserve saved BPE Split token boundaries when a delimiter regex can match empty text.
 - Match raw added specials before normalized specials in saved BPE graphs.
 - Validate the truncation budget for empty batches and honor the saved `only_second` strategy for single inputs.
