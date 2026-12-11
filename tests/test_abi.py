@@ -307,6 +307,58 @@ _PROBE = textwrap.dedent(
         return result;
     }
 
+    static PyObject *probe_encode_rollback(PyObject *self, PyObject *capsule) {
+        const TokenicerApi *api = get_api(capsule);
+        tokenicer_encoder *encoder;
+        tokenicer_buffer buffer = {0};
+        tokenicer_buffer before;
+        const uint8_t blob[] = {'a'};
+        const uint32_t offsets[] = {0, 1};
+        const uint32_t ranks[] = {0};
+        const uint32_t ids[] = {7};
+        uint8_t text[128];
+        int empty_ok, seeded, spare_ok, grow_ok, append_ok;
+        int result;
+
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        encoder = api->create(".", 1, blob, sizeof(blob), offsets,
+                              1, ranks, ids, NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
+            return NULL;
+        }
+        for (size_t i = 0; i < sizeof(text); ++i) {
+            text[i] = 'a';
+        }
+        text[sizeof(text) - 1] = 'b';
+
+        Py_BEGIN_ALLOW_THREADS
+        result = api->encode(encoder, text + sizeof(text) - 1, 1, &buffer);
+        empty_ok = result == -2 && buffer.ids == NULL &&
+                   buffer.length == 0 && buffer.capacity == 0;
+        seeded = api->encode(encoder, text, 1, &buffer) == 0;
+        before = buffer;
+        result = api->encode(encoder, text + sizeof(text) - 2, 2, &buffer);
+        spare_ok = seeded && result == -2 && buffer.ids == before.ids &&
+                   buffer.length == before.length && buffer.capacity == before.capacity &&
+                   buffer.ids[0] == 7;
+        result = api->encode(encoder, text, sizeof(text), &buffer);
+        grow_ok = seeded && result == -2 && buffer.ids == before.ids &&
+                  buffer.length == before.length && buffer.capacity == before.capacity &&
+                  buffer.ids[0] == 7;
+        text[sizeof(text) - 1] = 'a';
+        result = api->encode(encoder, text, sizeof(text), &buffer);
+        append_ok = seeded && result == 0 && buffer.length == sizeof(text) + 1 &&
+                    buffer.ids[0] == 7 && buffer.ids[sizeof(text)] == 7;
+        api->buffer_free(&buffer);
+        api->destroy(encoder);
+        Py_END_ALLOW_THREADS
+        return Py_BuildValue("(iiii)", empty_ok, spare_ok, grow_ok, append_ok);
+    }
+
     static PyObject *probe_table(PyObject *self, PyObject *ignored) {
         PyObject *module = PyImport_ImportModule("tokenicer");
         PyObject *capsule;
@@ -342,6 +394,7 @@ _PROBE = textwrap.dedent(
     static PyMethodDef methods[] = {
         {"roundtrip", probe_roundtrip, METH_VARARGS, "encode/decode via ABI"},
         {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
+        {"encode_rollback", probe_encode_rollback, METH_O, "buffer ownership on error"},
         {"table", probe_table, METH_NOARGS, "table completeness"},
         {NULL, NULL, 0, NULL},
     };
@@ -448,6 +501,10 @@ def test_abi_roundtrip_matches_python_engine(probe):
 
 def test_abi_empty_batch_has_terminal_offset(probe):
     assert probe.roundtrip(tokenicer.abi(), ".", *_vocabulary(), [], 0) == ([], [], [])
+
+
+def test_abi_encode_failure_keeps_caller_buffer(probe):
+    assert probe.encode_rollback(tokenicer.abi()) == (1, 1, 1, 1)
 
 
 def test_abi_rejects_invalid_arguments(probe):

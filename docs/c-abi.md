@@ -90,7 +90,8 @@ Rules the implementation guarantees:
   `batch_free` accept `NULL`.
 - `create` rejects a `NULL` pattern, a zero-length vocabulary, and
   inconsistent `offsets`/`ranks`/`token_ids` lengths.
-- `encode` leaves `out` unchanged on failure.
+- On failure, `encode` preserves the buffer pointer, capacity, length and all IDs
+  in the original length.
 - `encode_batch` zeroes `out` on failure. A successful empty batch has one
   zero offset and no IDs or counts. Release it with `batch_free`.
 - `decode` never writes past `capacity`; `-3` means "grow and retry".

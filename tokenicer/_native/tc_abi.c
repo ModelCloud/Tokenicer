@@ -7,6 +7,7 @@
  */
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "tc_abi.h"
 #include "tc_encoder.h"
@@ -39,25 +40,41 @@ static void tc_abi_destroy(tokenicer_encoder *encoder) {
 static int tc_abi_encode(const tokenicer_encoder *encoder, const uint8_t *text,
                          size_t length, tokenicer_buffer *out) {
     tc_buffer buffer;
-    size_t saved;
+    int grow;
     int result;
 
-    if (out == NULL || (length && text == NULL)) {
+    if (encoder == NULL || out == NULL || (length != 0 && text == NULL) ||
+        out->length > out->capacity ||
+        (out->capacity != 0 && out->ids == NULL) ||
+        out->capacity > SIZE_MAX / sizeof(*out->ids) ||
+        length > SIZE_MAX - out->length) {
         return -1;
     }
-    buffer.ids = out->ids;
+
+    /* Each input byte produces at most one ID. If that allowance needs more
+     * storage, keep the caller's original allocation until encoding succeeds. */
+    grow = length > out->capacity - out->length;
+    buffer.ids = grow ? NULL : out->ids;
     buffer.length = out->length;
-    buffer.capacity = out->capacity;
-    saved = buffer.length;
+    buffer.capacity = grow ? 0 : out->capacity;
     result = tc_encode_ordinary((const tc_encoder *)encoder, text, length,
                                 &buffer);
     if (result != 0) {
-        buffer.length = saved;
+        if (grow) {
+            tc_buffer_free(&buffer);
+        }
+        return result;
     }
-    out->ids = buffer.ids;
+    if (grow) {
+        if (out->length != 0) {
+            memcpy(buffer.ids, out->ids, out->length * sizeof(*out->ids));
+        }
+        free(out->ids);
+        out->ids = buffer.ids;
+        out->capacity = buffer.capacity;
+    }
     out->length = buffer.length;
-    out->capacity = buffer.capacity;
-    return result;
+    return 0;
 }
 
 static int tc_abi_encode_batch(const tokenicer_encoder *encoder,
