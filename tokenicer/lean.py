@@ -353,11 +353,16 @@ def _bpe_requires_serialized(
 
     normalizers = _normalizer_chain(graph.get("normalizer"))
     if "version" in graph:
-        if normalizers and any(
-            entry.get("special") and entry.get("normalized")
+        special_normalization_modes = {
+            bool(entry.get("normalized"))
             for entry in graph.get("added_tokens", [])
+            if entry.get("special")
+        }
+        if True in special_normalization_modes and (
+            normalizers or False in special_normalization_modes
         ):
-            # The saved matcher normalizes the special pieces as well as the input.
+            # The saved matcher runs the raw pass before normalizing and
+            # matching the remaining text, even without a normalizer.
             return True
 
         if decoder.get("type") == "ByteLevel" and any(
