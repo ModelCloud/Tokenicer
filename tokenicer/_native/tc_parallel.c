@@ -244,8 +244,9 @@ int tc_default_threads(void) {
  *
  * Each call registers a stack-owned job.  Workers and the calling thread
  * claim index ranges with an atomic counter, so the mutex is only needed to
- * publish work and completion.  `remaining` counts claimed-but-unfinished
- * items, and `in_flight` pins the job while a worker still references it.
+ * publish work and completion. `remaining` counts unfinished items. Under
+ * the pool mutex, `in_flight` records how many pool workers
+ * hold the job, both to limit participation and to pin its lifetime.
  */
 typedef struct tc_job {
     struct tc_job *next;
@@ -255,7 +256,8 @@ typedef struct tc_job {
     size_t chunk;
     atomic_size_t next_index;
     atomic_size_t remaining;
-    atomic_size_t in_flight;
+    size_t in_flight;
+    size_t worker_limit;
     _Atomic int *failed;
 } tc_job;
 
@@ -310,8 +312,9 @@ static void *tc_pool_worker(void *argument) {
         size_t chunk;
 
         for (job = tc_jobs; job != NULL; job = job->next) {
-            if (atomic_load_explicit(&job->next_index, memory_order_relaxed) <
-                job->count) {
+            if (job->in_flight < job->worker_limit &&
+                atomic_load_explicit(&job->next_index, memory_order_relaxed) <
+                    job->count) {
                 chosen = job;
                 break;
             }
@@ -320,7 +323,7 @@ static void *tc_pool_worker(void *argument) {
             pthread_cond_wait(&tc_pool_work, &tc_pool_mutex);
             continue;
         }
-        atomic_fetch_add_explicit(&chosen->in_flight, 1, memory_order_relaxed);
+        chosen->in_flight++;
         fn = chosen->fn;
         context = chosen->context;
         failed = chosen->failed;
@@ -356,16 +359,9 @@ static void *tc_pool_worker(void *argument) {
         }
 
         pthread_mutex_lock(&tc_pool_mutex);
-        {
-            size_t in_flight =
-                atomic_fetch_sub_explicit(&chosen->in_flight, 1,
-                                          memory_order_acq_rel) -
-                1;
-            if (in_flight == 0 &&
-                atomic_load_explicit(&chosen->remaining,
-                                     memory_order_acquire) == 0) {
-                pthread_cond_broadcast(&tc_pool_done);
-            }
+        if (--chosen->in_flight == 0 &&
+            atomic_load_explicit(&chosen->remaining, memory_order_acquire) == 0) {
+            pthread_cond_broadcast(&tc_pool_done);
         }
         /* Keep the mutex for the next selection / cond_wait. */
     }
@@ -405,7 +401,9 @@ int tc_parallel_for(size_t count, int threads, tc_parallel_fn fn, void *context,
     job.chunk = chunk;
     atomic_init(&job.next_index, 0);
     atomic_init(&job.remaining, count);
-    atomic_init(&job.in_flight, 0);
+    job.in_flight = 0;
+    /* Reserve one participant for the calling thread. */
+    job.worker_limit = (size_t)wanted;
     job.failed = failed;
 
     (void)pthread_once(&tc_pool_once, tc_pool_init);
@@ -449,7 +447,7 @@ int tc_parallel_for(size_t count, int threads, tc_parallel_fn fn, void *context,
 
     pthread_mutex_lock(&tc_pool_mutex);
     while (atomic_load_explicit(&job.remaining, memory_order_acquire) != 0 ||
-           atomic_load_explicit(&job.in_flight, memory_order_acquire) != 0) {
+           job.in_flight != 0) {
         pthread_cond_wait(&tc_pool_done, &tc_pool_mutex);
     }
     link = &tc_jobs;
