@@ -56,7 +56,8 @@ thread count from `RuntimeConfig`. Native BPE can also batch a single long
 input. The threshold is 65,536 characters when requesting multiple workers
 and 524,288 characters for automatic scheduling. With
 `skip_special_tokens=True`, decoding omits special IDs resolved from checkpoint
-token names and configured padding.
+token names and configured padding. Named BPE roles match the vocabulary's
+saved spelling exactly.
 The filter reads integer-like token IDs through their `__index__` method.
 Serialized BPE and WordPiece graphs use their saved decoder's filtering
 rules for normalized added specials. A saved decoder omits virtual special

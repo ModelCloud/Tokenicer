@@ -10,6 +10,7 @@
 
 - Preserve saved BPE decoder and added-token behavior, including ByteLevel special tokens and decoder-free graphs.
 - Preserve BPE vocabulary and added-token identities when IDs or decoded bytes coincide, and skip unmapped IDs in versioned checkpoint decode.
+- Resolve configured BPE token names using the saved vocabulary spelling.
 - Honor the ByteLevel alphabet and normalized-special filtering in versionless saved graphs, and accept ID iterators in the serialized decoder.
 - Preserve saved BPE Split token boundaries when a delimiter regex can match empty text.
 - Preserve full Unicode case folding in custom BPE Split regexes and apply saved Nmt and StripAccents normalizers.
