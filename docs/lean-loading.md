@@ -59,7 +59,11 @@ The filter reads integer-like token IDs through their `__index__` method.
   Explicit special-token IDs that resolve in the vocabulary take precedence
   over configured names and defaults.
   For legacy metadata without `added_tokens_decoder`, the loader also reads
-  named special tokens from the sibling `special_tokens_map.json`.
+  named special tokens from `special_tokens_map.json` and preserves the added
+  token IDs in `added_tokens.json`.
+  When `tokenizer_config.json` declares `BertTokenizer` or
+  `BertTokenizerFast`, `vocab.txt` takes precedence over sibling SentencePiece
+  model files.
   When both CLS and SEP are present, it inserts them around each input by default.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /
   `add_eos_token`.

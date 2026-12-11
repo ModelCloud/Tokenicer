@@ -386,6 +386,36 @@ def test_vocab_only_wordpiece_resolves_special_roles_by_id(
     assert tokenizer.decode([4, 3, 6, 5], skip_special_tokens=True) == "a"
 
 
+@pytest.mark.parametrize("modern_metadata", [False, True])
+def test_vocab_only_wordpiece_matches_legacy_added_tokens(tmp_path, modern_metadata):
+    from tokenizers import BertWordPieceTokenizer
+
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_text("[UNK]\n[CLS]\n[SEP]\n[PAD]\n[MASK]\na\n", encoding="utf-8")
+    (tmp_path / "added_tokens.json").write_text(
+        json.dumps({"<tag>": 6, "<special>": 7}), encoding="utf-8"
+    )
+    (tmp_path / "special_tokens_map.json").write_text(
+        json.dumps({"extra_special_tokens": ["<special>"]}), encoding="utf-8"
+    )
+    config = {"added_tokens_decoder": {}} if modern_metadata else {}
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(config), encoding="utf-8"
+    )
+    reference = BertWordPieceTokenizer(str(vocab_file))
+    if not modern_metadata:
+        reference.add_tokens(["<tag>"])
+        reference.add_special_tokens(["<special>"])
+
+    tokenizer = load(tmp_path)
+    for text in ("a", "a<tag>a", "a<special>a", "a<TAG>a"):
+        ids = reference.encode(text).ids
+        assert tokenizer.encode(text) == ids
+        assert tokenizer.decode(ids, skip_special_tokens=True) == reference.decode(
+            ids, skip_special_tokens=True
+        )
+
+
 @pytest.mark.parametrize(
     "named_extras", [["<extra>", "tag"], {"extra_token": "<extra>", "tag_token": "tag"}]
 )
@@ -1613,6 +1643,26 @@ def _write_sentencepiece_model(path, tokens):
         proto.pieces.add(piece=token, type=NORMAL)
     proto.normalizer_spec.add_dummy_prefix = False
     path.write_bytes(proto.SerializeToString())
+
+
+@pytest.mark.parametrize(
+    "tokenizer_class", ["BertTokenizer", "BertTokenizerFast", None]
+)
+def test_mixed_bert_and_sentencepiece_assets_match_declared_class(
+    tmp_path, tokenizer_class
+):
+    from tokenizers import BertWordPieceTokenizer
+
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_text("[UNK]\n[CLS]\n[SEP]\n[PAD]\n[MASK]\na\n", encoding="utf-8")
+    _write_sentencepiece_model(tmp_path / "spiece.model", ["a"])
+    if tokenizer_class is not None:
+        (tmp_path / "tokenizer_config.json").write_text(
+            json.dumps({"tokenizer_class": tokenizer_class}), encoding="utf-8"
+        )
+    reference = BertWordPieceTokenizer(str(vocab_file))
+    expected = reference.encode("a").ids if tokenizer_class else [1]
+    assert load(tmp_path).encode("a") == expected
 
 
 @pytest.mark.parametrize("has_model", [False, True])
