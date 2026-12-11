@@ -47,6 +47,7 @@
 - Split few-large-document batches at exact pre-tokenizer piece boundaries, encode contiguous piece runs in parallel, and concatenate in order. The 4 x 256 KiB batch drops from ~17 ms to ~9 ms, now faster than the Rust `tokenizers` 1.0rc batch path, with identical token ids.
 - Make the batch fan-out size-aware: small documents keep the 8-worker default, medium documents widen to 32 workers, and large documents keep several documents per worker so each thread-local piece cache stays warm. The 64 x 16 KiB batch drops from ~9 ms to ~8 ms and 16 x 64 KiB is now close to the Rust 1.0rc batch path.
 - PyPcre ABI 2 also caches up to four per-thread match states keyed by pattern id, so a thread serving several tokenizers no longer rebuilds match data and JIT stacks on every pattern switch.
+- Skip normalization for WordPiece graphs without a normalizer, respect the BERT normalizer’s Han character setting, and use the serialized backend for other normalizers.
 
 ## 0.0.29 (unreleased)
 

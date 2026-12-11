@@ -443,8 +443,7 @@ def _wordpiece_encoding(
     if not vocab:
         raise ValueError("Tokenicer: WordPiece tokenizer.json has no vocabulary")
     normalizer = graph.get("normalizer") or {}
-    if normalizer.get("type") != "BertNormalizer":
-        normalizer = {}
+    bert_defaults = bool(normalizer)
     special = _special_tokens(graph, config)
     decoder = graph.get("decoder") or {}
     return WordPieceProcessor(
@@ -452,10 +451,12 @@ def _wordpiece_encoding(
         unk_token=str(model.get("unk_token", "[UNK]")),
         continuing_subword_prefix=str(model.get("continuing_subword_prefix", "##")),
         max_input_chars_per_word=int(model.get("max_input_chars_per_word", 100)),
-        lowercase=bool(normalizer.get("lowercase", True)),
+        lowercase=bool(normalizer.get("lowercase", bert_defaults)),
         strip_accents=normalizer.get("strip_accents"),
-        clean_text=bool(normalizer.get("clean_text", True)),
-        handle_chinese_chars=bool(normalizer.get("handle_chinese_chars", True)),
+        clean_text=bool(normalizer.get("clean_text", bert_defaults)),
+        handle_chinese_chars=bool(
+            normalizer.get("handle_chinese_chars", bert_defaults)
+        ),
         special_tokens=special,
         post_processor=_wordpiece_post_processor(graph, vocab),
         cleanup=bool(decoder.get("cleanup", True)),
@@ -703,6 +704,14 @@ def load(
             backend = _bpe_encoding(graph, config, label, runtime)
             normalizer = graph.get("normalizer")
     elif model_type == "WordPiece":
+        wordpiece_normalizer = graph.get("normalizer")
+        if (
+            wordpiece_normalizer is not None
+            and wordpiece_normalizer.get("type") != "BertNormalizer"
+        ):
+            from .local_asset import load_serialized
+
+            return load_serialized(graph_path)
         backend = _wordpiece_encoding(graph, config, label)
         normalizer = None
     elif model_type == "Unigram":
