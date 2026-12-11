@@ -14,6 +14,8 @@ TokeNicer is a standalone tokenizer for LLM training and inference. It reads a c
 
 Tokenicer requires CPython 3.10 or newer, including free-threaded builds. A clean PyPI install may compile the PyPcre dependency, which requires a compatible C compiler and Python development headers. Tokenicer uses those tools for its own native engines on first use and falls back to Python if its native extensions cannot build or load.
 
+On Python 3.14 and newer, Tokenicer requires `tokenizers` 0.23.3 or a later 0.23 release for free-threaded wheel compatibility.
+
 ```sh
 pip install tokenicer
 ```
