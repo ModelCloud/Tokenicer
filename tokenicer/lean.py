@@ -768,6 +768,12 @@ def _read_legacy_wordpiece_metadata(vocab_path: Path, config: dict[str, Any]) ->
         for field in _SPECIAL_TOKEN_FIELDS
         if field in legacy_roles
     )
+    extra = legacy_roles.get("additional_special_tokens")
+    if isinstance(extra, list):
+        existing = config.get("additional_special_tokens")
+        config["additional_special_tokens"] = (
+            [*existing, *extra] if isinstance(existing, list) else extra
+        )
     added_path = vocab_path.with_name("added_tokens.json")
     if not added_path.is_file():
         return
@@ -895,6 +901,25 @@ def _wordpiece_from_vocab(
                 )
             add_token(token, token_id, entry, is_special=True)
 
+    extras = config.get("extra_special_tokens")
+    if isinstance(extras, dict):
+        extras = list(extras.values())
+    for entries in (config.get("additional_special_tokens"), extras):
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            token = _token_content(entry)
+            if (
+                isinstance(token, str)
+                and token
+                and token not in added_tokens
+                and (token_id := vocab.get(token)) is not None
+            ):
+                if isinstance(entry, dict):
+                    add_token(token, token_id, entry, is_special=True)
+                else:
+                    special.setdefault(token, token_id)
+
     needs_serialized = any(
         not descriptor["special"]
         or token not in vocab
@@ -904,19 +929,6 @@ def _wordpiece_from_vocab(
         )
         for token, descriptor in added_tokens.items()
     )
-
-    extras = config.get("extra_special_tokens")
-    if isinstance(extras, dict):
-        extras = list(extras.values())
-    if isinstance(extras, list):
-        for token in extras:
-            if (
-                isinstance(token, str)
-                and token
-                and token in vocab
-                and token not in added_tokens
-            ):
-                special.setdefault(token, vocab[token])
 
     cls, sep = names["cls_token"], names["sep_token"]
     boundaries = None
@@ -984,6 +996,15 @@ class LeanTokenizer:
         self.runtime = runtime
         self._bos = self._token_id("bos_token")
         self._eos = self._token_id("eos_token")
+        if isinstance(backend, SentencePieceProcessor):
+            if self._bos is None and _token_content(config.get("bos_token")) is None:
+                bos_id = backend.bos_id()
+                if bos_id >= 0:
+                    self._bos = bos_id
+            if self._eos is None and _token_content(config.get("eos_token")) is None:
+                eos_id = backend.eos_id()
+                if eos_id >= 0:
+                    self._eos = eos_id
         self._pad = self._token_id("pad_token")
         self._special_ids.update(
             token_id
