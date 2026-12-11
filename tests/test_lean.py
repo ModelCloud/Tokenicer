@@ -2321,7 +2321,8 @@ def test_chat_helpers_request_text_and_forward_external_encode_options():
 
 
 @pytest.mark.parametrize("prefix", [True, False])
-def test_model_only_fast_llama_honors_added_tokens(tmp_path, prefix):
+@pytest.mark.parametrize("legacy", [False, True], ids=["non-legacy", "legacy"])
+def test_model_only_fast_llama_honors_added_tokens(tmp_path, prefix, legacy):
     from tokenicer.engines.sentencepiece_model_pb2 import (
         CONTROL,
         NORMAL,
@@ -2356,13 +2357,21 @@ def test_model_only_fast_llama_honors_added_tokens(tmp_path, prefix):
     }
     checkpoint = {
         "tokenizer_class": "LlamaTokenizer",
-        "legacy": False,
+        "legacy": legacy,
         "add_prefix_space": prefix,
         "bos_token": "<s>",
         "eos_token": "</s>",
         "add_bos_token": True,
         "added_tokens_decoder": descriptors,
     }
+    if legacy:
+        checkpoint.update(use_fast=True, additional_special_tokens=["<img>"])
+        checkpoint["added_tokens_decoder"] = {
+            key: (entry | {"special": False} if key == "2" else entry)
+            for key, entry in descriptors.items()
+            if key != "9"
+        }
+        (tmp_path / "added_tokens.json").write_text('{"<img>": 9}', encoding="utf-8")
     (tmp_path / "tokenizer_config.json").write_text(
         json.dumps(checkpoint), encoding="utf-8"
     )
@@ -2377,10 +2386,16 @@ def test_model_only_fast_llama_honors_added_tokens(tmp_path, prefix):
             byte_fallback=True,
         )
     )
-    scheme = "first" if prefix else "never"
-    reference.pre_tokenizer = pre_tokenizers.Metaspace(
-        replacement="▁", prepend_scheme=scheme, split=False
-    )
+    if legacy:
+        prefix_stages = [normalizers.Prepend("▁")] if prefix else []
+        reference.normalizer = normalizers.Sequence(
+            [*prefix_stages, normalizers.Replace(" ", "▁")]
+        )
+    else:
+        scheme = "first" if prefix else "never"
+        reference.pre_tokenizer = pre_tokenizers.Metaspace(
+            replacement="▁", prepend_scheme=scheme, split=False
+        )
     decoder = [decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse()]
     if prefix:
         decoder.append(decoders.Strip(" ", 1, 0))
@@ -2444,6 +2459,47 @@ def test_model_only_sentencepiece_uses_boundary_ids_from_model(tmp_path, add_bou
         config.update(bos_token="[stop]", eos_token_id=1)
         config_path.write_text(json.dumps(config), encoding="utf-8")
         assert load(tmp_path).encode("a") == [2, *reference.encode("a"), 1]
+
+
+def test_model_only_legacy_fast_llama_can_disable_the_model_prefix(tmp_path):
+    from tokenicer.engines.sentencepiece_model_pb2 import (
+        NORMAL,
+        UNKNOWN,
+        ModelProto,
+        TrainerSpec,
+    )
+
+    proto = ModelProto()
+    proto.trainer_spec.model_type = TrainerSpec.BPE
+    proto.normalizer_spec.name = "identity"
+    proto.normalizer_spec.add_dummy_prefix = True
+    proto.normalizer_spec.remove_extra_whitespaces = False
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    for token in ("▁", "a", "▁a"):
+        proto.pieces.add(piece=token, type=NORMAL)
+    (tmp_path / "tokenizer.model").write_bytes(proto.SerializeToString())
+    config = {
+        "tokenizer_class": "LlamaTokenizer",
+        "legacy": True,
+        "use_fast": True,
+        "add_prefix_space": False,
+    }
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(config), encoding="utf-8"
+    )
+
+    vocab = {piece.piece: index for index, piece in enumerate(proto.pieces)}
+    reference = Tokenizer(models.BPE(vocab, [("▁", "a")], unk_token="<unk>"))
+    reference.normalizer = normalizers.Replace(" ", "▁")
+    reference.decoder = decoders.Replace("▁", " ")
+
+    actual = load(tmp_path)
+    lines = ["a", " a", "  a", ""]
+    expected = [item.ids for item in reference.encode_batch(lines)]
+    assert actual(lines)["input_ids"] == expected
+    for text, ids in zip(lines, expected, strict=True):
+        assert actual.encode(text) == ids
+        assert actual.decode(ids) == reference.decode(ids, skip_special_tokens=False)
 
 
 @pytest.mark.parametrize(

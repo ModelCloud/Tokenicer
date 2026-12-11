@@ -1297,16 +1297,10 @@ def _sentencepiece_checkpoint(
     fast = config.get("use_fast")
     legacy = config.get("legacy")
     declarations = config.get("added_tokens_decoder")
-    convert_added = (
-        legacy is False
-        and fast is not False
-        and isinstance(declarations, dict)
-        and bool(declarations)
-    )
-    convert_prefix = (
-        fast is True and legacy is True and (prefix is None or prefix is True)
-    )
-    if not (convert_added or convert_prefix):
+    has_declarations = isinstance(declarations, dict) and bool(declarations)
+    legacy_fast = legacy is True and fast is True
+    nonlegacy_fast = legacy is False and fast is not False
+    if not (legacy_fast or (nonlegacy_fast and has_declarations)):
         return SentencePieceProcessor(model_file=model_file, runtime=runtime)
 
     payload = model_file.read_bytes()
@@ -1325,9 +1319,21 @@ def _sentencepiece_checkpoint(
         and spec.escape_whitespaces
         and not proto.denormalizer_spec.precompiled_charsmap
     )
-    if compatible and convert_added:
+    legacy_added = None
+    if compatible and legacy_fast:
+        added_path = model_file.with_name("added_tokens.json")
+        if has_declarations or added_path.is_file():
+            legacy_added = (
+                _parse_json_object(added_path.read_bytes(), added_path)
+                if added_path.is_file()
+                else {}
+            )
+    if compatible and (nonlegacy_fast or legacy_added is not None):
         tokenizer = _load_fast_llama_model(
-            proto, declarations, add_prefix_space=prefix is not False
+            proto,
+            config,
+            add_prefix_space=prefix is not False,
+            legacy_added=legacy_added,
         )
         controls = {piece.piece for piece in proto.pieces if piece.type == CONTROL}
         trainer = proto.trainer_spec
@@ -1339,10 +1345,10 @@ def _sentencepiece_checkpoint(
             if piece in controls:
                 config.setdefault(field, piece)
         return tokenizer
-    if compatible and convert_prefix and not spec.add_dummy_prefix:
-        # The legacy fast Llama converter prepends ▁ and then replaces spaces
-        # with ▁. A dummy prefix is equivalent for this model's normalizer.
-        spec.add_dummy_prefix = True
+    if compatible and legacy_fast and spec.add_dummy_prefix != (prefix is not False):
+        # This model uses identity normalization and escapes spaces, so its
+        # dummy prefix implements the fast checkpoint's prefix override.
+        spec.add_dummy_prefix = prefix is not False
         payload = proto.SerializeToString()
     return SentencePieceProcessor(model_proto=payload, runtime=runtime)
 

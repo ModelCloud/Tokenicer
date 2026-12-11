@@ -158,12 +158,11 @@ current messages, configuration, and keyword arguments.
   merge list can remap the model IDs by piece name. A graph with a different
   vocabulary uses its own serialized pipeline. Saved Metaspace graphs use
   their declared normalization and decoding.
-  A model-only Llama checkpoint that explicitly requests legacy fast
-  tokenization uses the corresponding leading metaspace on compatible
-  identity-normalized BPE models. When a compatible model-only checkpoint
-  selects non-legacy fast Llama tokenization and declares added-token IDs,
-  the loader rebuilds the fast Llama pipeline, including its Metaspace
-  pre-tokenizer, matching flags, and byte fallback decoder.
+  Compatible model-only fast Llama checkpoints respect `add_prefix_space`
+  in legacy and non-legacy modes. With added-token metadata, the loader
+  rebuilds the fast pipeline and keeps its declared IDs, matching flags,
+  and byte fallback decoder. Legacy fast checkpoints can also declare IDs
+  in `added_tokens.json`.
 - `TemplateProcessing`, `BertProcessing`, and `RobertaProcessing`
   post-processors, including
   `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`. A template

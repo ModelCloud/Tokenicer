@@ -211,8 +211,8 @@ def _load_wordpiece_backend(processor, *, added_tokens=None, post_processor=None
     return backend
 
 
-def _load_fast_llama_model(proto, declarations, *, add_prefix_space):
-    """Reconstruct the legacy-disabled Llama fast pipeline from local files."""
+def _load_fast_llama_model(proto, config, *, add_prefix_space, legacy_added=None):
+    """Reconstruct a compatible Llama fast pipeline from local files."""
     from .engines.sentencepiece_model_pb2 import CONTROL, USER_DEFINED
 
     vocab = {piece.piece: index for index, piece in enumerate(proto.pieces)}
@@ -242,7 +242,8 @@ def _load_fast_llama_model(proto, declarations, *, add_prefix_space):
         for index, piece in enumerate(proto.pieces)
         if piece.type in (CONTROL, USER_DEFINED)
     }
-    for key, entry in declarations.items():
+    declarations = config.get("added_tokens_decoder")
+    for key, entry in (declarations if isinstance(declarations, dict) else {}).items():
         if (
             key.isascii()
             and key.isdecimal()
@@ -251,6 +252,32 @@ def _load_fast_llama_model(proto, declarations, *, add_prefix_space):
             and entry["content"]
         ):
             tokens[int(key)] = entry
+    if legacy_added is not None:
+        for token, token_id in legacy_added.items():
+            if not token or type(token_id) is not int or token_id < 0:
+                raise ValueError("Tokenicer: invalid legacy Llama added token or ID")
+            entry = tokens.setdefault(token_id, {"content": token})
+            if entry["content"] != token:
+                raise ValueError(
+                    f"Tokenicer: conflicting legacy Llama added token ID {token_id}"
+                )
+        token_ids = {entry["content"]: token_id for token_id, entry in tokens.items()}
+        special = [config.get(field) for field in _SPECIAL_TOKEN_FIELDS]
+        for field in ("additional_special_tokens", "extra_special_tokens"):
+            entries = config.get(field)
+            if isinstance(entries, dict):
+                entries = list(entries.values())
+            if isinstance(entries, list):
+                special.extend(entries)
+        for value in special:
+            entry = value if isinstance(value, dict) else {"content": value}
+            token = entry.get("content")
+            if (
+                isinstance(token, str)
+                and (token_id := token_ids.get(token, vocab.get(token))) is not None
+            ):
+                tokens[token_id] = entry | tokens.get(token_id, {}) | {"special": True}
+
     descriptors = [
         {
             "id": token_id,
@@ -290,6 +317,13 @@ def _load_fast_llama_model(proto, declarations, *, add_prefix_space):
         },
         "added_tokens": descriptors,
     }
+    if legacy_added is not None:
+        normalizers = [{"type": "Prepend", "prepend": "▁"}] if add_prefix_space else []
+        normalizers.append(
+            {"type": "Replace", "pattern": {"String": " "}, "content": "▁"}
+        )
+        graph["normalizer"] = {"type": "Sequence", "normalizers": normalizers}
+        graph["pre_tokenizer"] = None
     tokenizer = _load_serialized_graph(graph, apply_batch_defaults=False)
     for entry in descriptors:
         token = entry["content"]
