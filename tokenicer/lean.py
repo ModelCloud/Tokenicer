@@ -68,8 +68,11 @@ def _token_bytes(token: str) -> bytes:
         return token.encode("utf-8")
 
 
-def _read_json(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_bytes())
+def _parse_json_object(content: bytes, path: Path) -> dict[str, Any]:
+    value = json.loads(content)
+    if isinstance(value, dict):
+        return value
+    raise ValueError(f"Tokenicer: {path} must contain a JSON object")
 
 
 def _normalizer_chain(node: Any) -> list[Any]:
@@ -1260,7 +1263,9 @@ def load(
         if root.is_dir()
         else root.with_name("tokenizer_config.json")
     )
-    config = _read_json(config_path) if config_path.is_file() else {}
+    config = {}
+    if config_path.is_file():
+        config = _parse_json_object(config_path.read_bytes(), config_path)
     vocab_file = root / "vocab.txt" if root.is_dir() else None
     legacy_qwen = False
     if (
@@ -1292,7 +1297,7 @@ def load(
             f"Tokenicer: {path!r} is not a checkpoint directory or a tokenizer graph file"
         )
     content = graph_path.read_bytes() if graph_path.is_file() else None
-    graph = json.loads(content) if content is not None else {}
+    graph = _parse_json_object(content, graph_path) if content is not None else {}
     model = graph.get("model") or {}
     model_type = model.get("type")
     if model_type is None:
@@ -1443,7 +1448,9 @@ def load(
     if tokenizer._pad is None and not (type(pad_id) is int and pad_id >= 0):
         model_config = config_path.parent / "config.json"
         if model_config.is_file():
-            pad_id = _read_json(model_config).get("pad_token_id")
+            pad_id = _parse_json_object(model_config.read_bytes(), model_config).get(
+                "pad_token_id"
+            )
         if content is None and not (type(pad_id) is int and pad_id >= 0):
             if vocab_only_wordpiece:
                 pad_id = vocab_pad_id

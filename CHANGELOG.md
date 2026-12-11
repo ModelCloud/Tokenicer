@@ -33,6 +33,7 @@
 - Preserve iterator contents and integer index objects when native decoding falls back for special tokens.
 - Reinitialize an inherited tiktoken fallback lock in a forked child and initialize the Windows native scratch slot once.
 - Discover a checkpoint's standalone `chat_template.jinja` and accept custom filenames for serialized tokenizer graphs.
+- Report the checkpoint filename when `load()` encounters a JSON document without a top-level object.
 - Match Jinja's unary-filter and exponentiation precedence, chained comparisons, loop `else` scope, and macro arguments. Report skipped and mismatched chat benchmark cases.
 - Preserve worker-thread error details, reject duplicate emitted IDs in C ABI vocabularies, and bound thread-local scratch and segmented batch storage.
 - Speed Han scanning and avoid quadratic generic matching when PCRE2 JIT is unavailable.
