@@ -503,18 +503,40 @@ class LeanTokenizer:
         self._post_processor = post_processor
         self._special_ids = set(special_ids or ())
         self.runtime = runtime
-        self._bos = self._token_id(config.get("bos_token"))
-        self._eos = self._token_id(config.get("eos_token"))
-        self._pad = self._token_id(config.get("pad_token"))
+        self._bos = self._token_id("bos_token")
+        self._eos = self._token_id("eos_token")
+        self._pad = self._token_id("pad_token")
         self._add_bos = bool(config.get("add_bos_token", False))
         self._add_eos = bool(config.get("add_eos_token", False))
         self._special = set(getattr(backend, "special_tokens_set", set()))
 
-    @staticmethod
-    def _token_id(value: Any) -> int | None:
-        if isinstance(value, dict):
-            value = value.get("content")
-        return int(value) if isinstance(value, int) else None
+    def _token_id(self, field: str) -> int | None:
+        token_id = self.config.get(f"{field}_id")
+        if type(token_id) is int and token_id >= 0:
+            return token_id
+        token = _token_content(self.config.get(field))
+        if type(token) is int and token >= 0:
+            return token
+        if not isinstance(token, str) or not token:
+            return None
+
+        backend = self._backend
+        if isinstance(backend, WordPieceProcessor):
+            return backend.special_tokens.get(token, backend.vocab.get(token))
+        if isinstance(backend, Encoding):
+            if token in backend._special_tokens:
+                return backend._special_tokens[token]
+            try:
+                return backend.encode_single_token(_token_bytes(token))
+            except KeyError:
+                return None
+        remapped = isinstance(backend, _RemappedSentencePiece)
+        processor = backend.backend if remapped else backend
+        if isinstance(processor, SentencePieceProcessor):
+            token_id = processor.piece_to_id(token)
+            if processor.id_to_piece(token_id) == token:
+                return backend.to_json.get(token_id, token_id) if remapped else token_id
+        return None
 
     def _normalize(self, text: str) -> str:
         return _apply_normalizer(text, self._normalizer) if self._normalizer else text
@@ -572,7 +594,10 @@ class LeanTokenizer:
         if truncation and max_length is not None:
             rows = [row[:max_length] for row in rows]
         if padding:
-            width = max((len(row) for row in rows), default=0)
+            if padding == "max_length" and max_length is not None:
+                width = max_length
+            else:
+                width = max((len(row) for row in rows), default=0)
             pad_id = self._pad if self._pad is not None else 0
             masks = [[1] * len(row) + [0] * (width - len(row)) for row in rows]
             rows = [row + [pad_id] * (width - len(row)) for row in rows]

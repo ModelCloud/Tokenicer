@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from tokenizers import Tokenizer, models, normalizers, pre_tokenizers
 
 from tokenicer.lean import load
 
@@ -110,6 +111,54 @@ def test_lean_load_wordpiece_checkpoint(tmp_path):
     assert tokenizer.encode("Hello world!", special_tokens=False) == [4, 5, 7]
     assert tokenizer.encode("playing") == [2, 8, 6, 3]
     assert tokenizer.decode([2, 4, 5, 7, 3]) == "hello world!"
+
+
+@pytest.mark.parametrize(
+    ("config", "pad_id", "width"),
+    [
+        ({"pad_token": "[PAD]", "pad_token_id": 3}, 3, None),
+        ({"pad_token": "[PAD]"}, 3, None),
+        ({"pad_token": {"content": "[PAD]"}, "pad_token_id": None}, 3, None),
+        ({"pad_token_id": 0}, 0, None),
+        ({"pad_token": 3}, 3, None),
+        ({"pad_token": "[PAD]"}, 3, 5),
+        ({"pad_token": "[PAD]"}, 3, 1),
+    ],
+)
+def test_lean_padding_matches_saved_wordpiece_graph(tmp_path, config, pad_id, width):
+    vocab = {"[UNK]": 0, "Hello": 1, "hi": 2, "[PAD]": 3}
+    reference = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
+    reference.normalizer = normalizers.BertNormalizer()
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps(config))
+    texts = ["hi", "hi hi"]
+    reference.enable_padding(pad_id=pad_id, length=width)
+    expected = reference.encode_batch(texts)
+    result = load(tmp_path)(
+        texts, padding="max_length" if width else True, max_length=width
+    )
+    assert result["input_ids"] == [item.ids for item in expected]
+    assert result["attention_mask"] == [item.attention_mask for item in expected]
+
+
+def test_lean_resolves_named_bpe_boundary_tokens(tmp_path, monkeypatch):
+    monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
+    _write_checkpoint(tmp_path)
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "bos_token_id": 4,
+                "eos_token": {"content": "<|end|>"},
+                "add_bos_token": True,
+                "add_eos_token": True,
+            }
+        )
+    )
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode("ab") == [4, 2, 5]
+    assert tokenizer.encode("ab", special_tokens=False) == [2]
+    assert tokenizer.decode([4, 2, 5], skip_special_tokens=True) == "ab"
 
 
 @pytest.mark.parametrize(
