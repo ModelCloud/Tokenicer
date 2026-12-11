@@ -172,6 +172,12 @@ acquires the thread cache once per call instead of once per piece, and
 one- and two-byte pieces are emitted straight from the direct rank tables
 without touching the cache at all.
 
+The separate Python and Cython fallback cache holds up to 16,384 pieces per
+encoding. It admits matches of at most 64 characters that emit at most 64 IDs.
+Larger matches are encoded without caching. Fallback merging keeps emitted IDs
+distinct from merge priorities, including when priorities tie or exceed the
+signed 32-bit range.
+
 ### Class tables and fused scan
 
 Each encoder using the fast scanner caches non-ASCII properties in 32,768

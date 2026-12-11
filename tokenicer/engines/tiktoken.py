@@ -39,7 +39,7 @@ def byte_pair_encode(
     return kernels(engine_config).byte_pair_encode(piece, ranks)
 
 
-_CACHE_LIMIT = 1 << 18
+_CACHE_LIMIT = 1 << 14
 _INTERPRETED_SCAN_LIMIT = 4096
 _CLASS_INTERSECTION = pcre.compile(r"\[(.*?)&&\[\^(.*?)\]\]", pcre.DOTALL)
 
@@ -321,10 +321,17 @@ class Encoding:
             dict(mergeable_ranks) if token_ids is None else dict(token_ids)
         )
         self._id_by_rank = None
+        self._fallback_ids = None
         if self._token_ids != mergeable_ranks:
-            self._id_by_rank = {
+            by_rank = {
                 rank: self._token_ids[token] for token, rank in mergeable_ranks.items()
             }
+            if len(by_rank) == len(mergeable_ranks):
+                self._id_by_rank = by_rank
+            else:
+                self._fallback_ids = {
+                    token: self._token_ids[token] for token in mergeable_ranks
+                }
         self._engine_config = engine_config
         self._runtime = runtime
         self._mergeable_ranks = mergeable_ranks
@@ -409,7 +416,12 @@ class Encoding:
             if self._backend is not None:
                 return
             backend = kernels(self._engine_config)
-            merge = backend.bind_byte_pair_encoder(self._mergeable_ranks)
+            if self._fallback_ids is None:
+                merge = backend.bind_byte_pair_encoder(self._mergeable_ranks)
+            else:
+                merge = backend.bind_byte_pair_encoder(
+                    self._mergeable_ranks, output_ids=self._fallback_ids
+                )
             append_matches = backend.append_matches
             decode_bytes = backend.decode_token_bytes
             self._merge = merge
@@ -471,6 +483,7 @@ class Encoding:
                 self._merge,
                 self._cache_lock,
                 _CACHE_LIMIT,
+                self._fallback_ids,
             )
         except pcre.PcreError as error:
             if self._native_encoder is None:
