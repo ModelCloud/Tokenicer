@@ -152,6 +152,38 @@ def test_decode_skips_configured_additional_special_tokens(tmp_path):
     assert tokenizer.decode(ids, skip_special_tokens=True) == reference.decode(ids)
 
 
+@pytest.mark.parametrize("hashable", [False, True])
+@pytest.mark.parametrize("serialized", [False, True])
+def test_decode_skips_index_protocol_special_ids(tmp_path, hashable, serialized):
+    class IndexOnly:
+        __hash__ = object.__hash__ if hashable else None
+
+        def __init__(self, value):
+            self.value = value
+
+        def __index__(self):
+            return self.value
+
+    if serialized:
+        reference = Tokenizer(models.WordLevel({"[UNK]": 0, "a": 1}, unk_token="[UNK]"))
+    else:
+        vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+        reference = Tokenizer(models.BPE(vocab, []))
+        reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+            add_prefix_space=False, use_regex=False
+        )
+        reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens(["<extra>"])
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+    ids = [IndexOnly(reference.token_to_id(piece)) for piece in ("a", "<extra>")]
+
+    assert tokenizer.decode(ids) == reference.decode(ids, skip_special_tokens=False)
+    assert tokenizer.decode(iter(ids), skip_special_tokens=True) == reference.decode(
+        ids
+    )
+
+
 @pytest.mark.parametrize("pad_source", ["inferred", "model", "tokenizer"])
 def test_vocab_only_wordpiece_padding_precedence(tmp_path, pad_source):
     vocab = tmp_path / "vocab.txt"
