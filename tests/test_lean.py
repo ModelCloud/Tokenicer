@@ -2227,6 +2227,85 @@ def test_legacy_bpe_and_sentencepiece_asset_selection(
     assert load(tmp_path).encode("a") == expected
 
 
+@pytest.mark.parametrize("literal_id", [501, 507])
+def test_saved_bytelevel_bpe_keeps_vocabulary_ids_with_the_same_bytes(
+    tmp_path, literal_id
+):
+    from tokenicer.lean import _bytes_to_unicode
+
+    alphabet = _bytes_to_unicode()
+    text = "猫"
+    piece = "".join(alphabet[byte] for byte in text.encode())
+    vocab = {char: byte * 2 for byte, char in alphabet.items()}
+    vocab.update({text: literal_id, piece[:2]: 503, piece: 505})
+    reference = Tokenizer(
+        models.BPE(vocab, [(piece[0], piece[1]), (piece[:2], piece[2])])
+    )
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    assert tokenizer.encode(text) == reference.encode(text).ids
+    for ids in ([literal_id], [505], [literal_id, 505]):
+        assert tokenizer.decode(ids) == reference.decode(ids)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_saved_bytelevel_bpe_decode_skips_gaps(tmp_path, monkeypatch, fallback):
+    from tokenicer.engines.tiktoken import Encoding
+    from tokenicer.lean import _bytes_to_unicode
+
+    if fallback:
+        monkeypatch.setattr("tokenicer.engines.tiktoken.native", lambda config: None)
+    vocab = {char: byte * 2 + 1 for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens(["<pad>"])
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    assert isinstance(tokenizer._backend, Encoding)
+    pad_id = reference.token_to_id("<pad>")
+    for row in ([391, 6, 339], [2, 4], [pad_id, 391, 6, 339, 2]):
+        for skip in (False, True):
+            expected = reference.decode(row, skip_special_tokens=skip)
+            assert tokenizer.decode(row, skip_special_tokens=skip) == expected
+            assert tokenizer.decode(iter(row), skip_special_tokens=skip) == expected
+    with pytest.raises(KeyError):
+        tokenizer._backend.decode([6])
+
+
+def test_saved_bytelevel_bpe_decodes_added_token_that_shares_model_id(tmp_path):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte * 2 for byte, char in _bytes_to_unicode().items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens(["<pad>"])
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    reference = Tokenizer.from_file(str(path))
+    tokenizer = load(path)
+
+    added_id = reference.token_to_id("<pad>")
+    assert added_id in vocab.values()
+    assert tokenizer.encode("<pad>") == reference.encode("<pad>").ids
+    for skip in (False, True):
+        ids = [vocab["a"], added_id, vocab["b"]]
+        assert tokenizer.decode(ids, skip_special_tokens=skip) == reference.decode(
+            ids, skip_special_tokens=skip
+        )
+
+
 @pytest.mark.parametrize("special", ["<Ġx>", "<é>", "<你好>", "<s>"])
 def test_saved_bytelevel_bpe_decodes_added_special_pieces(tmp_path, special):
     from tokenicer.lean import _BYTE_ENCODER

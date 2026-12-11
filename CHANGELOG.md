@@ -8,6 +8,7 @@
 - Pin Release preflights to a verified commit, serialize PyPI upload runs, and document the dependencies installed with Tokenicer.
 
 - Preserve saved BPE decoder and added-token behavior, including ByteLevel special tokens and decoder-free graphs.
+- Preserve BPE vocabulary and added-token identities when IDs or decoded bytes coincide, and skip unmapped IDs in versioned checkpoint decode.
 - Preserve saved BPE Split token boundaries when a delimiter regex can match empty text.
 - Match raw added specials before normalized specials in saved BPE graphs.
 - Validate the truncation budget for empty batches and honor the saved `only_second` strategy for single inputs.
