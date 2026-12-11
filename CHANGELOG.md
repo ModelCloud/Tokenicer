@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
 - Normalize sdist archives when SOURCE_DATE_EPOCH is set and use the checkout commit timestamp for release builds.
 
