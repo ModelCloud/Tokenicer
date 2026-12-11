@@ -98,6 +98,11 @@ calling thread also claims items, so small batches never pay for wake-ups and
 repeated batches never create threads. The pool grows only when a caller asks
 for a larger fan-out than it has seen before.
 
+On Windows, native batches submit work to the system thread pool. The caller
+also processes documents, and the total participating workers cannot exceed
+the requested width. The native piece cache initializes its thread-local key
+once before any request can publish a cache.
+
 ### Performance
 
 The tables and charts in this document retain the original benchmark runs.
@@ -156,10 +161,10 @@ ID and is used when that maximum is below 1,048,576. The encoder releases
 its cached references on destruction. Returned lists hold their own references
 and can outlive the encoder.
 
-On Windows, native batches submit work to the system thread pool. The caller
-also processes documents, and the total participating workers cannot exceed
-the requested width. The native piece cache initializes its thread-local key
-once before any request can publish a cache.
+On systems using the interpreted regex fallback for long generic inputs, a
+mixed batch still uses native batching for runs of short rows. Automatic
+Python worker selection on Linux reads topology only until it reaches the
+eight-core cap, using the process affinity for the current request.
 
 ### Adaptive piece cache
 

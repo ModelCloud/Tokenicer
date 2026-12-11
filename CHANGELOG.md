@@ -4,6 +4,7 @@
 
 - Include standalone checkpoint chat templates in benchmarks and Jinja parity tests, and explain BPE benchmark checkpoint requirements.
 - Require CPython 3.10 or newer at import.
+- Remove the unused Moses and RoFormer installation extras.
 
 - Keep segmented encoding parallel beyond 1 MiB with compact match metadata and one shared output buffer.
 - Use exact whole-piece vocabulary matches in native rank-based BPE, including segmented batches.
@@ -28,8 +29,9 @@
 - Expose `tokenicer.chat_template.parse(source)` for static template inspection and `renderer_fingerprint()` for cache keys. Fix `lstrip_blocks` stripping a space before a mid-line block tag.
 - Resolve configured special token IDs from explicit IDs or checkpoint token names. Honor `max_length` when the lean batch call uses `padding="max_length"`.
 - Honor checkpoint padding and truncation sides when batching, with truncation applied before boundary tokens are inserted.
-- Run Windows native batches in the system thread pool and initialize their thread-local piece cache key once.
+- Keep short rows in native batches when another row needs generic fallback, and stop reading Linux CPU topology once the automatic worker cap is reached.
 - Honor the batch thread limit even after a wider batch warms the native pool. Automatic native BPE fan-out stays within the default physical-core budget of up to eight threads.
+- Run Windows native batches in the system thread pool and initialize their thread-local piece cache key once.
 
 - Render checkpoint chat templates with Tokenicer's own engine (`tokenicer.chat_template`) instead of delegating to DataShoal or requiring Jinja2. It implements the Jinja2 subset the model families use, restricts attribute access to mapping keys, `loop`, and a method whitelist, and never calls a callable supplied in the context. 115 of 116 distinct templates in the local corpus render byte-for-byte identically to Jinja2; the last is an `{% include %}` stub that Jinja2 cannot render either. Compilation is ~10x faster than Jinja2 (including its compiled optimizer) and rendering is ~1.4x faster on the corpus, because the engine specializes constant keys/comparisons, `and`/`or`, `is defined`, and left-associative string concatenation, and validates context lazily at the access points. **Breaking:** remove the `chat` extra; Jinja2 is no longer a dependency and there is no fallback. A template outside the subset raises `Unsupported`.
 - Supply configured special tokens when rendering checkpoint chat templates, resolve relative template files from the checkpoint, and preserve caller options in `render_chat()`.

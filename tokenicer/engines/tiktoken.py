@@ -19,6 +19,7 @@ from array import array
 from collections.abc import Collection, Sequence
 from collections.abc import Set as AbstractSet
 from functools import lru_cache
+from itertools import groupby
 from threading import Lock
 from typing import NamedTuple
 from urllib.request import urlopen
@@ -514,26 +515,7 @@ class Encoding:
             raise ValueError("threads must be >= 0; use 0 for the optimal default")
         return threads
 
-    def encode_ordinary_batch(
-        self, text: list[str], *, threads: int | None = None
-    ) -> list[list[int]]:
-        threads = self._threads(threads)
-        if (
-            self._native_encoder is not None
-            and not self._split_gaps
-            and (
-                self._native_scan_is_linear
-                or all(
-                    isinstance(row, str) and len(row) < _INTERPRETED_SCAN_LIMIT
-                    for row in text
-                )
-            )
-        ):
-            try:
-                return self._native_encoder.encode_batch(text, threads)
-            except UnicodeEncodeError:
-                # Apply the scalar path's surrogate repair to this batch.
-                pass
+    def _ordinary_batch_fallback(self, text: list[str], threads: int) -> list[list[int]]:
         return map_batch(
             self.encode_ordinary,
             text,
@@ -541,6 +523,38 @@ class Encoding:
             auto_parallel=False,
             optimal=self._default_threads,
         )
+
+    def _ordinary_batch_native(self, text: list[str], threads: int) -> list[list[int]]:
+        try:
+            return self._native_encoder.encode_batch(text, threads)
+        except UnicodeEncodeError:
+            # Apply the scalar path's surrogate repair to this batch.
+            return self._ordinary_batch_fallback(text, threads)
+
+    def encode_ordinary_batch(
+        self, text: list[str], *, threads: int | None = None
+    ) -> list[list[int]]:
+        threads = self._threads(threads)
+        if self._native_encoder is None or self._split_gaps:
+            return self._ordinary_batch_fallback(text, threads)
+        if self._native_scan_is_linear:
+            return self._ordinary_batch_native(text, threads)
+
+        def short_row(row):
+            return isinstance(row, str) and len(row) < _INTERPRETED_SCAN_LIMIT
+
+        if all(map(short_row, text)):
+            return self._ordinary_batch_native(text, threads)
+
+        # Process runs in order so a long row only affects its own fallback.
+        output = []
+        for use_native, group in groupby(text, short_row):
+            rows = list(group)
+            encode = (
+                self._ordinary_batch_native if use_native else self._ordinary_batch_fallback
+            )
+            output.extend(encode(rows, threads))
+        return output
 
     def encode_batch(
         self,
