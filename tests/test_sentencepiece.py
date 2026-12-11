@@ -32,3 +32,33 @@ def test_metadata_methods_check_piece_id_bounds(jit, name, expected):
     for index in (-1, processor.GetPieceSize()):
         with pytest.raises(IndexError):
             method(index)
+
+
+def test_linux_default_threads_stops_at_physical_core_cap(monkeypatch):
+    from io import StringIO
+
+    from tokenicer.engines import config
+
+    opened = []
+
+    def read_siblings(path, *, encoding):
+        cpu = int(path.split("/")[5][3:])
+        opened.append(cpu)
+        # Every adjacent pair represents one physical core.
+        first = cpu - cpu % 2
+        return StringIO(f"{first}-{first + 1}")
+
+    monkeypatch.setattr(config.sys, "platform", "linux")
+    monkeypatch.setattr(
+        config.os, "sched_getaffinity", lambda _: set(range(128)), raising=False
+    )
+    monkeypatch.setattr(config.os, "cpu_count", lambda: 128)
+    monkeypatch.setattr(config, "open", read_siblings, raising=False)
+
+    assert config.default_threads() == 8
+    assert opened == list(range(15))
+
+    opened.clear()
+    monkeypatch.setattr(config.os, "sched_getaffinity", lambda _: {10, 11, 12})
+    assert config.default_threads() == 2
+    assert opened == [10, 11, 12]

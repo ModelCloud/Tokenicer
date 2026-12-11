@@ -5,6 +5,9 @@ import sys
 from dataclasses import dataclass
 
 
+_THREAD_CAP = 8
+
+
 @dataclass(frozen=True)
 class EngineConfig:
     """Execution options for a Tokenicer engine."""
@@ -45,6 +48,7 @@ def _physical_cores() -> int:
         except (AttributeError, OSError):
             allowed = list(range(logical))
         keys = set()
+        cap = min(logical, _THREAD_CAP)
         for cpu in allowed:
             try:
                 with open(
@@ -55,6 +59,8 @@ def _physical_cores() -> int:
                 keys.add(int(first))
             except (OSError, ValueError):
                 keys.add(cpu)
+            if len(keys) >= cap:
+                break
         if keys:
             return min(len(keys), logical)
     return logical
@@ -66,4 +72,4 @@ def default_threads() -> int:
     Physical cores, not SMT siblings, with a small cap: beyond that the
     per-item regex and merge work is smaller than the scheduling overhead.
     """
-    return max(1, min(_physical_cores(), 8))
+    return max(1, min(_physical_cores(), _THREAD_CAP))
