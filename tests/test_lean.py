@@ -2556,6 +2556,73 @@ def test_bpe_ordinary_added_tokens_match_serialized_graph(tmp_path):
     assert batch["attention_mask"] == [row.attention_mask for row in expected]
 
 
+@pytest.mark.parametrize(
+    ("alias_id", "serialized"), [(None, False), (5, False), (5, True)]
+)
+def test_vocab_only_bert_chat_uses_effective_boundary_names(
+    tmp_path, alias_id, serialized
+):
+    from tokenicer import render_chat
+
+    (tmp_path / "vocab.txt").write_text(
+        "[PAD]\n[UNK]\n[CLS]\n[SEP]\na\n[OPEN]\n", encoding="utf-8"
+    )
+    if alias_id is not None:
+        config = {"cls_token": "[CLS]", "cls_token_id": alias_id}
+        if serialized:
+            config["added_tokens_decoder"] = {
+                "5": {"content": "[OPEN]", "special": True, "single_word": True}
+            }
+        (tmp_path / "tokenizer_config.json").write_text(
+            json.dumps(config), encoding="utf-8"
+        )
+    (tmp_path / "chat_template.jinja").write_text(
+        "{{ cls_token }}{{ messages[0].content }}{{ sep_token }}",
+        encoding="utf-8",
+    )
+
+    tokenizer = load(tmp_path)
+    expected = "[OPEN]" if alias_id is not None else "[CLS]"
+    messages = [{"role": "user", "content": "hello 世界"}]
+    assert tokenizer.encode("a") == [alias_id if alias_id is not None else 2, 4, 3]
+    assert tokenizer.apply_chat_template(messages) == f"{expected}hello 世界[SEP]"
+    assert render_chat(tokenizer, messages) == f"{expected}hello 世界[SEP]"
+    assert render_chat(tokenizer, messages, cls_token="{") == "{hello 世界[SEP]"
+
+
+def test_raw_sentencepiece_chat_uses_model_boundary_names(tmp_path):
+    from tokenicer import render_chat
+    from tokenicer.engines.sentencepiece_model_pb2 import (
+        CONTROL,
+        NORMAL,
+        UNKNOWN,
+        ModelProto,
+    )
+
+    proto = ModelProto()
+    proto.trainer_spec.bos_piece = "<begin>"
+    proto.trainer_spec.eos_piece = "<end>"
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    proto.pieces.add(piece="<begin>", type=CONTROL)
+    proto.pieces.add(piece="<end>", type=CONTROL)
+    proto.pieces.add(piece="▁", type=NORMAL)
+    proto.pieces.add(piece="a", type=NORMAL)
+    (tmp_path / "tokenizer.model").write_bytes(proto.SerializeToString())
+    (tmp_path / "tokenizer_config.json").write_text(
+        '{"add_bos_token": true, "add_eos_token": true}', encoding="utf-8"
+    )
+    (tmp_path / "chat_template.jinja").write_text(
+        "{{ bos_token }}{{ messages[0].content }}{{ eos_token }}", encoding="utf-8"
+    )
+
+    tokenizer = load(tmp_path)
+    messages = [{"role": "user", "content": "  héllo 世界"}]
+    assert tokenizer.encode("a") == [1, 3, 4, 2]
+    assert tokenizer.apply_chat_template(messages) == "<begin>  héllo 世界<end>"
+    assert render_chat(tokenizer, messages) == "<begin>  héllo 世界<end>"
+    assert render_chat(tokenizer, messages, eos_token="!") == "<begin>  héllo 世界!"
+
+
 @pytest.mark.parametrize("source_in_file", [False, True])
 def test_render_chat_uses_supplied_compiler_for_local_checkpoint(tmp_path, source_in_file):
     from tokenicer import render_chat

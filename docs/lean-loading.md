@@ -92,8 +92,10 @@ Serialized graphs also support a UTF-8, UTF-16, or UTF-32 byte-order mark.
 For chat templates, `tokenizer_config.json` can provide inline Jinja source or
 a path to a `.jinja` file. Relative paths resolve from the checkpoint directory.
 `apply_chat_template()` makes configured special-token strings such as
-`bos_token` and `eos_token` available to the template. Explicit keyword
-arguments override those values.
+`bos_token` and `eos_token` available to the template. Raw SentencePiece
+checkpoints also supply their resolved BOS and EOS spellings, and
+vocabulary-only BERT checkpoints supply their resolved CLS and SEP
+spellings. Explicit keyword arguments override those values.
 
 A configured `.jinja` filename must resolve to a local file. A missing file
 raises `FileNotFoundError`.

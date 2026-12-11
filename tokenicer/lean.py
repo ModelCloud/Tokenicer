@@ -835,7 +835,7 @@ def _read_legacy_wordpiece_metadata(vocab_path: Path, config: dict[str, Any]) ->
 def _wordpiece_from_vocab(
     vocab_path: Path,
     config: dict[str, Any],
-) -> tuple[WordPieceProcessor | _SerializedTokenizer, int | None]:
+) -> tuple[WordPieceProcessor | _SerializedTokenizer, int | None, dict[str, str]]:
     if "added_tokens_decoder" not in config:
         _read_legacy_wordpiece_metadata(vocab_path, config)
     with vocab_path.open(encoding="utf-8", newline="\n") as rows:
@@ -978,11 +978,17 @@ def _wordpiece_from_vocab(
         post_processor=_post_processor({"post_processor": boundaries}, vocab),
     )
     pad_id = special.get(_BERT_PAD_TOKEN)
+    roles = {
+        field: token
+        for field, token in (("cls_token", cls), ("sep_token", sep))
+        if isinstance(token, str) and token in special
+    }
     if needs_serialized:
-        return _load_wordpiece_backend(
+        backend = _load_wordpiece_backend(
             processor, added_tokens=added_tokens, post_processor=boundaries
-        ), pad_id
-    return processor, pad_id
+        )
+        return backend, pad_id, roles
+    return processor, pad_id, roles
 
 
 def _token_content(value: Any) -> Any:
@@ -996,6 +1002,7 @@ class LeanTokenizer:
     _graph_padding_length: int | None = None
     _graph_truncate_second_only = False
     _graph_truncation_length: int | None = None
+    _inferred_chat_roles: dict[str, str] | None = None
     _skip_unknown_bpe_ids = False
 
     def __init__(
@@ -1308,11 +1315,14 @@ class LeanTokenizer:
         return _checkpoint_source(self._chat_template_name(), self._checkpoint_dir)
 
     def _chat_template_variables(self) -> dict[str, str]:
-        return {
+        variables = {
             field: content
             for field in _SPECIAL_TOKEN_FIELDS
             if isinstance(content := _token_content(self.config.get(field)), str)
         }
+        if self._inferred_chat_roles:
+            variables.update(self._inferred_chat_roles)
+        return variables
 
     def apply_chat_template(self, messages: Iterable[dict[str, Any]], **kwargs) -> str:
         from .chat_asset import _checkpoint_template
@@ -1483,6 +1493,7 @@ def load(
     special_ids = _special_tokens(graph, config).values()
     vocab_only_wordpiece = False
     vocab_pad_id = None
+    wordpiece_roles = None
     processor_type = (graph.get("post_processor") or {}).get("type")
     if processor_type == "Sequence":
         backend = _load_serialized_content(graph, content)
@@ -1546,7 +1557,9 @@ def load(
         normalizer = None
     elif content is None and vocab_file is not None:
         vocab_only_wordpiece = True
-        backend, vocab_pad_id = _wordpiece_from_vocab(vocab_file, config)
+        backend, vocab_pad_id, wordpiece_roles = _wordpiece_from_vocab(
+            vocab_file, config
+        )
         if isinstance(backend, WordPieceProcessor):
             special_ids = backend.special_tokens.values()
         normalizer = None
@@ -1585,6 +1598,18 @@ def load(
         special_ids=special_ids,
     )
     tokenizer._serialized_post_processor = serialized_post_processor
+    if isinstance(backend, SentencePieceProcessor):
+        size = backend.GetPieceSize()
+        tokenizer._inferred_chat_roles = {
+            field: backend.IdToPiece(token_id)
+            for field, token_id in (
+                ("bos_token", tokenizer._bos),
+                ("eos_token", tokenizer._eos),
+            )
+            if token_id is not None and 0 <= token_id < size
+        }
+    elif wordpiece_roles:
+        tokenizer._inferred_chat_roles = wordpiece_roles
     if content is not None and "version" in graph:
         tokenizer._skip_unknown_bpe_ids = isinstance(backend, Encoding)
         standalone_split = (
