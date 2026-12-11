@@ -19,6 +19,7 @@
 - Match Jinja `join`, loop metadata, macro defaults, and namespace truthiness in chat templates.
 - Match Jinja rounding, iterable filters, type tests, namespace initialization, and chat loop validation.
 - Match Jinja tuple expressions, operator precedence, lazy addition, implicit macro callers, and title casing.
+- Match Jinja Unicode indentation and replacement values. Preserve local compiler context, fall back on unsupported templates, and force text mode for external formatters.
 - Validate single-token input types, accept integer index objects when decoding token bytes, and round-trip configured special IDs outside the native 32-bit range.
 - Invalidate cached native and Cython builds when `PATH` resolves a different compiler or linker.
 - Resolve relative JIT tool paths from the caller's working directory and include macOS toolchain settings and executable updates in build cache keys.

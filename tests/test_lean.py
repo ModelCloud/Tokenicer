@@ -2509,3 +2509,64 @@ def test_model_only_fast_llama_normalization(
     assert [tokenizer.encode(text) for text in texts] == expected
     assert tokenizer(texts)["input_ids"] == expected
     assert model.read_bytes() == raw
+
+
+@pytest.mark.parametrize("conversation_type", [list, tuple])
+def test_chat_explicit_compiler_preserves_local_context_defaults(
+    tmp_path, conversation_type
+):
+    from tokenicer import render_chat
+    from tokenicer.chat_template import Template
+
+    _write_checkpoint(tmp_path)
+    path = tmp_path / "chat_template.jinja"
+    path.write_text(
+        "{{ tools|default('missing') }}:{{ documents|default('missing') }}:{{ messages }}"
+    )
+    tokenizer = load(tmp_path)
+    messages = conversation_type([{"role": "user", "content": "hi"}])
+    expected = "None:None:[{'role': 'user', 'content': 'hi'}]"
+    assert render_chat(tokenizer, messages) == expected
+    assert render_chat(tokenizer, messages, compile=Template) == expected
+
+
+@pytest.mark.parametrize("phase", ["compile", "render"])
+def test_chat_explicit_compiler_can_decline_with_unsupported(phase):
+    from tokenicer import render_chat
+    from tokenicer.chat_template import Unsupported
+
+    class ExternalTokenizer:
+        chat_template = "{{ messages[0].content }}"
+
+        def apply_chat_template(self, messages, *, tokenize=True):
+            assert not tokenize
+            return messages[0]["content"]
+
+    class Compiled:
+        def render(self, **context):
+            raise Unsupported("fixture does not support the render")
+
+    def compile_template(source):
+        if phase == "compile":
+            raise Unsupported("fixture does not support the template")
+        return Compiled()
+
+    messages = [{"role": "user", "content": "hi"}]
+    assert render_chat(ExternalTokenizer(), messages, compile=compile_template) == "hi"
+
+
+def test_chat_text_helpers_force_text_mode_on_external_tokenizers():
+    from tokenicer import encode_chat, render_chat
+
+    class ExternalTokenizer:
+        def apply_chat_template(self, messages, *, tokenize=True):
+            return [1] if tokenize else messages[0]["content"]
+
+        def encode(self, text, *, add_special_tokens=True):
+            assert isinstance(text, str)
+            return [1]
+
+    messages = [{"role": "user", "content": "hi"}]
+    tokenizer = ExternalTokenizer()
+    assert render_chat(tokenizer, messages, tokenize=True) == "hi"
+    assert encode_chat(tokenizer, messages, tokenize=True) == [1]

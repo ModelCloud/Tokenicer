@@ -8,6 +8,9 @@ from inspect import Parameter, signature
 
 import pcre
 
+from .chat_template import Unsupported
+
+
 _LOOKUP = pcre.compile(r"\.\s*([A-Za-z_][A-Za-z_0-9]*)")
 _PLAIN_FIELDS = {"role", "content", "index", "index0", "first", "last", "length"}
 _RESERVED = pcre.compile(
@@ -18,7 +21,7 @@ _RESERVED = pcre.compile(
 def _try_compile(compiler, source):
     try:
         return compiler(source)
-    except ValueError:
+    except (Unsupported, ValueError):
         return None
 
 
@@ -57,14 +60,22 @@ def _plain_text(tokenizer, conversation, compiler, options):
         template = _compile(compiler, source)
     if template is None:
         return None
-    context = tokenizer._chat_template_variables() if load_source is not None else {}
+    if load_source is not None:
+        context = {
+            "tools": None,
+            "documents": None,
+            **tokenizer._chat_template_variables(),
+        }
+        conversation = list(conversation)
+    else:
+        context = {}
     try:
         return template.render(
             messages=conversation,
             add_generation_prompt=options.get("add_generation_prompt", False),
             **context,
         )
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, Unsupported, ValueError):
         return None
 
 
@@ -97,7 +108,7 @@ def render_chat(tokenizer, conversation, *, compile=None, **options):
     if getattr(tokenizer, "_chat_template_source", None) is None and _accepts_keyword(
         apply, "tokenize"
     ):
-        options.setdefault("tokenize", False)
+        options["tokenize"] = False
     return apply(conversation, **options)
 
 

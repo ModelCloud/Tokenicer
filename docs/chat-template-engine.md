@@ -38,7 +38,9 @@ auditable renderer with a hard boundary:
 | whitespace control | opening `+` and `-`, closing `-`, closing `+` for blocks and comments, `trim_blocks`, `lstrip_blocks` |
 
 Quoted strings support Jinja escape sequences, including hexadecimal, octal,
-and Unicode character escapes.
+and Unicode character escapes. With `lstrip_blocks`, leading Unicode
+whitespace before a block or comment is indentation. The opening `+`
+modifier preserves it.
 
 Operators: `or`, `and`, `not`, comparisons, `in` / `not in`, `is` tests, `~`,
 `+ - * / // % **`, conditional expressions. A conditional without `else`
@@ -60,6 +62,8 @@ Filters: `tojson`, `default`, `trim`, `length`, `string`, `safe`, `upper`,
 `sum` accepts an `attribute` and a `start` value. `min` and `max` accept
 `case_sensitive` and `attribute`, and return undefined for empty input.
 `namespace` accepts a mapping followed by keyword overrides.
+`replace` converts both replacement arguments to text, including an empty
+string for undefined values. A replacement count of `none` is unlimited.
 
 Tests: `defined`, `undefined`, `none`, `string`, `number`, `integer`, `float`,
 `boolean`, `mapping`, `sequence`, `iterable`, `callable`, `true`, `false`,
@@ -105,3 +109,10 @@ outside the subset. There is no Jinja2 fallback: Jinja2 is not a dependency of
 Tokenicer.
 
 The chat benchmark and Jinja corpus test prefer a checkpoint’s standalone `chat_template.jinja` over an inline template in `tokenizer_config.json`. The corpus comparison uses Jinja2 as a test dependency.
+
+An explicit compiler passed to `render_chat` or `encode_chat` can decline a
+template by raising `Unsupported`. The helper then uses the tokenizer's own
+formatter. Explicit compilers for local checkpoints receive the same
+conversation shape, special tokens, and default `tools` and `documents`
+values as the checkpoint formatter. For an external formatter with a
+`tokenize` parameter, the helper always requests text.
