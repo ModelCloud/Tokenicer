@@ -416,6 +416,42 @@ def test_vocab_only_wordpiece_matches_legacy_added_tokens(tmp_path, modern_metad
         )
 
 
+@pytest.mark.parametrize("filename", ["tokenizer_config.json", "special_tokens_map.json"])
+def test_legacy_wordpiece_added_ids_preserve_special_matching_flags(tmp_path, filename):
+    from tokenizers import AddedToken, BertWordPieceTokenizer
+
+    vocab_file = tmp_path / "vocab.txt"
+    vocab_file.write_text(
+        "[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\nhello\n", encoding="utf-8"
+    )
+    descriptors = [
+        {"content": "[tag]", "normalized": True, "single_word": True},
+        {"content": "<mask>", "normalized": True},
+    ]
+    (tmp_path / filename).write_text(
+        json.dumps(
+            {"additional_special_tokens": descriptors[:1], "mask_token": descriptors[1]}
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "added_tokens.json").write_text(
+        json.dumps({"[tag]": 6, "<mask>": 7}), encoding="utf-8"
+    )
+    reference = BertWordPieceTokenizer(str(vocab_file))
+    reference.add_special_tokens(
+        [AddedToken(**descriptor, special=True) for descriptor in descriptors]
+    )
+    actual = load(tmp_path)
+    lines = ["hello [TAG]", "hello[tag]", "hello <MASK>", "こんにちは [TAG]"]
+    expected = [row.ids for row in reference.encode_batch(lines)]
+    assert actual(lines)["input_ids"] == expected
+    for text, ids in zip(lines, expected, strict=True):
+        assert actual.encode(text) == ids
+        assert actual.decode(ids, skip_special_tokens=True) == reference.decode(
+            ids, skip_special_tokens=True
+        )
+
+
 @pytest.mark.parametrize(
     ("filename", "metadata"),
     [

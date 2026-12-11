@@ -12,6 +12,7 @@
 - Use the graph’s saved truncation length when truncation is requested without a call-time or model limit.
 - Honor explicit WordPiece role IDs and named added-token matching flags. Apply BERT decoder cleanup before joining pieces.
 - Raise an error when WordPiece needs an unknown token missing from the vocabulary.
+- Combine legacy BERT added-token IDs with their matching flags from checkpoint metadata.
 - Match legacy fast Llama prefix handling for compatible model-only checkpoints. Resolve SentencePiece special IDs by vocabulary name and type, preserve leading whitespace during decode, and apply denormalizer settings independently.
 - Use SentencePiece model boundary IDs when requested and retain vocabulary-only BERT additional specials.
 - Match Jinja `join`, loop metadata, macro defaults, and namespace truthiness in chat templates.
