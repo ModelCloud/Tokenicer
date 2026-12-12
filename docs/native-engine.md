@@ -380,8 +380,9 @@ checkpoint's merge priorities back to its token ids.
 
 The native decoder is a straight byte-concatenation pass with the GIL
 released; it is roughly 2.7x faster than the Rust 1.0rc decoder and 8-9x
-faster than tiktoken at long-context sizes. Tokens of one to four bytes are
-copied as a single padded 32-bit word instead of a length-dependent `memcpy`.
+faster than tiktoken at long-context sizes. Tokens of up to eight bytes use a single 64-bit load and store when the
+output buffer has eight bytes available. The vocabulary blob is padded for
+the fixed-width read. The output cursor advances by the actual token length.
 
 ### Small, medium, and large
 

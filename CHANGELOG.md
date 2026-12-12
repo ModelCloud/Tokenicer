@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Speed up native BPE decode with fixed-width copies for tokens up to eight bytes.
+
 ## 0.1.3
 
 - Run the SentencePiece normalizer, BPE and unigram segmenters, and decoder in the native C engine. Remove Cython and setuptools from the runtime requirements; PyPcre 0.9.1 or newer is the only one. setuptools remains the build backend for the source distribution.

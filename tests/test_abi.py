@@ -314,6 +314,39 @@ _PROBE = textwrap.dedent(
         return result;
     }
 
+    static PyObject *probe_decode_copy_width(PyObject *self, PyObject *capsule) {
+        const TokenicerApi *api = get_api(capsule);
+        const uint8_t blob[] = "hello!";
+        const uint32_t offsets[] = {0, 6};
+        const uint32_t rank = 0, id = 0;
+        uint8_t output[9];
+        int valid = 1;
+
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        tokenicer_encoder *encoder = api->create(
+            ".", 1, blob, 6, offsets, 1, &rank, &id, NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
+            return NULL;
+        }
+        for (size_t capacity = 5; capacity <= 8; capacity++) {
+            size_t length = 0;
+            memset(output, '!', sizeof(output));
+            int rc = api->decode(encoder, &id, 1, output, capacity, &length);
+            valid &= output[capacity] == '!';
+            if (capacity < 6) {
+                valid &= rc == -3;
+            } else {
+                valid &= rc == 0 && length == 6 && memcmp(output, blob, length) == 0;
+            }
+        }
+        api->destroy(encoder);
+        return PyBool_FromLong(valid);
+    }
+
     static PyObject *probe_create_errors(PyObject *self, PyObject *capsule) {
         const TokenicerApi *api = get_api(capsule);
         const uint8_t blob[] = {'a'};
@@ -794,6 +827,7 @@ _PROBE = textwrap.dedent(
     }
 
     static PyMethodDef methods[] = {
+        {"decode_copy_width", probe_decode_copy_width, METH_O, "Decode with bounded output."},
         {"roundtrip", probe_roundtrip, METH_VARARGS, "encode/decode via ABI"},
         {"create_errors", probe_create_errors, METH_O, "encoder diagnostics"},
         {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
@@ -1168,6 +1202,10 @@ def test_abi_create_diagnostics(probe):
     assert "vocabulary" in empty_vocab
     assert "parenthesis" in bad_regex
     assert truncated
+
+
+def test_abi_decode_respects_output_capacity(probe):
+    assert probe.decode_copy_width(tokenicer.abi())
 
 
 def test_abi_rejects_invalid_arguments(probe):
