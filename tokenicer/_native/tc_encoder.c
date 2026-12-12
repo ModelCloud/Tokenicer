@@ -21,14 +21,8 @@ struct tc_encoder {
     tc_regex *regex;
     tc_unicode_classifier *classifier;
     tc_bpe *bpe;
-    /*
-     * Token id -> bytes.  When the blob fits 24 bits and every token is
-     * shorter than 256 bytes (the usual case) the pair packs into one 32-bit
-     * word, halving the table and keeping more of it in L2.
-     */
-    uint32_t *dec32; /* (length << 24) | offset */
-    uint64_t *dec64; /* (offset << 32) | length */
-    int dec_packed;
+    uint64_t *dec_inline; /* short byte spellings or tagged blob spans */
+    uint64_t *dec64;      /* (offset << 32) | length for longer entries */
     uint32_t max_id;
     const uint8_t *dec_blob;
     uint64_t id;
@@ -195,22 +189,29 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
                 max_span = span;
             }
         }
-        encoder->dec_packed =
-            blob_length < (1u << 24) && max_span < 256u;
-        if (encoder->dec_packed) {
-            encoder->dec32 =
-                (uint32_t *)malloc(id_count * sizeof(uint32_t));
-            if (encoder->dec32 == NULL) {
+        if (max_span < 256u) {
+            encoder->dec_inline =
+                (uint64_t *)malloc(id_count * sizeof(uint64_t));
+            if (encoder->dec_inline == NULL) {
                 goto no_memory;
             }
-            memset(encoder->dec32, 0xff, id_count * sizeof(uint32_t));
+            memset(encoder->dec_inline, 0xff, id_count * sizeof(uint64_t));
             for (uint32_t i = 0; i < count; i++) {
-                if (encoder->dec32[token_ids[i]] != UINT32_MAX) {
+                if (encoder->dec_inline[token_ids[i]] != UINT64_MAX) {
                     goto duplicate_token_id;
                 }
-                encoder->dec32[token_ids[i]] =
-                    ((uint32_t)(offsets[i + 1] - offsets[i]) << 24) |
-                    offsets[i];
+                uint32_t offset = offsets[i];
+                uint32_t span = offsets[i + 1] - offset;
+                uint64_t entry = ((uint64_t)TC_DECODE_EXTERNAL_TAG << 56) |
+                                 ((uint64_t)span << 32) | offset;
+                if (span < 8 || (span == 8 && blob[offset + 7] >= 8 &&
+                                blob[offset + 7] < TC_DECODE_EXTERNAL_TAG)) {
+                    entry = span < 8 ? (uint64_t)span << 56 : 0;
+                    for (uint32_t byte = 0; byte < span; byte++) {
+                        entry |= (uint64_t)blob[offset + byte] << (8u * byte);
+                    }
+                }
+                encoder->dec_inline[token_ids[i]] = entry;
             }
         } else {
             encoder->dec64 =
@@ -259,7 +260,7 @@ void tc_encoder_free(tc_encoder *encoder) {
     }
     tc_unicode_free(encoder->classifier);
     tc_bpe_free(encoder->bpe);
-    free(encoder->dec32);
+    free(encoder->dec_inline);
     free(encoder->dec64);
     tc_regex_free(encoder->regex);
     free(encoder);
@@ -273,6 +274,14 @@ uint64_t tc_encoder_identity(const tc_encoder *encoder) {
     return encoder == NULL ? 0 : encoder->id;
 }
 
+const uint64_t *tc_encoder_inline_decode_table(const tc_encoder *encoder,
+                                               uint32_t *max_id,
+                                               const uint8_t **blob) {
+    *max_id = encoder->max_id;
+    *blob = encoder->dec_blob;
+    return encoder->dec_inline;
+}
+
 int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
                            size_t count, uint8_t *buffer, size_t capacity,
                            size_t *out_len, uint32_t *unknown_id) {
@@ -284,33 +293,26 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
         return -1;
     }
     *out_len = 0;
-    if (encoder->dec_packed) {
+    uint8_t empty;
+    if (buffer == NULL) {
+        buffer = &empty;
+    }
+    if (encoder->dec_inline != NULL) {
         for (index = 0; index < count; index++) {
             uint32_t token_id = ids[index];
-            uint32_t entry;
-            uint32_t offset;
-            uint32_t length;
             if (token_id > encoder->max_id) {
                 goto unknown;
             }
-            entry = encoder->dec32[token_id];
-            if (entry == UINT32_MAX) {
+            int size = tc_decode_inline_entry(encoder->dec_inline[token_id],
+                                               encoder->dec_blob, buffer + position,
+                                               capacity - position);
+            if (size == -2) {
                 goto unknown;
             }
-            offset = entry & 0xffffffu;
-            length = entry >> 24;
-            if (length <= 8 && capacity - position >= 8) {
-                uint64_t word;
-                memcpy(&word, encoder->dec_blob + offset, sizeof(word));
-                memcpy(buffer + position, &word, sizeof(word));
-                position += length;
-                continue;
+            if (size < 0) {
+                return size;
             }
-            if (length > capacity - position) {
-                return -3;
-            }
-            memcpy(buffer + position, encoder->dec_blob + offset, length);
-            position += length;
+            position += (size_t)size;
         }
     } else {
         for (index = 0; index < count; index++) {
