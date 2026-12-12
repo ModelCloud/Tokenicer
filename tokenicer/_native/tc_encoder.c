@@ -299,10 +299,10 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
             }
             offset = entry & 0xffffffu;
             length = entry >> 24;
-            if (length <= 4 && position + 4 <= capacity) {
-                uint32_t word;
-                memcpy(&word, encoder->dec_blob + offset, 4);
-                memcpy(buffer + position, &word, 4);
+            if (length <= 8 && capacity - position >= 8) {
+                uint64_t word;
+                memcpy(&word, encoder->dec_blob + offset, sizeof(word));
+                memcpy(buffer + position, &word, sizeof(word));
                 position += length;
                 continue;
             }
@@ -327,10 +327,10 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
             }
             offset = (uint32_t)(entry >> 32);
             length = (uint32_t)entry;
-            if (length <= 4 && position + 4 <= capacity) {
-                uint32_t word;
-                memcpy(&word, encoder->dec_blob + offset, 4);
-                memcpy(buffer + position, &word, 4);
+            if (length <= 8 && capacity - position >= 8) {
+                uint64_t word;
+                memcpy(&word, encoder->dec_blob + offset, sizeof(word));
+                memcpy(buffer + position, &word, sizeof(word));
                 position += length;
                 continue;
             }
