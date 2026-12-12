@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
 
 - Run the SentencePiece normalizer, BPE and unigram segmenters, and decoder in the native C engine. Remove Cython and setuptools from the runtime requirements; PyPcre 0.9.1 or newer is the only one. setuptools remains the build backend for the source distribution.
 - Keep the pure-Python kernels as the fallback when the C compiler is unavailable or `EngineConfig(jit=False)` is set. The tiktoken byte-pair fallback for vocabularies the native encoder rejects now runs in pure Python.
