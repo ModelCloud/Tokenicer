@@ -20,16 +20,18 @@ def main():
     options = parser.parse_args()
     package = "tokenicer"
     forbidden = {"gptqmodel", "torch", "transformers", "sentencepiece", "tiktoken", "tokenizers"}
+    # The JIT build needs only a C compiler; the runtime never imports these.
+    build_only = {"Cython", "cython", "setuptools", "distutils"}
     if options.import_path:
         sys.path.insert(0, options.import_path)
     else:
         assert all(find_spec(name) is None for name in forbidden)
-        assert all(not requirement.lower().startswith("tokenizers")
+        assert all(not requirement.lower().startswith(("tokenizers", "cython", "setuptools"))
                    for requirement in requires("TokeNicer") or ())
 
     class BlockModelDependencies:
         def find_spec(self, fullname, path=None, target=None):
-            if fullname.partition(".")[0] in forbidden:
+            if fullname.partition(".")[0] in forbidden | build_only:
                 raise AssertionError(fullname)
 
     sys.meta_path.insert(0, BlockModelDependencies())
@@ -90,6 +92,7 @@ def main():
         sp = assets.load_sentencepiece(sp_file, add_bos=True)
         assert sp.encode(["hello", "hello"]) == [[1, 2], [1, 2]]
         assert sp.decode([1, 2]) == "hello"
+        assert type(sp._model.encoder).__module__ == f"{package}.engines._native_kernels"
 
         ranks = path / "vocab.tiktoken"
         raw = b"YQ== 0\nYg== 1\nYWI= 2\n"
@@ -108,7 +111,8 @@ def main():
         assert bpe.encode("ab<eos>", allowed_special={"<eos>"}) == [2, 3]
         assert bpe.decode([2, 3]) == "ab<eos>"
 
-    assert kernels(config()).__name__ == f"{package}.engines._tokenicer_native"
+    assert kernels(config()).__name__ == f"{package}.engines._native_kernels"
+    assert kernels(config(jit=False)).__name__ == f"{package}.engines._kernels"
 
 
 if __name__ == "__main__":

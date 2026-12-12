@@ -141,3 +141,182 @@ def test_fuzz_special_token_spellings():
         assert encoding.encode(text, allowed_special="all")
         with pytest.raises(ValueError):
             encoding.encode(text)
+
+
+_SP_DRIVER = r"""
+#define PY_SSIZE_T_CLEAN
+#define TOKENICER_FUZZ_NO_ENTRY
+#include <Python.h>
+#include "fuzz_sentencepiece.c"
+
+static PyObject *driver_init(PyObject *self, PyObject *capsule) {
+    const TokenicerApi *api;
+    (void)self;
+    api = (const TokenicerApi *)PyCapsule_GetPointer(capsule, TOKENICER_ABI_CAPSULE);
+    if (api == NULL) {
+        return NULL;
+    }
+    return PyBool_FromLong(tokenicer_fuzz_sp_init(api));
+}
+
+static PyObject *driver_run(PyObject *self, PyObject *arg) {
+    Py_buffer data;
+    (void)self;
+    if (PyObject_GetBuffer(arg, &data, PyBUF_SIMPLE) < 0) {
+        return NULL;
+    }
+    Py_BEGIN_ALLOW_THREADS
+    tokenicer_fuzz_sp_one((const uint8_t *)data.buf, (size_t)data.len);
+    Py_END_ALLOW_THREADS
+    PyBuffer_Release(&data);
+    Py_RETURN_NONE;
+}
+
+static PyObject *driver_counts(PyObject *self, PyObject *unused) {
+    (void)self;
+    (void)unused;
+    return Py_BuildValue("nn", (Py_ssize_t)tokenicer_fuzz_sp_built,
+                         (Py_ssize_t)tokenicer_fuzz_sp_encoded);
+}
+
+static PyMethodDef methods[] = {
+    {"init", driver_init, METH_O, NULL},
+    {"run", driver_run, METH_O, NULL},
+    {"counts", driver_counts, METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyModuleDef_Slot slots[] = {
+#ifdef Py_mod_gil
+    {Py_mod_gil, Py_MOD_GIL_NOT_USED},
+#endif
+    {0, NULL},
+};
+
+static struct PyModuleDef module = {
+    PyModuleDef_HEAD_INIT, "_tokenicer_sp_fuzz", NULL, 0, methods, slots,
+};
+
+PyMODINIT_FUNC PyInit__tokenicer_sp_fuzz(void) { return PyModuleDef_Init(&module); }
+"""
+
+
+@pytest.fixture(scope="module")
+def sp_fuzz(tmp_path_factory):
+    """``tests/fuzz/fuzz_sentencepiece.c`` behind a small CPython driver."""
+    import shutil
+    import subprocess
+    import sys
+    import sysconfig
+    from pathlib import Path
+
+    import tokenicer
+
+    backend = native(EngineConfig())
+    if backend.abi_version() < 3:
+        pytest.skip("native engine predates the SentencePiece ABI")
+    compiler = shutil.which("cc") or shutil.which("gcc")
+    if compiler is None:
+        pytest.skip("no C compiler")
+    root = Path(__file__).resolve().parent
+    build = tmp_path_factory.mktemp("sp_fuzz")
+    source = build / "_tokenicer_sp_fuzz.c"
+    source.write_text(_SP_DRIVER)
+    target = build / ("_tokenicer_sp_fuzz" + sysconfig.get_config_var("EXT_SUFFIX"))
+    command = [compiler, "-O1", "-g", "-fPIC", "-shared", "-Wall", "-I", sysconfig.get_paths()["include"]]
+    command += ["-I", str(root.parent / "tokenicer" / "include"), "-I", str(root / "fuzz")]
+    command += [str(source), "-o", str(target)]
+    if sys.platform == "darwin":
+        command.extend(["-undefined", "dynamic_lookup"])
+    result = subprocess.run(command, check=False, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    sys.path.insert(0, str(build))
+    try:
+        import _tokenicer_sp_fuzz
+
+        assert _tokenicer_sp_fuzz.init(tokenicer.abi())
+        yield _tokenicer_sp_fuzz
+    finally:
+        sys.path.remove(str(build))
+        sys.modules.pop("_tokenicer_sp_fuzz", None)
+
+
+def _sp_texts(rng: random.Random):
+    yield b""
+    yield "A　ABﬁx  a".encode()
+    yield b"\xe2\x96"  # truncated U+2581
+    yield b"\xff\xfe\xc0\x80\xed\xa0\x80"  # invalid and surrogate UTF-8
+    yield ("ab" * 5000).encode()
+    yield (" " * 4096).encode()
+    for _ in range(40):
+        yield _random_text(rng, 256).encode()
+        yield rng.randbytes(rng.randrange(0, 256))
+
+
+def _coverage(sp_fuzz, run):
+    built, encoded = sp_fuzz.counts()
+    calls = run()
+    after_built, after_encoded = sp_fuzz.counts()
+    return calls, after_built - built, after_encoded - encoded
+
+
+def test_fuzz_sentencepiece_abi_valid_charsmap(sp_fuzz):
+    calls, built, encoded = _coverage(sp_fuzz, lambda: _run_valid_charsmap(sp_fuzz))
+    # Most flips leave a usable trie; the rest must fail cleanly.
+    assert built == calls and encoded > calls // 2, (calls, built, encoded)
+
+
+def _run_valid_charsmap(sp_fuzz):
+    calls = 0
+    rng = random.Random(23)
+    texts = list(_sp_texts(rng))
+    for mode in range(128):
+        mode &= ~8  # the built-in charsmap, flipped at a chosen byte
+        for text in texts[:: 1 + mode % 7]:
+            flip = rng.randrange(0, 0x10000)
+            sp_fuzz.run(bytes([mode | (rng.random() < 0.3) << 7]) + flip.to_bytes(2, "little") + text)
+            calls += 1
+    return calls
+
+
+def test_fuzz_sentencepiece_abi_untrusted_charsmap(sp_fuzz):
+    calls, built, encoded = _coverage(sp_fuzz, lambda: _run_untrusted_charsmap(sp_fuzz))
+    assert built > calls // 4 and encoded > 0, (calls, built, encoded)
+
+
+def _run_untrusted_charsmap(sp_fuzz):
+    import struct
+
+    from test_sentencepiece_native import darts
+
+    rng = random.Random(29)
+    texts = list(_sp_texts(rng))
+    charsmaps = [b"", b"\x00", b"\x04\x00\x00\x00", b"\xff\xff\xff\xff" + bytes(8)]
+    for _ in range(30):
+        mapping = {
+            _random_text(rng, 4).encode(): _random_text(rng, 4).encode() for _ in range(rng.randrange(1, 6))
+        }
+        mapping.pop(b"", None)
+        if mapping:
+            charsmaps.append(darts(mapping))
+    for charsmap in list(charsmaps):
+        for _ in range(4):
+            mutated = bytearray(charsmap or b"\0")
+            mutated[rng.randrange(len(mutated))] ^= 1 << rng.randrange(8)
+            charsmaps.append(bytes(mutated))
+        charsmaps.append(charsmap[: rng.randrange(len(charsmap) + 1)])
+    # A units table that claims more bytes than the blob holds.
+    charsmaps.append(struct.pack("<I", 1 << 20) + bytes(64))
+    calls = 0
+    for index, charsmap in enumerate(charsmaps):
+        mode = 8 | (index & 0xF7)
+        for text in texts[:: 1 + index % 11]:
+            sp_fuzz.run(bytes([mode]) + len(charsmap).to_bytes(2, "little") + charsmap + text)
+            calls += 1
+    return calls
+
+
+def test_fuzz_sentencepiece_abi_random_inputs(sp_fuzz):
+    rng = random.Random(31)
+    for _ in range(3000):
+        sp_fuzz.run(rng.randbytes(rng.randrange(0, 600)))

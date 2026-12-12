@@ -405,11 +405,10 @@ class Encoding:
                 )
             except (MemoryError, ValueError) as error:
                 logging.getLogger(__name__).warning(
-                    "Native BPE encoder unavailable, using compiled fallback: %s", error
+                    "Native BPE encoder unavailable, using Python kernels: %s", error
                 )
-        # The native engine owns its own copy of the table; skip the duplicate
-        # Cython index when the native path is active.  The Cython backend is
-        # built lazily, so encode-only workloads never pay for it.
+        # The native engine owns its own copy of the table. The Python kernel
+        # fallback is bound lazily, so the native path never pays for it.
         self._backend = None
         self._merge = None
         self._append_matches = None
@@ -480,7 +479,7 @@ class Encoding:
         return self._cache_lock
 
     def _ensure_backend(self) -> None:
-        """Build the Cython fallback only when a non-native path needs it."""
+        """Bind the Python kernel fallback only when a non-native path needs it."""
         if self._backend is not None:
             return
         with self._fallback_lock():

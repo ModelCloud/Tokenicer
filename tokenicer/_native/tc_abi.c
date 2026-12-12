@@ -13,6 +13,7 @@
 #include "tc_abi.h"
 #include "tc_encoder.h"
 #include "tc_parallel.h"
+#include "tc_sentencepiece.h"
 
 static tokenicer_encoder *tc_abi_create(const char *pattern,
                                         size_t pattern_length,
@@ -217,6 +218,378 @@ static int tc_abi_default_threads(void) {
     return tc_default_threads();
 }
 
+/* ------------------------------------------------------------------------ */
+/* ABI v3: SentencePiece                                                    */
+/* ------------------------------------------------------------------------ */
+
+struct tokenicer_sentencepiece {
+    tc_sp_model *model;
+    tc_sp_normalizer *normalizer;
+    tc_sp_normalizer *denormalizer;
+};
+
+static void tc_abi_sp_destroy(tokenicer_sentencepiece *processor) {
+    if (processor == NULL) {
+        return;
+    }
+    tc_sp_model_free(processor->model);
+    tc_sp_normalizer_free(processor->normalizer);
+    tc_sp_normalizer_free(processor->denormalizer);
+    free(processor);
+}
+
+static unsigned tc_abi_sp_normalizer_flags(uint32_t flags, int suffix) {
+    unsigned result = 0;
+    if (flags & TOKENICER_SP_ADD_DUMMY_PREFIX) {
+        result |= TC_SP_ADD_DUMMY_PREFIX;
+    }
+    if (flags & TOKENICER_SP_REMOVE_EXTRA_WHITESPACES) {
+        result |= TC_SP_REMOVE_EXTRA_WHITESPACES;
+    }
+    if (flags & TOKENICER_SP_ESCAPE_WHITESPACES) {
+        result |= TC_SP_ESCAPE_WHITESPACES;
+    }
+    if (suffix) {
+        result |= TC_SP_TREAT_WHITESPACE_AS_SUFFIX;
+    }
+    return result;
+}
+
+static tokenicer_sentencepiece *tc_abi_sp_create(
+    const tokenicer_sentencepiece_spec *spec, char *errbuf, size_t errcap) {
+    tokenicer_sentencepiece *processor;
+    uint32_t *user_offsets = NULL;
+    uint8_t *user_blob = NULL;
+    uint32_t user_count = 0;
+    size_t user_length = 0;
+    unsigned model_flags = 0;
+    uint32_t i;
+
+    if (spec == NULL || spec->struct_size < sizeof(*spec)) {
+        if (errbuf != NULL && errcap != 0) {
+            snprintf(errbuf, errcap, "missing or truncated SentencePiece spec");
+        }
+        return NULL;
+    }
+    if (spec->model_type != TOKENICER_SP_UNIGRAM &&
+        spec->model_type != TOKENICER_SP_BPE) {
+        if (errbuf != NULL && errcap != 0) {
+            snprintf(errbuf, errcap, "unsupported SentencePiece model type %d",
+                     (int)spec->model_type);
+        }
+        return NULL;
+    }
+    if (spec->piece_count == 0 || spec->piece_offsets == NULL ||
+        spec->piece_types == NULL || spec->piece_scores == NULL ||
+        (spec->pieces_length && spec->pieces == NULL) ||
+        spec->piece_offsets[spec->piece_count] != spec->pieces_length ||
+        spec->piece_offsets[0] != 0) {
+        if (errbuf != NULL && errcap != 0) {
+            snprintf(errbuf, errcap, "invalid SentencePiece vocabulary");
+        }
+        return NULL;
+    }
+    for (i = 0; i < spec->piece_count; i++) {
+        if (spec->piece_offsets[i + 1] < spec->piece_offsets[i]) {
+            if (errbuf != NULL && errcap != 0) {
+                snprintf(errbuf, errcap, "piece offsets are not ordered");
+            }
+            return NULL;
+        }
+        if (spec->piece_types[i] == TC_SP_USER_DEFINED) {
+            user_count++;
+            user_length += spec->piece_offsets[i + 1] - spec->piece_offsets[i];
+        }
+    }
+    processor = (tokenicer_sentencepiece *)calloc(1, sizeof(*processor));
+    if (processor == NULL) {
+        goto no_memory;
+    }
+    if (spec->flags & TOKENICER_SP_BYTE_FALLBACK) {
+        model_flags |= TC_SP_BYTE_FALLBACK;
+    }
+    if (spec->normalizer_flags & TOKENICER_SP_ADD_DUMMY_PREFIX) {
+        model_flags |= TC_SP_DECODE_ADD_DUMMY_PREFIX;
+    }
+    if (spec->normalizer_flags & TOKENICER_SP_REMOVE_EXTRA_WHITESPACES) {
+        model_flags |= TC_SP_DECODE_REMOVE_EXTRA_WHITESPACES;
+    }
+    processor->model = tc_sp_model_create(
+        spec->pieces, spec->pieces_length, spec->piece_offsets,
+        spec->piece_count, spec->piece_types, spec->piece_scores,
+        (int)spec->model_type, spec->unk_id, model_flags, spec->unk_surface,
+        spec->unk_surface_length, errbuf, errcap);
+    if (processor->model == NULL) {
+        tc_abi_sp_destroy(processor);
+        return NULL;
+    }
+    /* The normalizer protects the USER_DEFINED pieces, in vocabulary order. */
+    user_offsets = (uint32_t *)malloc(((size_t)user_count + 1) * sizeof(uint32_t));
+    user_blob = (uint8_t *)malloc(user_length ? user_length : 1);
+    if (user_offsets == NULL || user_blob == NULL) {
+        goto no_memory;
+    }
+    user_offsets[0] = 0;
+    user_length = 0;
+    user_count = 0;
+    for (i = 0; i < spec->piece_count; i++) {
+        uint32_t length = spec->piece_offsets[i + 1] - spec->piece_offsets[i];
+        if (spec->piece_types[i] != TC_SP_USER_DEFINED) {
+            continue;
+        }
+        memcpy(user_blob + user_length, spec->pieces + spec->piece_offsets[i],
+               length);
+        user_length += length;
+        user_offsets[++user_count] = (uint32_t)user_length;
+    }
+    processor->normalizer = tc_sp_normalizer_create(
+        spec->charsmap, spec->charsmap_length, user_blob, user_length,
+        user_offsets, user_count,
+        tc_abi_sp_normalizer_flags(
+            spec->normalizer_flags,
+            (spec->flags & TOKENICER_SP_TREAT_WHITESPACE_AS_SUFFIX) != 0),
+        errbuf, errcap);
+    free(user_offsets);
+    free(user_blob);
+    user_offsets = NULL;
+    user_blob = NULL;
+    if (processor->normalizer == NULL) {
+        tc_abi_sp_destroy(processor);
+        return NULL;
+    }
+    if (spec->denormalizer_charsmap_length != 0) {
+        /* The trainer's suffix flag applies only to the encoder side. */
+        processor->denormalizer = tc_sp_normalizer_create(
+            spec->denormalizer_charsmap, spec->denormalizer_charsmap_length,
+            NULL, 0, NULL, 0,
+            tc_abi_sp_normalizer_flags(spec->denormalizer_flags, 0), errbuf,
+            errcap);
+        if (processor->denormalizer == NULL) {
+            tc_abi_sp_destroy(processor);
+            return NULL;
+        }
+    }
+    return processor;
+
+no_memory:
+    if (errbuf != NULL && errcap != 0) {
+        snprintf(errbuf, errcap, "out of memory");
+    }
+    free(user_offsets);
+    free(user_blob);
+    tc_abi_sp_destroy(processor);
+    return NULL;
+}
+
+static int tc_abi_sp_status(int result) {
+    switch (result) {
+    case TC_SP_OK:
+        return 0;
+    case TC_SP_UNREPRESENTABLE:
+    case TC_SP_INVALID_ID:
+    case TC_SP_UNSUPPORTED:
+        return -2;
+    case TC_SP_INDEX:
+        return -4;
+    default:
+        return -1;
+    }
+}
+
+/* Copy ``bytes`` into a caller buffer with the decode capacity protocol. */
+static int tc_abi_sp_copy_out(const tc_sp_bytes *bytes, uint8_t *buffer,
+                              size_t capacity, size_t *out_len) {
+    *out_len = bytes->length;
+    if (bytes->length > capacity) {
+        return -3;
+    }
+    if (bytes->length != 0) {
+        memcpy(buffer, bytes->data, bytes->length);
+    }
+    return 0;
+}
+
+static int tc_abi_sp_normalize(const tokenicer_sentencepiece *processor,
+                               const uint8_t *text, size_t length,
+                               uint8_t *buffer, size_t capacity,
+                               size_t *out_len) {
+    tc_sp_bytes normalized = {NULL, 0, 0};
+    int result;
+
+    if (processor == NULL || out_len == NULL || (length != 0 && text == NULL) ||
+        (capacity != 0 && buffer == NULL)) {
+        return -1;
+    }
+    result = tc_sp_normalize(processor->normalizer, text, length, &normalized);
+    if (result == TC_SP_OK) {
+        result = tc_abi_sp_copy_out(&normalized, buffer, capacity, out_len);
+    } else {
+        result = tc_abi_sp_status(result);
+    }
+    tc_sp_bytes_free(&normalized);
+    return result;
+}
+
+static int tc_abi_valid_buffer(const tokenicer_buffer *out) {
+    return out != NULL && out->length <= out->capacity &&
+           (out->capacity == 0 || out->ids != NULL) &&
+           out->capacity <= SIZE_MAX / sizeof(*out->ids);
+}
+
+/* Append ``count`` values to ``out``; on failure ``out`` is unchanged. */
+static int tc_abi_append_ids(tokenicer_buffer *out, const uint32_t *values,
+                             size_t count) {
+    if (count > SIZE_MAX - out->length) {
+        return -1;
+    }
+    if (out->length + count > out->capacity) {
+        tc_buffer grown = {out->ids, out->length, out->capacity};
+        if (tc_buffer_reserve(&grown, out->length + count) != 0) {
+            return -1;
+        }
+        out->ids = grown.ids;
+        out->capacity = grown.capacity;
+    }
+    if (count != 0) {
+        memcpy(out->ids + out->length, values, count * sizeof(*values));
+    }
+    out->length += count;
+    return 0;
+}
+
+static int tc_abi_sp_encode(const tokenicer_sentencepiece *processor,
+                            const uint8_t *text, size_t length,
+                            tokenicer_buffer *out) {
+    tc_sp_bytes normalized = {NULL, 0, 0};
+    tc_sp_ids ids = {NULL, 0, 0};
+    uint32_t *values = NULL;
+    size_t i;
+    int result;
+
+    if (processor == NULL || !tc_abi_valid_buffer(out) ||
+        (length != 0 && text == NULL)) {
+        return -1;
+    }
+    result = tc_sp_normalize(processor->normalizer, text, length, &normalized);
+    if (result == TC_SP_OK) {
+        result = tc_sp_encode_ids(processor->model, normalized.data,
+                                  normalized.length, &ids);
+    }
+    tc_sp_bytes_free(&normalized);
+    if (result != TC_SP_OK) {
+        tc_sp_ids_free(&ids);
+        return tc_abi_sp_status(result);
+    }
+    for (i = 0; i < ids.length; i++) {
+        if (ids.ids[i] < 0) {
+            tc_sp_ids_free(&ids);
+            return -2;
+        }
+    }
+    /* int32 ids are non-negative here; reuse the storage as uint32. */
+    values = (uint32_t *)(void *)ids.ids;
+    result = tc_abi_append_ids(out, values, ids.length);
+    tc_sp_ids_free(&ids);
+    return result;
+}
+
+static int tc_abi_sp_segment(const tokenicer_sentencepiece *processor,
+                             const uint8_t *normalized, size_t length,
+                             tokenicer_buffer *ids, tokenicer_buffer *ends) {
+    tc_sp_spans spans = {NULL, 0, 0};
+    uint32_t *values = NULL;
+    size_t i;
+    size_t ids_length;
+    int result;
+
+    if (processor == NULL || !tc_abi_valid_buffer(ids) ||
+        !tc_abi_valid_buffer(ends) || ids == ends ||
+        (length != 0 && normalized == NULL) || length > UINT32_MAX) {
+        return -1;
+    }
+    result = tc_sp_segment(processor->model, normalized, length, &spans);
+    if (result != TC_SP_OK) {
+        tc_sp_spans_free(&spans);
+        return tc_abi_sp_status(result);
+    }
+    if (spans.length != 0) {
+        values = (uint32_t *)malloc(spans.length * sizeof(uint32_t));
+        if (values == NULL) {
+            tc_sp_spans_free(&spans);
+            return -1;
+        }
+    }
+    for (i = 0; i < spans.length; i++) {
+        if (spans.items[i].id < 0) {
+            free(values);
+            tc_sp_spans_free(&spans);
+            return -2;
+        }
+        values[i] = (uint32_t)spans.items[i].id;
+    }
+    ids_length = ids->length;
+    result = tc_abi_append_ids(ids, values, spans.length);
+    if (result == 0) {
+        for (i = 0; i < spans.length; i++) {
+            values[i] = (uint32_t)spans.items[i].end;
+        }
+        result = tc_abi_append_ids(ends, values, spans.length);
+        if (result != 0) {
+            /* Roll back the ids so both buffers stay parallel. */
+            ids->length = ids_length;
+        }
+    }
+    free(values);
+    tc_sp_spans_free(&spans);
+    return result;
+}
+
+static int tc_abi_sp_decode(const tokenicer_sentencepiece *processor,
+                            const uint32_t *ids, size_t count, uint8_t *buffer,
+                            size_t capacity, size_t *out_len) {
+    tc_sp_bytes decoded = {NULL, 0, 0};
+    tc_sp_bytes normalized = {NULL, 0, 0};
+    tc_sp_bytes replaced = {NULL, 0, 0};
+    int64_t *wide = NULL;
+    size_t i;
+    int result;
+
+    if (processor == NULL || out_len == NULL || (count != 0 && ids == NULL) ||
+        (capacity != 0 && buffer == NULL) ||
+        count > SIZE_MAX / sizeof(int64_t)) {
+        return -1;
+    }
+    wide = (int64_t *)malloc((count ? count : 1) * sizeof(int64_t));
+    if (wide == NULL) {
+        return -1;
+    }
+    for (i = 0; i < count; i++) {
+        wide[i] = (int64_t)ids[i];
+    }
+    result = tc_sp_decode(processor->model, wide, count, &decoded);
+    free(wide);
+    if (result == TC_SP_OK && processor->denormalizer != NULL) {
+        /* denormalizer.normalize(text).decode("utf-8", "replace") */
+        result = tc_sp_normalize(processor->denormalizer, decoded.data,
+                                 decoded.length, &normalized);
+        if (result == TC_SP_OK) {
+            result = tc_sp_utf8_replace(normalized.data, normalized.length,
+                                        &replaced);
+        }
+    }
+    if (result == TC_SP_OK) {
+        result = tc_abi_sp_copy_out(
+            processor->denormalizer != NULL ? &replaced : &decoded, buffer,
+            capacity, out_len);
+    } else {
+        result = tc_abi_sp_status(result);
+    }
+    tc_sp_bytes_free(&decoded);
+    tc_sp_bytes_free(&normalized);
+    tc_sp_bytes_free(&replaced);
+    return result;
+}
+
 /*
  * The table is immutable and lives for the lifetime of the shared object.
  * Keeping it out of the module state means a consumer can cache the pointer
@@ -234,6 +607,12 @@ static const TokenicerApi tc_abi = {
     tc_abi_max_id,
     tc_abi_default_threads,
     tc_abi_encode_single_piece,
+    tc_abi_sp_create,
+    tc_abi_sp_destroy,
+    tc_abi_sp_normalize,
+    tc_abi_sp_encode,
+    tc_abi_sp_segment,
+    tc_abi_sp_decode,
 };
 
 const TokenicerApi *tc_abi_table(void) {

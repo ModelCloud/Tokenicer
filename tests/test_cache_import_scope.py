@@ -125,7 +125,7 @@ assert sys.flags.isolated
 
 @pytest.mark.parametrize(
     ("build", "variable"),
-    [("_build_native", "CC"), ("_native", "CC"), ("_native", "LDSHARED")],
+    [("_build_native", "CC")],
 )
 def test_jit_resolves_relative_tool_paths_before_changing_directory(tmp_path, monkeypatch, build, variable):
     from tokenicer.engines import _jit
@@ -160,7 +160,7 @@ def test_native_jit_cache_separates_apple_toolchain_settings(monkeypatch, settin
 
 @pytest.mark.parametrize(
     ("build", "variable"),
-    [("_build_native", "CC"), ("_native", "CC"), ("_native", "LDSHARED")],
+    [("_build_native", "CC")],
 )
 def test_jit_cache_separates_tools_updated_in_place(tmp_path, monkeypatch, build, variable):
     from tokenicer.engines import _jit
@@ -232,7 +232,7 @@ def test_jit_falls_back_after_non_utf8_compiler_error(tmp_path, monkeypatch, cap
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(_jit, "_native_backend", None)
     monkeypatch.setattr(_jit, "_native_failed_config", None)
-    monkeypatch.setattr(_jit, "_backend", None)
+    monkeypatch.setattr(_jit, "_bound_kernels", None)
     config = _jit.EngineConfig()
 
     expected = None if backend == "native" else _jit._kernels
@@ -274,29 +274,7 @@ def test_windows_jit_preserves_literal_quotes_in_compiler_options(monkeypatch, c
     assert _native_build._compiler() == arguments
 
 
-@pytest.mark.parametrize("name", ["CL", "_CL_", "LINK", "_LINK_", "DISTUTILS_USE_SDK", "WindowsSDKVersion"])
-def test_windows_cython_cache_separates_msvc_settings(tmp_path, monkeypatch, name):
-    from tokenicer.engines import _jit
-
-    cache_dirs = set()
-
-    def stop_before_compile(command, *, cwd, env, **kwargs):
-        assert env[name] == os.environ[name]
-        cache_dirs.add(Path(cwd).parent)
-        return subprocess.CompletedProcess(command, 1, stdout="stop before compile")
-
-    monkeypatch.setattr(_jit.sys, "platform", "win32")
-    monkeypatch.setattr(_jit.sysconfig, "get_config_var", {"EXT_SUFFIX": ".pyd"}.get)
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(_jit.subprocess, "run", stop_before_compile)
-    for value in ("first", "second"):
-        monkeypatch.setenv(name, value)
-        with pytest.raises(RuntimeError, match="stop before compile"):
-            _jit._native()
-    assert len(cache_dirs) == 2
-
-
-@pytest.mark.parametrize("build", ["_build_native", "_native"])
+@pytest.mark.parametrize("build", ["_build_native"])
 @pytest.mark.parametrize("name", ["CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH"])
 def test_jit_cache_separates_compiler_search_paths(tmp_path, monkeypatch, build, name):
     from tokenicer.engines import _jit
@@ -326,7 +304,7 @@ def test_jit_cache_separates_compiler_search_paths(tmp_path, monkeypatch, build,
 
 @pytest.mark.parametrize(
     ("build", "variable"),
-    [("_build_native", "CC"), ("_native", "CC"), ("_native", "LDSHARED")],
+    [("_build_native", "CC")],
 )
 def test_jit_cache_tracks_compiler_selected_by_wrapper(tmp_path, monkeypatch, build, variable):
     from tokenicer.engines import _jit
@@ -356,7 +334,7 @@ def test_jit_cache_tracks_compiler_selected_by_wrapper(tmp_path, monkeypatch, bu
 
 @pytest.mark.parametrize(
     ("build", "module"),
-    [("_build_native", "_toknicer"), ("_native", "_tokenicer_native")],
+    [("_build_native", "_toknicer")],
 )
 def test_unreadable_jit_cache_gets_one_rebuild(tmp_path, monkeypatch, build, module):
     from tokenicer.engines import _jit
@@ -376,53 +354,6 @@ def test_unreadable_jit_cache_gets_one_rebuild(tmp_path, monkeypatch, build, mod
         with pytest.raises(ImportError):
             getattr(_jit, build)()
         assert len(attempts) == expected
-
-
-def test_cython_jit_cache_separates_linker_overrides(tmp_path, monkeypatch):
-    from tokenicer.engines import _jit
-
-    cache_dirs = []
-
-    def stop_before_compile(command, *, cwd, **kwargs):
-        cache_dirs.append(Path(cwd).parent)
-        return subprocess.CompletedProcess(command, 1, stdout="stop before compile")
-
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(_jit.subprocess, "run", stop_before_compile)
-
-    for linker in ("cc -shared", "clang -shared"):
-        monkeypatch.setenv("LDSHARED", linker)
-        with pytest.raises(RuntimeError, match="stop before compile"):
-            _jit._native()
-
-    assert cache_dirs[0] != cache_dirs[1]
-
-
-@pytest.mark.parametrize("setting", ["CC", "LDSHARED"])
-def test_cython_jit_cache_separates_resolved_toolchains(tmp_path, monkeypatch, setting):
-    from tokenicer.engines import _jit
-
-    cache_dirs = set()
-
-    def stop_before_compile(command, *, cwd, **kwargs):
-        cache_dirs.add(Path(cwd).parent)
-        return subprocess.CompletedProcess(command, 1, stdout="stop before compile")
-
-    def which(name):
-        if name == "test-tool":
-            return str(tmp_path / os.environ["PATH"] / name)
-
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(_jit.subprocess, "run", stop_before_compile)
-    monkeypatch.setattr(shutil, "which", which)
-    monkeypatch.setenv(setting, "test-tool -pipe")
-
-    for bin_dir in ("first-bin", "second-bin"):
-        monkeypatch.setenv("PATH", bin_dir)
-        with pytest.raises(RuntimeError, match="stop before compile"):
-            _jit._native()
-
-    assert len(cache_dirs) == 2
 
 
 @pytest.mark.parametrize("cc", [None, "cc -pipe"], ids=["default", "configured"])
@@ -493,3 +424,17 @@ def test_windows_native_link_uses_cpython_import_library(
     assert "-static-libgcc" in command
     assert ("-DPy_GIL_DISABLED=1" in command) is free_threaded
     assert ("-DPy_DEBUG=1" in command) is suffix.endswith("_d")
+
+
+def test_kernels_fall_back_when_native_module_lacks_sentencepiece(monkeypatch, caplog):
+    from tokenicer.engines import _jit
+
+    class OldBackend:
+        """A TOKENICER_NATIVE_MODULE built before the SentencePiece port."""
+
+    backend = OldBackend()
+    monkeypatch.setattr(_jit, "native", lambda config: backend)
+    monkeypatch.setattr(_jit, "_bound_kernels", None)
+    assert _jit.kernels(_jit.EngineConfig()) is _jit._kernels
+    assert "no SentencePiece support" in caplog.text
+    assert _jit.kernels(_jit.EngineConfig(jit=False)) is _jit._kernels

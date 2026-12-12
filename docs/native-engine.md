@@ -1,7 +1,10 @@
 # Native tokenizer engine
 
-Tokenicer ships a native C engine for byte-level BPE encoding. It is
-compiled on first use into the same per-user JIT cache as the Cython kernels.
+Tokenicer ships a native C engine for byte-level BPE encoding and for the
+SentencePiece normalizer, BPE and unigram segmenters, and decoder. It is
+compiled on first use into a per-user JIT cache with the system C compiler.
+Neither Cython nor setuptools is needed at runtime; setuptools is only the
+build backend that turns the source distribution into a wheel.
 PyPI hosts Tokenicer's source distribution, which installers build into a
 pure-Python wheel. Installing the required PyPcre dependency from its source
 distribution uses a C compiler and Python development headers. These build
@@ -32,23 +35,25 @@ the reference token ids exactly (validated against `tiktoken` and the
 Tokenicer corpus), releases the GIL for every hot loop, and is safe to call
 from any number of threads at once.
 
-PyPcre 0.8.0 or newer is required. It supplies the native matcher and
-supports interpreted matching on macOS builds of PCRE2 without JIT. If the
-native extension cannot build, Tokenicer falls back to the Cython kernels.
-With PyPcre 0.8, generic patterns without PCRE2 JIT use PyPcre's Python
-iterator and Cython BPE for spans of at least 4,096 characters. The specialized
-Qwen and Llama scanners keep their native path. With PyPcre 0.9 or later,
-both Python `Encoding` and direct C ABI callers use the native streaming
-matcher, which validates the UTF-8 subject once per call.
+PyPcre 0.9.1 or newer is required. It supplies the native matcher and
+supports interpreted matching on macOS builds of PCRE2 without JIT. Both
+Python `Encoding` and direct C ABI callers use the native streaming matcher,
+which validates the UTF-8 subject once per call. If the native extension
+cannot build, or `EngineConfig(jit=False)` is set, Tokenicer logs a warning
+and runs the pure-Python kernels in `tokenicer/engines/_kernels.py`. Those
+kernels are also the reference the native SentencePiece port is tested
+against.
 
-Both JIT builders run in isolated subprocesses. If the parent interpreter has
-its user site enabled and on its import path, the builders can also load build
-dependencies from that site.
+The JIT builder runs in an isolated subprocess. Its only Python build
+dependency is PyPcre, for `pypcre_abi.h`. The builder resolves it from its
+installed location, including pip target directories on the application's
+import path, and from the user site when the parent interpreter has it
+enabled and on its import path.
 
-The native JIT compiler honors `CC` with shell-style quoting and arguments,
-such as `CC="cc -pipe"` or `CC="ccache clang"`. Both JIT builders resolve
+The JIT compiler honors `CC` with shell-style quoting and arguments,
+such as `CC="cc -pipe"` or `CC="ccache clang"`. The JIT builder resolves
 relative `PATH` entries and relative compiler or linker paths from the
-caller's working directory. The builders also resolve and track GCC-compatible
+caller's working directory. The builder also resolves and track GCC-compatible
 header, library, and subtool search paths set by `CPATH`, `C_INCLUDE_PATH`,
 `LIBRARY_PATH`, and `COMPILER_PATH`. The cache distinguishes macOS deployment target,
 SDK selection, and developer tool directory settings. It also tracks the
@@ -56,11 +61,10 @@ selected compiler and linker files so an in-place tool upgrade invalidates
 the cached build. For a command such as `ccache clang`, the key tracks the
 explicit compiler after the wrapper as well. On Windows, the native C engine uses a GCC-compatible toolchain
 and accepts backslashes in `CC` paths. Quote paths containing spaces and use
-escaped double quotes for string-valued compiler options. The builders
-log failed compilation diagnostics and continue through the available fallbacks,
+escaped double quotes for string-valued compiler options. The builder
+logs failed compilation diagnostics and continue through the available fallbacks,
 even if compiler messages use a different encoding from Python.
-On Windows the Cython cache also tracks MSVC compiler, linker, and SDK
-environment settings. For sanitizer testing, `TOKENICER_NATIVE_MODULE` can point to a
+For sanitizer testing, `TOKENICER_NATIVE_MODULE` can point to a
 prebuilt `_toknicer` extension. If the extension filename is unsupported or
 the module fails to load, Tokenicer logs a warning and tries the usual JIT
 build. On POSIX, a forked child gets its own JIT initialization lock and
@@ -71,14 +75,10 @@ same cache lock before using the fallback.
 After a native initialization failure, changing the compiler settings, search
 path, or `TOKENICER_NATIVE_MODULE` allows another attempt in the same process.
 
-The isolated JIT builders resolve build dependencies from their installed
-locations, including pip target directories on the application's import
-path. On Windows, the native builder links the matching CPython import
+On Windows, the native builder links the matching CPython import
 library from the base Python installation and includes the compiler runtime.
 For free-threaded builds it also selects CPython’s free-threaded header layout.
-Debug builds use the corresponding debug import library and headers. The
-Cython builder uses a local source copy to keep generated paths short and
-includes `LDSHARED` in its cache key.
+Debug builds use the corresponding debug import library and headers.
 
 ## Design
 
@@ -101,7 +101,34 @@ It passes each intervening ordinary text span to the tokenizer separately.
 | Pre-tokenizer | `tc_regex.c` | Thin wrapper over the PyPcre ABI v2 prefix, accepted from v2 and v3 runtimes. PyPcre owns PCRE2, JIT, and per-thread match state. |
 | Cache | `tc_cache.c` | Thread-local bounded piece cache keyed by an encoder id. |
 | Fan-out | `tc_parallel.c` | Shared worker pools with dynamic work claiming and a participating caller. |
+| SentencePiece | `tc_sentencepiece.c` | Darts-clone charsmap normalizer, BPE and unigram segmenters, id encoding with byte fallback, and decoding. |
+| SentencePiece binding | `tc_sp_python.c` | Immutable `SentencePieceNormalizer` and `SentencePieceModel` types, GIL release, error mapping. |
 | Binding | `tokenicer_native.c` | Immutable `Encoder` type, GIL release, batch API, error mapping. |
+
+### SentencePiece
+
+`tc_sentencepiece.c` is a line-for-line port of the SentencePiece classes in
+`tokenicer/engines/_kernels.py`, which stay in the package as the
+pure-Python fallback and as the test oracle. The Python wrappers in
+`tokenicer/engines/_native_kernels.py` keep the vocabulary metadata, the
+constructor validation and the error messages in Python, and call the native
+types for normalization, segmentation, id encoding and decoding.
+
+The port reproduces the reference exactly, including the cases that are easy
+to get wrong:
+
+- The BPE merge queue replays CPython's `heapq` sift order and Python tuple
+  comparison, so equal and NaN scores pick the same merge.
+- Unigram Viterbi uses float32 arithmetic and the same renormalization
+  threshold, and USER_DEFINED pieces score as in the reference.
+- Every charsmap trie index is bounds-checked; a malformed charsmap raises
+  the same `IndexError` as the reference instead of reading out of range.
+- Decoding replaces invalid UTF-8 with CPython's `errors="replace"` rules.
+
+Inputs the engine does not represent (non-`int` ids, byte pieces whose hex
+digits are not ASCII, vocabularies larger than 2^31 entries) fall through to
+the Python reference for that call. `tests/test_sentencepiece_native.py`
+compares the two on random and malformed models.
 
 ### GIL and free-threading
 
@@ -117,6 +144,11 @@ imports `pcre`, takes the `pypcre._abi` capsule, and calls the function table.
 If the engine needs a new low-level regex operation, the operation is added to
 PyPcre and the ABI version is bumped; Tokenicer does not grow a second regex
 compiler.
+
+`SentencePieceNormalizer` and `SentencePieceModel` follow the same rules:
+they are immutable after `__new__`, read list inputs under a critical
+section, and run with the GIL released. They keep no scratch state between
+calls.
 
 Decoding snapshots non-list and non-tuple inputs before attempting native
 decoding, so a retry for special IDs sees the same input. Both native and
@@ -285,7 +317,7 @@ handle for the document or segmented worker run. The direct rank tables
 emit one- and two-byte pieces without touching the cache. Pieces longer
 than the cache's 255-byte key limit also skip cache acquisition.
 
-The separate Python and Cython fallback cache holds up to 16,384 pieces per
+The separate Python fallback cache holds up to 16,384 pieces per
 encoding. It admits matches of at most 64 characters that emit at most 64 IDs.
 Larger matches are encoded without caching. Fallback merging keeps emitted IDs
 distinct from merge priorities, including when priorities tie or exceed the
