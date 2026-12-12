@@ -13,7 +13,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install . pytest -r tests/requirements-reference.txt
+      # setuptools is a test tool here (test_sdist_reproducibility drives the build
+      # backend), not a runtime requirement; Python 3.12+ no longer bundles it.
+      - run: python -m pip install . pytest setuptools -r tests/requirements-reference.txt
       - name: Exercise the installed package without native tokenizer wheels
         run: |
           python -I -c "from importlib.util import find_spec; assert all(find_spec(p) is None for p in ('sentencepiece', 'tiktoken', 'transformers'))"
@@ -72,7 +74,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install .
-      - name: Build and import both Windows JIT engines
+      - name: Build and import the Windows JIT engine
         run: |
           $compiler = (Get-Command gcc).Source
           $env:CC = if ($compiler.Contains(' ')) { '"{0}" -pipe' -f $compiler } else { "$compiler -pipe" }
@@ -96,7 +98,6 @@ jobs:
           os.environ["CC"] += rf' -DTOKENICER_JIT_SMOKE=\"ready\" -include "{options_header.as_posix()}"'
           encoding = Encoding("windows", pat_str=".", mergeable_ranks={b"a": 0}, special_tokens={"<eos>": 1})
           if encoding._native_encoder is None:
-              assert encoding._backend.__file__.endswith(".pyd")
               cache = Path.home() / ".cache" / "tokenicer" / "native"
               for extension in cache.glob("*/*.pyd"):
                   imports = subprocess.check_output(["objdump", "-p", str(extension)], text=True)
@@ -113,16 +114,13 @@ jobs:
               list(pool.map(run, range(1, 9)))
 
           assert encoding.decode([0, 1]) == "a<eos>"
-          assert encoding._backend.__file__.endswith(".pyd")
+          assert encoding._backend.backend.__file__.endswith(".pyd")
           if sysconfig.get_config_var("Py_GIL_DISABLED"):
               assert not sys._is_gil_enabled()
 
-          header = "tokenicer-missing-jit-probe-header.h"
-          os.environ["_CL_"] = f"/FI{header}"
-          try:
-              _jit._native()
-          except RuntimeError as error:
-              assert header in str(error), error
-          else:
-              raise AssertionError("Updated MSVC options reused a cached extension")
+          # SentencePiece kernels run in the same extension; no Cython build.
+          kernels = _jit.kernels(_jit.EngineConfig())
+          assert kernels.__name__ == "tokenicer.engines._native_kernels", kernels.__name__
+          assert kernels is encoding._backend
+          assert "Cython" not in sys.modules and "setuptools" not in sys.modules
           '@ | python @pythonArgs -

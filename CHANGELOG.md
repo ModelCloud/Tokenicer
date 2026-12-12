@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Run the SentencePiece normalizer, BPE and unigram segmenters, and decoder in the native C engine. Remove Cython and setuptools from the runtime requirements; PyPcre 0.9.1 or newer is the only one. setuptools remains the build backend for the source distribution.
+- Keep the pure-Python kernels as the fallback when the C compiler is unavailable or `EngineConfig(jit=False)` is set. The tiktoken byte-pair fallback for vocabularies the native encoder rejects now runs in pure Python.
+- Add SentencePiece entry points to the C ABI (version 3). The change is additive.
+
 ## 0.1.2
 
 - Run saved tokenizer graphs and legacy Qwen2 and Dream assets through TokeNicer's own engines. Remove Hugging Face Tokenizers from the installation and runtime.

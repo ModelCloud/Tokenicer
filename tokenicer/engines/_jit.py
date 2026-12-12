@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Lazy, ABI-specific JIT cache for the CPU tokenizer kernels."""
+"""Lazy, ABI-specific JIT cache for the native tokenizer engine."""
 
 import hashlib
 import importlib.util
@@ -16,16 +16,16 @@ import sys
 import sysconfig
 import tempfile
 from contextlib import contextmanager
-from importlib.metadata import version
 from pathlib import Path
 from threading import Lock
+from types import SimpleNamespace
 
-from . import _kernels
+from . import _kernels, _native_kernels
 from .config import EngineConfig
 
 
 _lock = Lock()
-_backend = None
+_bound_kernels = None
 _native_backend = None
 _native_failed_config = None
 _build_lock_fd = None
@@ -34,19 +34,6 @@ _C_HEADER_PATHS = ("CPATH", "C_INCLUDE_PATH")
 _C_TOOLCHAIN_PATHS = (*_C_HEADER_PATHS, "LIBRARY_PATH", "COMPILER_PATH")
 _NATIVE_BUILD_ENV = ("CC", "CFLAGS", *_MACOS_BUILD_ENV, *_C_TOOLCHAIN_PATHS)
 _COMPILER_WRAPPERS = {"ccache", "sccache", "distcc", "icecc"}
-_MSVC_BUILD_ENV = (
-    "CL",
-    "_CL_",
-    "LINK",
-    "_LINK_",
-    "DISTUTILS_USE_SDK",
-    "INCLUDE",
-    "LIB",
-    "LIBPATH",
-    "VCToolsInstallDir",
-    "WindowsSdkDir",
-    "WindowsSDKVersion",
-)
 
 
 def _after_fork():
@@ -221,18 +208,6 @@ def _build_environment(*tools):
     return env
 
 
-def _cython_build_tool_identity(name):
-    from ._native_build import _split_tool_command
-
-    command = os.environ.get(name, sysconfig.get_config_var(name))
-    try:
-        arguments = _split_tool_command(command or "")
-    except ValueError:
-        # The build subprocess still interprets and reports its own options.
-        return "", "", ""
-    return _toolchain_identity(arguments) if arguments else ("", "", "")
-
-
 def _load_extension(name, target):
     spec = importlib.util.spec_from_file_location(name, target)
     if spec is None or spec.loader is None:
@@ -252,69 +227,33 @@ def _reuse_extension(name, target):
     return None
 
 
-def _native():
-    root = Path(__file__).parent
-    builder = root / "_build.py"
-    digest = hashlib.sha256(builder.read_bytes())
-    digest.update((root / "_kernels.py").read_bytes())
-    suffix = sysconfig.get_config_var("EXT_SUFFIX")
-    env = _build_environment("CC", "LDSHARED")
-    compiler_env = ("CC", "CFLAGS", "CPPFLAGS", "LDFLAGS", "ARCHFLAGS", "LDSHARED")
-    compiler_env += _MACOS_BUILD_ENV + _C_TOOLCHAIN_PATHS
-    if sys.platform == "win32":
-        compiler_env += _MSVC_BUILD_ENV
-    # Co-installed distributions load extensions in separate Python package namespaces.
-    for value in (
-        __package__,
-        suffix,
-        sys.version,
-        platform.machine(),
-        sysconfig.get_platform(),
-        version("Cython"),
-        version("setuptools"),
-        *(env.get(key, "") for key in compiler_env),
-        *_cython_build_tool_identity("CC"),
-        *_cython_build_tool_identity("LDSHARED"),
-    ):
-        digest.update(b"\0" + value.encode())
-    cache = Path.home() / ".cache" / "tokenicer" / "jit" / digest.hexdigest()
-    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-    target = cache / ("_tokenicer_native" + suffix)
-    module_name = f"{__package__}._tokenicer_native"
-    with _build_lock(cache / "build.lock"):
-        loaded = _reuse_extension(module_name, target)
-        if loaded is not None:
-            return loaded
-        with tempfile.TemporaryDirectory(dir=cache) as build:
-            result = subprocess.run(
-                _builder_command(builder, dependencies=("Cython", "setuptools")),
-                cwd=build,
-                env=env,
-                check=False,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-            )
-            if result.returncode:
-                raise RuntimeError(result.stdout[-4000:])
-            os.replace(Path(build) / target.name, target)
-        return _load_extension(module_name, target)
-
-
 def kernels(config: EngineConfig):
-    """Disabled engines bypass even an already-loaded native backend."""
-    global _backend
+    """SentencePiece and byte-pair kernels for ``config``.
+
+    With the JIT enabled and the native engine available, SentencePiece
+    normalization, segmentation and decoding run in C. Otherwise the pure
+    Python reference in ``_kernels`` runs; ``native()`` has already logged why
+    the engine is unavailable. Disabled engines bypass even an already-loaded
+    native backend.
+    """
+    global _bound_kernels
     if not config.jit:
         return _kernels
+    backend = native(config)
+    if backend is None:
+        return _kernels
     with _lock:
-        if _backend is None:
-            try:
-                _backend = _native()
-            except (ImportError, OSError, RuntimeError) as exc:
-                logging.getLogger(__name__).warning("Tokenizer JIT unavailable, using Python kernels: %s", exc)
-                _backend = _kernels
-        return _backend
+        bound = _bound_kernels
+        if bound is None or bound.backend is not backend:
+            if not hasattr(backend, "SentencePieceModel"):
+                # An external TOKENICER_NATIVE_MODULE from an older release.
+                logging.getLogger(__name__).warning(
+                    "Native tokenizer engine has no SentencePiece support, using Python kernels"
+                )
+                bound = _bound_kernels = SimpleNamespace(backend=backend, kernels=_kernels)
+            else:
+                bound = _bound_kernels = SimpleNamespace(backend=backend, kernels=_native_kernels.bind(backend))
+        return bound.kernels
 
 
 def _native_digest(env=None):
@@ -413,7 +352,7 @@ def native(config: EngineConfig):
             _native_backend = _build_native()
         except (AttributeError, ImportError, OSError, RuntimeError) as exc:
             logging.getLogger(__name__).warning(
-                "Native tokenizer engine unavailable, using compiled fallback: %s", exc
+                "Native tokenizer engine unavailable, using Python kernels: %s", exc
             )
             _native_failed_config = build_config
             return None

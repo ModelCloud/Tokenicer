@@ -780,12 +780,15 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
             api->max_id != NULL, api->default_threads != NULL,
-            api->encode_single_piece != NULL);
+            api->encode_single_piece != NULL, api->sp_create != NULL,
+            api->sp_destroy != NULL, api->sp_normalize != NULL,
+            api->sp_encode != NULL, api->sp_segment != NULL,
+            api->sp_decode != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -1206,7 +1209,8 @@ def test_abi_header_and_module_versions_match():
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version()
+    assert version == native(EngineConfig()).abi_version() == 3
+    assert len(present) == 16
     assert all(present), present
 
 

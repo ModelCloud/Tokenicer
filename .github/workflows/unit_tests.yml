@@ -113,10 +113,17 @@ jobs:
           python-version: "3.14"
           cache: pip
 
-      - name: Install package with selected setuptools
+      # setuptools is only the build backend; build with the selected version.
+      - name: Build package with selected setuptools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install . "setuptools==${{ matrix.version }}"
+          python -m pip install "setuptools==${{ matrix.version }}"
+          python -m pip install --no-build-isolation .
+
+      - name: Check runtime requirements
+        run: |
+          python -I -c "from importlib.metadata import requires; reqs = requires('TokeNicer'); print(reqs); assert not [r for r in reqs if 'extra ==' not in r and not r.startswith('pypcre')], reqs"
+          python -I -c "import sys, tokenicer; from tokenicer.engines import _jit; assert _jit.kernels(_jit.EngineConfig()).__name__ == 'tokenicer.engines._native_kernels'; assert 'Cython' not in sys.modules and 'setuptools' not in sys.modules"
 
       - name: Show versions
         run: |

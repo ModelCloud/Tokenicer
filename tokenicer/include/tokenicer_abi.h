@@ -2,8 +2,8 @@
  * SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
  * SPDX-License-Identifier: Apache-2.0
  *
- * Stable C ABI for calling Tokenicer's native BPE engine from another
- * CPython extension, without going through Python objects.
+ * Stable C ABI for calling Tokenicer's native BPE and SentencePiece engines
+ * from another CPython extension, without going through Python objects.
  *
  * Call ``tokenicer.abi()`` for the ``tokenicer._abi`` PyCapsule:
  *
@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 2
+#define TOKENICER_ABI_VERSION 3
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
 #ifdef __cplusplus
@@ -55,6 +55,59 @@ typedef struct {
     size_t *counts;
     size_t count;
 } tokenicer_batch;
+
+/* ABI v3: SentencePiece (``tokenizer.model``) engine. */
+typedef struct tokenicer_sentencepiece tokenicer_sentencepiece;
+
+/* tokenicer_sentencepiece_spec.model_type (TrainerSpec.model_type). */
+#define TOKENICER_SP_UNIGRAM 1
+#define TOKENICER_SP_BPE 2
+
+/* tokenicer_sentencepiece_spec.flags (TrainerSpec). */
+#define TOKENICER_SP_BYTE_FALLBACK (1u << 0)
+#define TOKENICER_SP_TREAT_WHITESPACE_AS_SUFFIX (1u << 1)
+
+/* normalizer_flags and denormalizer_flags (NormalizerSpec). */
+#define TOKENICER_SP_ADD_DUMMY_PREFIX (1u << 0)
+#define TOKENICER_SP_REMOVE_EXTRA_WHITESPACES (1u << 1)
+#define TOKENICER_SP_ESCAPE_WHITESPACES (1u << 2)
+
+/*
+ * The fields of a SentencePiece ``ModelProto`` that encoding and decoding
+ * read, flattened.  Set ``struct_size`` to ``sizeof(tokenicer_sentencepiece_spec)``.
+ *
+ *   pieces/piece_offsets  UTF-8 piece bytes in id order; piece_offsets has
+ *                         piece_count + 1 entries
+ *   piece_types           SentencePiece.Type per piece (1 NORMAL .. 6 BYTE)
+ *   piece_scores          SentencePiece.score per piece
+ *   unk_id                TrainerSpec.unk_id, used when no piece is UNKNOWN
+ *   unk_surface           TrainerSpec.unk_surface (UTF-8)
+ *   charsmap              normalizer_spec.precompiled_charsmap (may be empty)
+ *   denormalizer_charsmap denormalizer_spec.precompiled_charsmap; empty means
+ *                         no denormalizer
+ *
+ * User-defined symbols are the USER_DEFINED pieces, as in SentencePiece.
+ */
+typedef struct {
+    size_t struct_size;
+    const uint8_t *pieces;
+    size_t pieces_length;
+    const uint32_t *piece_offsets;
+    uint32_t piece_count;
+    const uint8_t *piece_types;
+    const float *piece_scores;
+    int32_t model_type;
+    int32_t unk_id;
+    uint32_t flags;
+    const uint8_t *unk_surface;
+    size_t unk_surface_length;
+    const uint8_t *charsmap;
+    size_t charsmap_length;
+    uint32_t normalizer_flags;
+    const uint8_t *denormalizer_charsmap;
+    size_t denormalizer_charsmap_length;
+    uint32_t denormalizer_flags;
+} tokenicer_sentencepiece_spec;
 
 typedef struct {
     int version;
@@ -143,6 +196,67 @@ typedef struct {
     int (*encode_single_piece)(const tokenicer_encoder *encoder,
                                const uint8_t *piece, size_t length,
                                tokenicer_buffer *out);
+
+    /*
+     * ABI v3: build a SentencePiece processor.  Every buffer is copied; the
+     * caller may free the spec immediately.  Returns NULL on invalid input
+     * (including an empty user-defined piece or an incomplete byte-fallback
+     * vocabulary) or allocation failure; ``errbuf`` receives a diagnostic.
+     * The processor is immutable and may be shared by any number of threads.
+     */
+    tokenicer_sentencepiece *(*sp_create)(
+        const tokenicer_sentencepiece_spec *spec, char *errbuf, size_t errcap);
+
+    void (*sp_destroy)(tokenicer_sentencepiece *processor);
+
+    /*
+     * ABI v3: apply the normalizer (``SentencePieceProcessor.Normalize``)
+     * with U+2581 escaping, into a caller-owned buffer.  ``text`` is UTF-8.
+     *
+     * Returns 0 and sets ``*out_len``; -1 on invalid arguments or allocation
+     * failure; -3 when ``capacity`` is too small, with ``*out_len`` set to the
+     * required size; -4 when the charsmap indexes outside its own trie.
+     */
+    int (*sp_normalize)(const tokenicer_sentencepiece *processor,
+                        const uint8_t *text, size_t length, uint8_t *buffer,
+                        size_t capacity, size_t *out_len);
+
+    /*
+     * ABI v3: normalize and encode ``text`` into ids
+     * (``SentencePieceProcessor.encode`` without BOS/EOS).
+     *
+     * Appends to ``out`` like ``encode``.  Returns 0, -1 on invalid arguments
+     * or allocation failure, -2 when the model has no unknown id but needs one,
+     * or -4 for a malformed charsmap or unknown id.  On failure ``out`` is
+     * unchanged.
+     */
+    int (*sp_encode)(const tokenicer_sentencepiece *processor,
+                     const uint8_t *text, size_t length, tokenicer_buffer *out);
+
+    /*
+     * ABI v3: segment already normalized bytes into pieces
+     * (``EncodeAsPieces`` after ``sp_normalize``).  Appends one id to
+     * ``ids`` and the end byte offset of that piece to ``ends`` per piece;
+     * piece i spans ``[ends[i - 1], ends[i])`` with ``ends[-1] == 0``.
+     * Unknown pieces keep their unknown id and bytes. Inputs must be shorter
+     * than 4 GiB.  Return codes and rollback match ``sp_encode``.
+     */
+    int (*sp_segment)(const tokenicer_sentencepiece *processor,
+                      const uint8_t *normalized, size_t length,
+                      tokenicer_buffer *ids, tokenicer_buffer *ends);
+
+    /*
+     * ABI v3: decode ids into UTF-8 (``SentencePieceProcessor.decode``),
+     * applying the denormalizer when the model has one.
+     *
+     * Returns 0 and sets ``*out_len``; -1 on invalid arguments or allocation
+     * failure; -2 for an id outside the vocabulary or a BYTE piece whose
+     * name has no ASCII hex value; -3 when ``capacity`` is too small, with
+     * ``*out_len`` set to the required size; -4 for a malformed denormalizer.
+     */
+    int (*sp_decode)(const tokenicer_sentencepiece *processor,
+                     const uint32_t *ids, size_t count, uint8_t *buffer,
+                     size_t capacity, size_t *out_len);
 } TokenicerApi;
 
 #ifdef __cplusplus

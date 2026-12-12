@@ -228,9 +228,13 @@ class SentencePieceProcessor:
         return normalize(text).decode("utf-8", "replace")
 
     def _encode_result(self, model, text: str, as_pieces: bool, emit_unk: bool) -> list:
-        normalized = model.normalizer.normalize(text)
         if not as_pieces:
-            return model.encoder.encode_ids(normalized)
+            encode_text_ids = getattr(model.encoder, "encode_text_ids", None)
+            if encode_text_ids is not None:
+                # The native engine normalizes and segments in one call.
+                return encode_text_ids(model.normalizer, text)
+            return model.encoder.encode_ids(model.normalizer.normalize(text))
+        normalized = model.normalizer.normalize(text)
         result = model.encoder.encode(normalized)
         byte_fallback = model.proto.trainer_spec.byte_fallback
         output = []

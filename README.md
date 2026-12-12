@@ -19,7 +19,7 @@ A clean PyPI install may compile the PyPcre dependency, which requires a compati
 pip install tokenicer
 ```
 
-The base install covers checkpoint loading, the native SentencePiece and BPE engines, and chat-template rendering. TokeNicer runs saved checkpoint graphs through its own engines. The base install includes PyPcre for regex matching and Cython and setuptools for the native build path. Hugging Face Tokenizers is used in development tests and benchmarks as a reference.
+The base install covers checkpoint loading, the native SentencePiece and BPE engines, and chat-template rendering. TokeNicer runs saved checkpoint graphs through its own engines. The only runtime dependency is PyPcre, for regex matching. The native engine compiles on first use with the system C compiler and needs neither Cython nor setuptools at runtime; without a compiler Tokenicer runs its pure-Python kernels. Hugging Face Tokenizers is used in development tests and benchmarks as a reference.
 
 ## Load and tokenize a batch
 

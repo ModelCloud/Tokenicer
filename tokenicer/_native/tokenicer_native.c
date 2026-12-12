@@ -31,6 +31,7 @@
 #include "tc_parallel.h"
 #include "tc_regex.h"
 #include "tc_abi.h"
+#include "tc_sp_python.h"
 #include "pypcre_abi.h"
 
 /* The module and the published C ABI share one version number. */
@@ -1118,6 +1119,9 @@ static int module_exec(PyObject *module) {
         Py_DECREF(&TcEncoderType);
         return -1;
    }
+    if (tc_sp_register(module) < 0) {
+        return -1;
+    }
     {
         /*
          * Publish the C ABI.  The capsule owns a module reference so the
@@ -1154,7 +1158,7 @@ static PyModuleDef_Slot module_slots[] = {
 static struct PyModuleDef module_def = {
     PyModuleDef_HEAD_INIT,
     .m_name = "tokenicer._toknicer",
-    .m_doc = "GIL-free Tokenicer BPE engine.",
+    .m_doc = "GIL-free Tokenicer BPE and SentencePiece engine.",
     .m_size = 0,
     .m_methods = module_methods,
     .m_slots = module_slots,

@@ -1,7 +1,7 @@
 # C ABI
 
 Tokenicer publishes a versioned C ABI so another CPython extension can run the
-native BPE engine without building Python lists or holding the GIL. The header
+native BPE and SentencePiece engines without building Python lists or holding the GIL. The header
 ships with the package at `tokenicer/include/tokenicer_abi.h`.
 
 ## Getting the table
@@ -70,6 +70,42 @@ bytes without splitting them or requiring valid UTF-8.
 The output appends to a zero-initialized or existing ABI buffer. Release it
 with `buffer_free` when finished. A zero-length piece is a no-op.
 
+### SentencePiece (ABI v3)
+
+`sp_create` builds an immutable SentencePiece processor from a flattened
+`tokenizer.model`: the pieces in id order, their types and scores, the
+trainer and normalizer flags, and the normalizer and denormalizer charsmaps.
+It copies every buffer. Set `spec.struct_size = sizeof(spec)`.
+
+```c
+tokenicer_sentencepiece_spec spec = {
+    .struct_size = sizeof(spec),
+    .pieces = blob, .pieces_length = blob_length,
+    .piece_offsets = offsets, .piece_count = count,  /* count + 1 offsets */
+    .piece_types = types, .piece_scores = scores,
+    .model_type = TOKENICER_SP_UNIGRAM, .unk_id = 0,
+    .flags = TOKENICER_SP_BYTE_FALLBACK,
+    .unk_surface = (const uint8_t *)" \xe2\x81\x87 ", .unk_surface_length = 5,
+    .charsmap = charsmap, .charsmap_length = charsmap_length,
+    .normalizer_flags = TOKENICER_SP_ADD_DUMMY_PREFIX
+        | TOKENICER_SP_REMOVE_EXTRA_WHITESPACES | TOKENICER_SP_ESCAPE_WHITESPACES,
+};
+tokenicer_sentencepiece *sp = api->sp_create(&spec, error, sizeof(error));
+
+tokenicer_buffer ids = {0};
+if (api->sp_encode(sp, text, text_length, &ids) != 0) { /* -1, -2 or -4 */ }
+int rc = api->sp_decode(sp, ids.ids, ids.length, bytes, sizeof(bytes), &written);
+api->buffer_free(&ids);
+api->sp_destroy(sp);
+```
+
+`sp_encode` matches `SentencePieceProcessor.encode` without BOS or EOS.
+`sp_normalize` and `sp_segment` expose the two halves separately:
+`sp_segment` appends each piece id and its end offset in the normalized
+bytes. `sp_decode` applies the denormalizer when the spec has one and
+replaces invalid UTF-8 as CPython's `errors="replace"` does. The results are
+the ones the Python `SentencePieceProcessor` returns for the same model.
+
 ### Batches
 
 ```c
@@ -96,11 +132,15 @@ without starting or expanding the worker pool.
 | `encode_single_piece` | `0` | `-1` bad args or insufficient storage, `-2` unrepresentable span |
 | `encode_batch` | `0` | `-1` OOM, `-2` unrepresentable span |
 | `decode` | `0`, `*out_len` set | `-1` bad args, `-2` unknown id, `-3` short buffer |
+| `sp_create` | processor | `NULL`, message in `errbuf` |
+| `sp_normalize` | `0`, `*out_len` set | `-1` bad args or OOM, `-3` short buffer (`*out_len` is the required size), `-4` malformed charsmap |
+| `sp_encode`, `sp_segment` | `0` | `-1` bad args or OOM, `-2` no unknown id when one is needed, `-4` malformed charsmap or unknown id; outputs unchanged |
+| `sp_decode` | `0`, `*out_len` set | `-1` bad args or OOM, `-2` id out of range or BYTE piece without an ASCII hex value, `-3` short buffer, `-4` malformed denormalizer |
 
 Rules the implementation guarantees:
 
-- No function dereferences a `NULL` argument; `destroy`, `buffer_free` and
-  `batch_free` accept `NULL`.
+- No function dereferences a `NULL` argument; `destroy`, `sp_destroy`,
+  `buffer_free` and `batch_free` accept `NULL`.
 - `create` rejects a `NULL` pattern, a zero-length vocabulary, and
   inconsistent `offsets`/`ranks`/`token_ids` lengths. On failure it
   writes a NUL-terminated diagnostic if the caller supplies a buffer
@@ -129,8 +169,8 @@ Rules the implementation guarantees:
 
 ## Threading
 
-An encoder is immutable after `create` and may be shared by any number of
-threads. Match state and piece caches are per thread, keyed by the encoder's
+An encoder is immutable after `create`, and a SentencePiece processor after
+`sp_create`; either may be shared by any number of threads. Match state and piece caches are per thread, keyed by the encoder's
 identity. No call requires the GIL.
 
 ## Versioning
@@ -142,6 +182,12 @@ functions are appended to the struct; the existing prefix keeps its meaning.
 ABI v2 appends `encode_single_piece` and preserves the ABI v1 fields and
 their meaning. Use a minimum-version check for the newest entry you call.
 Consumers that require an exact version must update that check for v2.
+
+ABI v3 appends `sp_create`, `sp_destroy`, `sp_normalize`, `sp_encode`,
+`sp_segment` and `sp_decode`, and the `tokenicer_sentencepiece_spec` type.
+It is additive: the v2 fields and their meaning are unchanged, so a consumer
+that checks `api->version >= 2` keeps working. Consumers that require an
+exact version must update that check for v3.
 
 ## Fuzzing
 

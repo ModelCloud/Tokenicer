@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Compile the native BPE engine into the JIT cache.
+"""Compile the native BPE and SentencePiece engine into the JIT cache.
 
 The engine consumes PyPcre's stable C ABI (``pcre/include/pypcre_abi.h``).  It
 does not link PCRE2 and does not compile or bind a regex engine of its own.
@@ -29,6 +29,8 @@ _SOURCES = (
     "tc_parallel.c",
     "tc_unicode.c",
     "tc_encoder.c",
+    "tc_sentencepiece.c",
+    "tc_sp_python.c",
     "tokenicer_native.c",
 )
 
