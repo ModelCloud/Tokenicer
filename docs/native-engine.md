@@ -335,13 +335,15 @@ classifier validates UTF-8 and looks up Unicode properties. The scanner lives
 in `tc_scan.h` so the encoder can inline its piece handler and avoid an
 indirect call per piece.
 
-Decode packs each token's byte offset and length into one 32-bit word when
-the blob fits 24 bits and every token is shorter than 256 bytes (the common
-case), halving the lookup table, and reuses up to 1 MiB of scratch storage
-per thread for each of its byte and ID buffers. Larger buffers are released
-after the request. Token ids are read from CPython's compact
-integer digit when available, avoiding the general overflow-checked
-conversion for every id. Native decoding accepts integer index objects such as NumPy integer scalars.
+Decode uses an immutable token-ID table. For vocabularies with token
+spellings below 256 bytes, an entry can store up to eight bytes directly
+or point into the padded byte blob. Longer spellings use an offset and
+length. When supported by CPython, decoding exact lists and tuples of
+compact integers reads each ID and copies its bytes in one pass. The
+decoder borrows list items only while holding the list lock and falls
+back to the general decoder for unsupported IDs or insufficient output
+space. Each thread reuses up to 1 MiB of byte and ID scratch storage.
+Larger buffers are released after the request. Native decoding accepts integer index objects such as NumPy integer scalars.
 It raises `OverflowError` for IDs
 outside the unsigned 32-bit range and identifies an unknown in-range ID in
 `KeyError`. The Python `Encoding` API still handles special and decode-only
@@ -380,9 +382,9 @@ checkpoint's merge priorities back to its token ids.
 
 The native decoder is a straight byte-concatenation pass with the GIL
 released; it is roughly 2.7x faster than the Rust 1.0rc decoder and 8-9x
-faster than tiktoken at long-context sizes. Tokens of up to eight bytes use a single 64-bit load and store when the
-output buffer has eight bytes available. The vocabulary blob is padded for
-the fixed-width read. The output cursor advances by the actual token length.
+faster than tiktoken at long-context sizes. Inline entries use a single 64-bit load and store when the output buffer
+has eight bytes available. The output cursor advances by the actual token
+length.
 
 ### Small, medium, and large
 

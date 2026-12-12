@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fuse ordinary BPE token ID reads with byte reconstruction for compact integer lists and tuples on little-endian CPython 3.13 and 3.14.
+
 - Speed up native BPE decode with fixed-width copies for tokens up to eight bytes.
 
 ## 0.1.3

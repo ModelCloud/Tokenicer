@@ -10,6 +10,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -62,10 +63,53 @@ int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
 int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
                       size_t count, uint8_t **out, size_t *out_len);
 
+/* The returned table and blob are owned by the encoder. */
+const uint64_t *tc_encoder_inline_decode_table(const tc_encoder *encoder,
+                                               uint32_t *max_id,
+                                               const uint8_t **blob);
+
+#define TC_DECODE_EXTERNAL_TAG 254u
+
 /*
- * Decode into a caller-owned buffer.  Returns 0, -1, -2 (unknown id), or -3
- * when `capacity` is too small; the caller can grow and retry. On -2,
- * `unknown_id` receives the first unknown id if supplied.
+ * The high byte contains the size for entries of fewer than eight bytes.
+ * An eight-byte entry occupies the entire word unless its last byte would
+ * collide with a size or reserved tag. External entries carry a blob offset
+ * and length. UINT64_MAX marks an absent token.
+ */
+static inline int tc_decode_inline_entry(uint64_t entry, const uint8_t *blob,
+                                         uint8_t *output, size_t capacity) {
+    unsigned tag = (unsigned)(entry >> 56);
+    if (tag < TC_DECODE_EXTERNAL_TAG) {
+        unsigned size = tag < 8 ? tag : 8;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        if (capacity >= sizeof(entry)) {
+            memcpy(output, &entry, sizeof(entry));
+            return (int)size;
+        }
+#endif
+        if (size > capacity) {
+            return -3;
+        }
+        for (unsigned i = 0; i < size; i++) {
+            output[i] = (uint8_t)(entry >> (8u * i));
+        }
+        return (int)size;
+    }
+    unsigned size = (uint8_t)(entry >> 32);
+    if (entry == UINT64_MAX) {
+        return -2;
+    }
+    if (size > capacity) {
+        return -3;
+    }
+    memcpy(output, blob + (uint32_t)entry, size);
+    return (int)size;
+}
+
+/*
+ * Decode into a caller-owned buffer. Returns 0, -1, -2 (unknown ID), or -3
+ * when capacity is too small. On -2, unknown_id receives the first unknown
+ * ID if supplied.
  */
 int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
                            size_t count, uint8_t *buffer, size_t capacity,

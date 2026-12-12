@@ -286,6 +286,36 @@ def test_native_small_decode_batches_match_scalar_and_preserve_fallbacks():
     assert encoding.decode_batch([[0]], threads=1) == ["overridden"]
 
 
+@pytest.mark.parametrize("long_token", [False, True], ids=["inline", "wide-table"])
+def test_native_decode_handles_reserved_inline_token_tags(long_token):
+    spellings = [
+        b"a",
+        b"abcdefgh",
+        b"abcdefg\x00",
+        b"abcdefg\x07",
+        b"abcdefg\xfe",
+        b"abcdefg\xff",
+        b"abcdefghijk",
+    ]
+    if long_token:
+        spellings.append(b"x" * 256)
+    encoding = Encoding(
+        "inline-decode-tags",
+        pat_str=".",
+        mergeable_ranks={piece: i for i, piece in enumerate(spellings)},
+        special_tokens={},
+    )
+    assert encoding._native_encoder is not None
+    ids = list(range(len(spellings)))
+    expected = b"".join(spellings)
+    assert encoding.decode_bytes(ids) == expected
+    assert encoding.decode(tuple(ids)) == expected.decode("utf-8", "replace")
+    assert encoding.decode_batch([ids, []], threads=1) == [
+        expected.decode("utf-8", "replace"),
+        "",
+    ]
+
+
 @pytest.mark.parametrize("special_id", [-1, 1 << 32])
 def test_native_encoding_round_trips_configured_wide_special_ids(special_id):
     encoding = Encoding(

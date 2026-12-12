@@ -762,6 +762,60 @@ static void tc_scratch_trim(tc_decode_scratch *scratch) {
     }
 }
 
+/* This loop uses CPython 3.13 and 3.14's compact-integer layout. */
+#if PY_VERSION_HEX >= 0x030D0000 && PY_VERSION_HEX < 0x030F0000 && \
+    !defined(Py_LIMITED_API) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define TC_PY_INLINE_DECODE 1
+/* Keep the list locked while borrowing Python integer objects. No Python
+ * callbacks or allocations occur between acquiring and releasing the lock. */
+static int tc_inline_decode_row(PyObject *row, const uint64_t *table,
+                                const uint8_t *blob, uint32_t max_id,
+                                uint8_t *buffer, size_t capacity, size_t *ids_left,
+                                size_t *length) {
+    int list = PyList_CheckExact(row);
+    if (!list && !PyTuple_CheckExact(row)) {
+        return 0;
+    }
+    size_t index = 0, position = 0, count;
+    Py_BEGIN_CRITICAL_SECTION(row);
+    count = (size_t)(list ? PyList_GET_SIZE(row) : PyTuple_GET_SIZE(row));
+    PyObject *const *items = list ? ((PyListObject *)row)->ob_item
+                                  : ((PyTupleObject *)row)->ob_item;
+    if (count <= *ids_left) {
+        for (; index < count; index++) {
+            PyObject *item = items[index];
+            if (!PyLong_CheckExact(item)) {
+                break;
+            }
+            const PyLongObject *number = (const PyLongObject *)item;
+            /* A compact PyLong uses sign tags 0, 1, and 2 for positive,
+             * zero, and negative values. Read a digit only for positives. */
+            uintptr_t tag = number->long_value.lv_tag;
+            if (tag >= (2u << _PyLong_NON_SIZE_BITS) || (tag & 2u)) {
+                break;
+            }
+            uint32_t id = (tag & 1u) ? 0 : number->long_value.ob_digit[0];
+            if (id > max_id) {
+                break;
+            }
+            int size = tc_decode_inline_entry(table[id], blob, buffer + position,
+                                               capacity - position);
+            if (size < 0) {
+                break;
+            }
+            position += (size_t)size;
+        }
+    }
+    Py_END_CRITICAL_SECTION();
+    *length = position;
+    if (index != count) {
+        return 0;
+    }
+    *ids_left -= count;
+    return 1;
+}
+#endif
+
 static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
                               size_t *length, tc_decode_scratch **scratch_out) {
     uint32_t *ids = NULL;
@@ -774,6 +828,29 @@ static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
         PyErr_SetString(PyExc_RuntimeError, "encoder is not initialized");
         return NULL;
     }
+#ifdef TC_PY_INLINE_DECODE
+    int exact_list = PyList_CheckExact(tokens_obj);
+    if (exact_list || PyTuple_CheckExact(tokens_obj)) {
+        uint32_t max_id;
+        const uint8_t *blob;
+        const uint64_t *table = tc_encoder_inline_decode_table(self->encoder,
+                                                               &max_id, &blob);
+        size_t hint = (size_t)(exact_list ? PyList_GET_SIZE(tokens_obj)
+                                          : PyTuple_GET_SIZE(tokens_obj));
+        /* The actual length is checked again under the row lock. Size for
+         * the common case and use the general decoder if the guess is short. */
+        size_t ids_left = SIZE_MAX;
+        scratch = tc_decode_scratch_get();
+        if (table != NULL && scratch != NULL && hint <= (SIZE_MAX - 16) / 5 &&
+            tc_decode_scratch_reserve(scratch, hint * 5 + 16) == 0 &&
+            tc_inline_decode_row(tokens_obj, table, blob, max_id, scratch->bytes,
+                                 scratch->capacity, &ids_left, length) &&
+            *length <= PY_SSIZE_T_MAX) {
+            *scratch_out = scratch;
+            return scratch->bytes;
+        }
+    }
+#endif
     if (tc_parse_ids(tokens_obj, &ids, &count) != 0) {
         return NULL;
     }
@@ -957,6 +1034,28 @@ static PyObject *TcEncoder_decode_small_batch(TcEncoderObject *self,
         }
         total += length;
     }
+#ifdef TC_PY_INLINE_DECODE
+    uint32_t max_id;
+    const uint8_t *blob;
+    const uint64_t *table =
+        tc_encoder_inline_decode_table(self->encoder, &max_id, &blob);
+    uint8_t inline_bytes[TC_SMALL_DECODE_MAX_BYTES];
+    if (table != NULL) {
+        size_t ids_left = TC_SMALL_DECODE_MAX_IDS;
+        for (i = 0; i < count; i++) {
+            size_t start = output_offsets[i];
+            size_t length;
+            if (!tc_inline_decode_row(PySequence_Fast_GET_ITEM(rows, i), table,
+                                      blob, max_id, inline_bytes + start,
+                                      sizeof(inline_bytes) - start, &ids_left, &length)) {
+                goto done;
+            }
+            output_offsets[i + 1] = start + length;
+        }
+        bytes = inline_bytes;
+        goto make_result;
+    }
+#endif
     if (total > id_capacity) {
         heap_ids = malloc(total * sizeof(*heap_ids) + TC_SMALL_DECODE_MAX_BYTES);
         if (heap_ids == NULL) {
@@ -994,6 +1093,9 @@ static PyObject *TcEncoder_decode_small_batch(TcEncoderObject *self,
         goto done;
     }
 
+#ifdef TC_PY_INLINE_DECODE
+make_result:
+#endif
     result = PyList_New(count);
     if (result == NULL) {
         goto done;
