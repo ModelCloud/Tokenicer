@@ -144,6 +144,40 @@ def test_saved_qwen_graph_runs_native_bpe_with_normalization_and_added_tokens(tm
             )
 
 
+def test_saved_qwen_graph_uses_unicode_white_space(tmp_path):
+    alphabet = _bytes_to_unicode()
+    vocab = {char: byte for byte, char in alphabet.items()}
+    space = alphabet[0x20]
+    lead, middle, end = (alphabet[byte] for byte in "\u202f".encode())
+    prefix = lead + middle
+    narrow_space = prefix + end
+    merged = space + narrow_space
+    vocab.update({prefix: 256, narrow_space: 257, merged: 258})
+    reference = Tokenizer(
+        models.BPE(vocab, [(lead, middle), (prefix, end), (space, narrow_space)])
+    )
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(_QWEN_PRETOKENIZE), behavior="isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    actual = load(tmp_path)
+    text = " \u202f\u180e\u2028字"
+    expected = reference.encode(text).ids
+    assert expected[:2] == [0x20, 257]
+    assert actual.encode(text) == expected
+
+    graph = actual._backend._backend
+    if native(EngineConfig()) is not None:
+        assert graph._native_scan
+        graph._native_scan = False
+        assert actual.encode(text) == expected
+
+
 def test_qwen4_checkpoint_uses_compatibility_graph(tmp_path):
     vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
     vocab["ab"] = 256

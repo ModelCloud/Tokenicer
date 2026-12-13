@@ -14,7 +14,14 @@ from heapq import heappop, heappush
 
 import pcre
 
-from ._saved_text import BYTE_DECODER, SPACE, decoder, normalizer, pretokenizer
+from ._saved_text import (
+    BYTE_DECODER,
+    SPACE,
+    _saved_regex_pattern,
+    decoder,
+    normalizer,
+    pretokenizer,
+)
 from .wordpiece import WordPieceProcessor
 
 _PIECE_CACHE_LIMIT = 4096
@@ -270,17 +277,18 @@ def _native_bytelevel_bpe(graph, model, bpe):
     if tables is None:
         return None, False
 
-    # Only bypass saved pre-tokenization for exact Qwen splits on ASCII.
-    # Qwen4's additional combining-mark classes do not affect ASCII.
+    # These Qwen splits cover the subject and need no Python gap handling.
+    # Use the same Unicode category tables as saved pre-tokenization.
     qwen4_pattern = _QWEN_PRETOKENIZE.replace(
         r"\p{L}+", r"[\p{L}\p{M}]+"
     ).replace(r"[^\s\p{L}\p{N}]", r"[^\s\p{L}\p{M}\p{N}]")
     split = stages[0]
     bytelevel = stages[-1]
-    ascii_scan = (
+    split_pattern = (split.get("pattern") or {}).get("Regex")
+    native_scan = (
         len(stages) == 2
         and split.get("type") == "Split"
-        and (split.get("pattern") or {}).get("Regex") in (_QWEN_PRETOKENIZE, qwen4_pattern)
+        and split_pattern in (_QWEN_PRETOKENIZE, qwen4_pattern)
         and split.get("behavior") == "Isolated"
         and not split.get("invert", False)
         and not bytelevel.get("add_prefix_space", True)
@@ -288,13 +296,9 @@ def _native_bytelevel_bpe(graph, model, bpe):
         and not bpe.ignore_merges
         and BYTE_DECODER.keys() <= bpe.vocab.keys()
     )
-    pattern = r"(?!)"
-    if ascii_scan:
-        pattern = _QWEN_PRETOKENIZE.replace(r"\s", r"\p{White_Space}").replace(
-            r"\S", r"\P{White_Space}"
-        )
+    pattern = _saved_regex_pattern(split_pattern) if native_scan else r"(?!)"
     try:
-        return backend.Encoder(pattern, *_pack_vocabulary(*tables)), ascii_scan
+        return backend.Encoder(pattern, *_pack_vocabulary(*tables)), native_scan
     except (ValueError, OverflowError):
         return None, False
 
@@ -493,7 +497,7 @@ class SavedGraph:
         if kind not in ("BPE", "WordPiece", "WordLevel", "Unigram"):
             raise ValueError(f"Tokenicer: unsupported saved model type {kind!r}")
         self._native_bpe = None
-        self._native_ascii_scan = False
+        self._native_scan = False
         self._bpe_ignore_merges = False
         if kind == "Unigram":
             self.vocab = {entry[0]: index for index, entry in enumerate(model["vocab"])}
@@ -505,7 +509,7 @@ class SavedGraph:
             if kind == "BPE":
                 bpe = _BPE(model, self.vocab)
                 self._bpe_ignore_merges = bpe.ignore_merges
-                self._native_bpe, self._native_ascii_scan = _native_bytelevel_bpe(
+                self._native_bpe, self._native_scan = _native_bytelevel_bpe(
                     graph, model, bpe
                 )
                 self.encode_piece = (
@@ -676,7 +680,7 @@ class SavedGraph:
             for part, token_id in self.normalized_tokens.split(self.normalize(raw)):
                 if token_id is not None:
                     ids.append(token_id)
-                elif self._native_ascii_scan and part.isascii():
+                elif self._native_scan:
                     ids.extend(self._native_bpe.encode_ordinary(part))
                 else:
                     for piece in self.pre_tokenize(part, first):

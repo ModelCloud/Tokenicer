@@ -131,8 +131,10 @@ current messages, configuration, and keyword arguments.
 - Saved graphs with the Qwen split and ByteLevel stages can use the native
   BPE engine when the vocabulary has all byte symbols and the merge table
   can be flattened without changing merge order. Added-token matching and
-  normalization follow the saved graph. ASCII spans use the native scanner.
-  Other spans use saved pre-tokenization with native BPE per piece. The
+  normalization follow the saved graph. Exact Qwen splits can use the native
+  scanner for both ASCII and Unicode text, with the saved graph's Unicode
+  categories and White_Space property. Other eligible graphs use saved
+  pre-tokenization with native BPE per piece. The
   ByteLevel decoder uses the native table for representable ID lists and
   tuples. Qwen4 checkpoints can load their published graph from
   `tokenizer-compat/`. The saved graph handles exact vocabulary matches
