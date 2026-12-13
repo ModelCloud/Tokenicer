@@ -381,11 +381,16 @@ def test_saved_split_advances_after_empty_match(tmp_path, behavior, pattern):
     ]
 
 
-def test_saved_sequence_splits_fold_into_native_pattern(tmp_path):
+@pytest.mark.parametrize("portable_pattern", [False, True])
+def test_saved_sequence_splits_fold_into_native_pattern(
+    tmp_path, monkeypatch, portable_pattern
+):
     """DeepSeek V4 style: digit/CJK/GPT splits plus ByteLevel, non-special added token."""
-    from tokenicer.lean import _bytes_to_unicode
+    from tokenicer import lean
 
-    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    if portable_pattern:
+        monkeypatch.setattr(lean, "_pcre2_supports_class_intersection", lambda: False)
+    vocab = {char: byte for byte, char in lean._bytes_to_unicode().items()}
     vocab["ab"] = len(vocab)
     reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
     reference.normalizer = normalizers.Sequence([])
@@ -412,9 +417,13 @@ def test_saved_sequence_splits_fold_into_native_pattern(tmp_path):
     tokenizer = load(path)
 
     assert type(tokenizer._backend).__name__ == "Encoding"
+    if portable_pattern:
+        assert "(?[[" not in tokenizer._backend._pat_str
     texts = [
         "",
         "abc中文def",
+        "e\u0301中文abカタカナab",
+        "a\u180e中文\u00a0ab",
         "12345",
         "  -",
         "\t\t-",

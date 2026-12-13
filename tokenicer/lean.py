@@ -16,6 +16,7 @@ import os
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -216,6 +217,15 @@ def _split_can_match_empty(pattern: str) -> bool:
     return any(m.start() == m.end() for m in pcre.finditer(pattern, sample))
 
 
+@cache
+def _pcre2_supports_class_intersection() -> bool:
+    try:
+        pcre.compile(r"(*NO_JIT)(?[[a]&[a]])")
+    except pcre.PcreErrorInvalidAfterParensQuery:
+        return False
+    return True
+
+
 def _combined_split_pattern(stages: list[Any]) -> str | None:
     """Fold ``Sequence[Split..., ByteLevel(no regex)]`` into one pattern.
 
@@ -259,10 +269,12 @@ def _combined_split_pattern(stages: list[Any]) -> str | None:
         if r"\p{N}" in raw_pattern:
             boundaries.append(r"(?=\p{N})")
         for body in excluded:
-            pattern = pattern.replace(
-                r"[\p{L}\p{M}]+",
-                r"(?[[\p{L}\p{M}]&[^" + body + r"]])+",
-            )
+            # Older system PCRE2 can express the subtraction as a lookahead.
+            if _pcre2_supports_class_intersection():
+                letter_run = rf"(?[[\p{{L}}\p{{M}}]&[^{body}]])+"
+            else:
+                letter_run = rf"(?:(?![{body}])[\p{{L}}\p{{M}}])+"
+            pattern = pattern.replace(r"[\p{L}\p{M}]+", letter_run)
         parts.append(pattern)
     # Split keeps unmatched text as gap pieces; add the complementary run so
     # the synthesized pattern truly covers every character (needed for the
