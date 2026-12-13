@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Decode every saved Unigram vocabulary ID when multiple rows share a token spelling.
 - Keep compact decoding available for vocabularies with long token spellings, including GPT-NeoX and BLOOM.
 - Build native ByteLevel decode tables faster by converting each vocabulary piece through the character-map codec.
 - Normalize nonempty literal Replace patterns directly, avoiding a regex match allocation for every occurrence.

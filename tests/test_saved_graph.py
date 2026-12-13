@@ -351,6 +351,33 @@ def test_saved_unigram_runs_simple_decoder_natively(tmp_path, mode):
         actual.decode([0x100000000])
 
 
+@pytest.mark.parametrize("force_python", [False, True])
+def test_saved_unigram_decodes_every_duplicate_spelling_id(
+    tmp_path, monkeypatch, force_python
+):
+    from tokenicer.engines import _saved_graph
+
+    vocab = [("<unk>", -8), ("a", 0), ("b", -1), ("b", -2)]
+    reference = Tokenizer(models.Unigram(vocab, unk_id=0))
+    reference.decoder = decoders.Fuse()
+    reference.add_special_tokens([AddedToken("b", special=True)])
+    reference.save(str(tmp_path / "tokenizer.json"))
+    if force_python:
+        monkeypatch.setattr(_saved_graph, "_native_piece_decoder", lambda *_: None)
+
+    actual = load(tmp_path)
+    saved = actual._backend._backend
+    if force_python:
+        assert saved._fused_unigram_decoder is None
+    elif native(EngineConfig()) is not None:
+        assert saved._fused_unigram_decoder is not None
+    for ids in ([2], [3], [1, 2, 3], [3, 1, 2]):
+        for skip in (False, True):
+            assert actual.decode(ids, skip_special_tokens=skip) == reference.decode(
+                ids, skip_special_tokens=skip
+            )
+
+
 @pytest.mark.parametrize("delimiter", [" ", "|"])
 @pytest.mark.parametrize("byte_fallback", [False, True])
 def test_saved_unigram_fuses_literal_split(tmp_path, delimiter, byte_fallback):
