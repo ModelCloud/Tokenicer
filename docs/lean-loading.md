@@ -124,6 +124,13 @@ current messages, configuration, and keyword arguments.
 
 ## Supported graphs
 
+- Saved graphs with the Qwen split and ByteLevel stages can use the native
+  BPE engine when the vocabulary has all byte symbols and the merge table
+  can be flattened without changing merge order. Added-token matching and
+  normalization follow the saved graph. ASCII spans use the native scanner.
+  Other spans use saved pre-tokenization with native BPE per piece. The
+  ByteLevel decoder uses the native table for representable ID lists and
+  tuples.
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
   DeepSeek, GPT-2, and compatible checkpoints). A standalone ByteLevel
   pre-tokenizer honors its saved `add_prefix_space` setting. Lean byte-level

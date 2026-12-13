@@ -598,6 +598,44 @@ def _bpe_requires_serialized(
     )
 
 
+def _flatten_bpe_vocabulary(vocab, merges, added_ids=()):
+    token_ids: dict[bytes, int] = {}
+    for token, token_id in vocab.items():
+        token_id = int(token_id)
+        if token_id in added_ids:
+            # The saved decoder gives the added piece precedence over the model.
+            return None
+        token_ids.setdefault(_token_bytes(token), token_id)
+    if len(token_ids) != len(vocab):
+        # Distinct saved pieces with the same decoded bytes still have distinct IDs.
+        return None
+
+    merge_ranks: dict[bytes, int] = {}
+    priority = 0
+    for token, token_id in vocab.items():
+        raw = _token_bytes(token)
+        if len(raw) == 1:
+            merge_ranks.setdefault(raw, priority)
+            priority += 1
+    declared: dict[bytes, tuple[bytes, bytes]] = {}
+    requires_pairs = False
+    for index, merge in enumerate(merges):
+        parts = merge if isinstance(merge, list) else str(merge).split(" ")
+        if len(parts) != 2:
+            continue
+        left, right = _token_bytes(parts[0]), _token_bytes(parts[1])
+        merged = left + right
+        # A merge without a result in the vocabulary cannot emit that token.
+        if merged not in token_ids:
+            continue
+        requires_pairs |= merged in declared or any(part not in vocab for part in parts)
+        declared[merged] = left, right
+        merge_ranks.setdefault(merged, 256 + index)
+    if requires_pairs or not _can_flatten_bpe_merges(declared, merge_ranks):
+        return None
+    return merge_ranks, token_ids
+
+
 def _bpe_encoding(
     graph: dict[str, Any],
     config: dict[str, Any],
@@ -639,40 +677,10 @@ def _bpe_encoding(
         for content, token_id in added_tokens.items()
         if vocab.get(content) != token_id
     }
-    token_ids: dict[bytes, int] = {}
-    for token, token_id in vocab.items():
-        token_id = int(token_id)
-        if token_id in added_ids:
-            # The saved decoder gives the added piece precedence over the model.
-            return _load_serialized_content(graph, content)
-        token_ids.setdefault(_token_bytes(token), token_id)
-    if len(token_ids) != len(vocab):
-        # Distinct saved pieces with the same decoded bytes still have distinct IDs.
+    tables = _flatten_bpe_vocabulary(vocab, merges, added_ids)
+    if tables is None:
         return _load_serialized_content(graph, content)
-
-    merge_ranks: dict[bytes, int] = {}
-    priority = 0
-    for token, token_id in vocab.items():
-        raw = _token_bytes(token)
-        if len(raw) == 1:
-            merge_ranks.setdefault(raw, priority)
-            priority += 1
-    declared: dict[bytes, tuple[bytes, bytes]] = {}
-    requires_pairs = False
-    for index, merge in enumerate(merges):
-        parts = merge if isinstance(merge, list) else str(merge).split(" ")
-        if len(parts) != 2:
-            continue
-        left, right = _token_bytes(parts[0]), _token_bytes(parts[1])
-        merged = left + right
-        # A merge without a result in the vocabulary cannot emit that token.
-        if merged not in token_ids:
-            continue
-        requires_pairs |= merged in declared or any(part not in vocab for part in parts)
-        declared[merged] = left, right
-        merge_ranks.setdefault(merged, 256 + index)
-    if requires_pairs or not _can_flatten_bpe_merges(declared, merge_ranks):
-        return _load_serialized_content(graph, content)
+    merge_ranks, token_ids = tables
 
     encoding_class = Encoding
     if pre_tokenizer.get("type") == "ByteLevel" and pre_tokenizer.get("add_prefix_space"):

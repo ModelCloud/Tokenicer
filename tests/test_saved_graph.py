@@ -2,10 +2,21 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from tokenizers import AddedToken, Regex, Tokenizer, decoders, models, pre_tokenizers
+from tokenizers import (
+    AddedToken,
+    Regex,
+    Tokenizer,
+    decoders,
+    models,
+    normalizers,
+    pre_tokenizers,
+)
 
 from tokenicer import load
+from tokenicer.engines import EngineConfig
+from tokenicer.engines._jit import native
 from tokenicer.lean import _bytes_to_unicode
+from tokenicer.local_asset import _QWEN_PRETOKENIZE
 
 
 @pytest.mark.parametrize(
@@ -90,3 +101,37 @@ def test_saved_regex_keeps_unicode_categories_with_older_pcre(tmp_path, monkeypa
     ref.save(str(tmp_path / "tokenizer.json"))
     text = "\U000105c9\u0307.\U00016ea0"
     assert load(tmp_path).encode(text) == ref.encode(text).ids
+
+
+def test_saved_qwen_graph_runs_native_bpe_with_normalization_and_added_tokens(tmp_path):
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab.update({"ab": 256, "abc": 257})
+    reference = Tokenizer(models.BPE(vocab, [("a", "b"), ("ab", "c")]))
+    reference.normalizer = normalizers.NFC()
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(_QWEN_PRETOKENIZE), behavior="isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.add_tokens([AddedToken("café", normalized=True)])
+    reference.add_special_tokens([AddedToken("<raw>", normalized=False, special=True)])
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    actual = load(tmp_path)
+    if native(EngineConfig()) is not None:
+        assert actual._backend._backend._native_bpe is not None
+        assert actual._backend._backend._native_decode
+    for text in (
+        "abc abc",
+        "  abc isn't 1!",
+        "abc café cafe\u0301<raw>世界😀",
+        "ab中abc",
+    ):
+        ids = reference.encode(text, add_special_tokens=False).ids
+        assert actual.encode(text, special_tokens=False) == ids
+        for skip in (False, True):
+            assert actual.decode(ids, skip_special_tokens=skip) == reference.decode(
+                ids, skip_special_tokens=skip
+            )
