@@ -65,6 +65,14 @@ _FULL_COVERAGE_SPLITS = frozenset(
     for numbers in (r"\p{N}", r"\p{N}{1,3}")
 )
 
+_KIMI_RANK_PATTERN = (
+    r"[\p{Han}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]*"
+    r"[\p{Ll}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]+"
+    r"[\p{Ll}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
+    r"\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
 
 def _pypcre_streaming_is_linear() -> bool:
     """PyPcre 0.9 validates each streaming UTF subject once."""
@@ -426,12 +434,16 @@ class Encoding:
             if full_coverage_override is None
             else bool(full_coverage_override)
         )
-        if full_coverage:
-            # The published Qwen and Llama patterns use Rust's Unicode
+        kimi_pattern = pat_str == _KIMI_RANK_PATTERN
+        if full_coverage or kimi_pattern:
+            # The published Qwen, Llama and Kimi patterns use Rust's Unicode
             # White_Space property. PCRE2's \s additionally includes U+180E.
             translated = translated.replace(r"\s", r"\p{White_Space}").replace(
                 r"\S", r"\P{White_Space}"
             )
+        if kimi_pattern:
+            # The Rust pattern's Han property means Script=Han.
+            translated = translated.replace(r"\p{Han}", r"\p{sc:Han}")
         self._native_encoder = None
         native_backend = native(engine_config)
         self._discover_default_threads = (

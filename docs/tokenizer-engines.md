@@ -35,6 +35,10 @@ that implements `__index__`.
 
 ## tiktoken-compatible BPE
 
+The published Kimi rank-file pattern uses Unicode White_Space and the Han script
+when translated to PCRE2. These properties preserve the pre-tokenization
+boundaries used by the checkpoint's tiktoken encoder.
+
 A rank file supplies the mergeable tokens. Use the pre-tokenization pattern and special-token IDs from the same checkpoint. For example, a model port can construct its encoding as follows.
 
 ```python
