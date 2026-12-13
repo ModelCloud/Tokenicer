@@ -127,6 +127,8 @@ ids = tokenizer.encode("Continue this text.", special_tokens=False)
 
 Use `load_qwen_bpe(vocab_file, merges_file=..., tokenizer_config_file=...)`
 only when the three files do not share a directory or have non-standard names.
+Pass `require_native_bpe=True` to raise `NotImplementedError` if those assets
+cannot use native BPE encoding and ByteLevel decoding on the current host.
 
 ## Execution options
 

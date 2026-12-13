@@ -164,13 +164,20 @@ class _SerializedTokenizer:
         return self._backend.token_to_id(token)
 
 
-def _load_serialized_graph(graph, content=None, *, apply_batch_defaults=True):
+def _load_serialized_graph(
+    graph, content=None, *, apply_batch_defaults=True, require_native_bpe=False
+):
     from .engines._saved_graph import EncodingRow, SavedGraph
 
     if not graph and content is not None:
         graph = json.loads(content)
     normalize_legacy_metaspace(graph)
     backend = SavedGraph(graph, apply_batch_defaults=apply_batch_defaults)
+    if require_native_bpe and (
+        backend._native_bpe is None
+        or (not backend._native_decode and backend._bytelevel_decoder is None)
+    ):
+        raise NotImplementedError("Tokenicer: native BPE is unavailable for this graph")
     copies = 1
     input_template = None
     processor = graph.get("post_processor") or {}
@@ -389,14 +396,7 @@ def load_serialized(tokenizer_file, *, require_native_bpe=False):
     graph = json.loads(content)
     if not isinstance(graph, dict):
         raise ValueError("Tokenicer: serialized tokenizer must be an object")  # noqa: TRY004
-    tokenizer = _load_serialized_graph(graph, content)
-    backend = tokenizer._backend
-    if require_native_bpe and (
-        backend._native_bpe is None
-        or (not backend._native_decode and backend._bytelevel_decoder is None)
-    ):
-        raise NotImplementedError("Tokenicer: native BPE is unavailable for this graph")
-    return tokenizer
+    return _load_serialized_graph(graph, content, require_native_bpe=require_native_bpe)
 
 
 def _local_file(filename):
@@ -412,8 +412,12 @@ def _named_special_tokens(config):
     return {token["content"] if isinstance(token, dict) else token for token in tokens if token is not None}
 
 
-def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
-    """Load explicit Qwen2-compatible BPE assets used by the original Dream releases."""
+def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file, require_native_bpe=False):
+    """Load explicit Qwen2-compatible BPE assets used by the original Dream releases.
+
+    Set require_native_bpe to raise NotImplementedError when the native BPE
+    encoding or ByteLevel decoding path is unavailable.
+    """
     vocab = _local_file(vocab_file)
     merges = _local_file(merges_file)
     config_path = _local_file(tokenizer_config_file)
@@ -473,7 +477,7 @@ def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
         if token not in vocabulary:
             raise ValueError(f"Tokenicer: named special token {token!r} is missing from the BPE assets")
         descriptors.append({"content": token, "id": vocabulary[token], "normalized": False, "special": True})
-    return _load_serialized_graph({
+    graph = {
         "model": {"type": "BPE", "vocab": vocabulary, "merges": pairs},
         "added_tokens": descriptors,
         "normalizer": {"type": "NFC"},
@@ -485,7 +489,8 @@ def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file):
             ],
         },
         "decoder": {"type": "ByteLevel"},
-    })
+    }
+    return _load_serialized_graph(graph, require_native_bpe=require_native_bpe)
 
 
 def load_sentencepiece(model_file, *, add_bos=False, add_eos=False, engine_config=None):

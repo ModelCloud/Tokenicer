@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -59,3 +60,29 @@ def test_native_asset_loaders_require_local_files(tmp_path):
         load_sentencepiece(tmp_path)
     with pytest.raises(ValueError, match="explicit local tokenizer file"):
         load_tiktoken("https://example.invalid/vocab.tiktoken", pattern=".", special_tokens={})
+
+
+def test_local_qwen_bpe_can_require_native_encoding_and_decode(tmp_path, monkeypatch):
+    from tokenicer.engines import EngineConfig
+    from tokenicer.engines._jit import native
+    from tokenicer.local_asset import load_qwen_bpe
+
+    vocab = tmp_path / "vocab.json"
+    vocab.write_text(json.dumps({"a": 0, "b": 1, "ab": 2}))
+    merges = tmp_path / "merges.txt"
+    merges.write_text("#version: 0.2\na b\n")
+    config = tmp_path / "tokenizer_config.json"
+    config.write_text(
+        json.dumps({"tokenizer_class": "DreamTokenizer", "added_tokens_decoder": {}})
+    )
+    options = {"merges_file": merges, "tokenizer_config_file": config}
+
+    if native(EngineConfig()) is not None:
+        tokenizer = load_qwen_bpe(vocab, require_native_bpe=True, **options)
+        assert tokenizer.encode("ab") == [2]
+        assert tokenizer.decode([2]) == "ab"
+
+    monkeypatch.setattr("tokenicer.engines._jit.native", lambda _config: None)
+    assert load_qwen_bpe(vocab, **options).encode("ab") == [2]
+    with pytest.raises(NotImplementedError, match="native BPE is unavailable"):
+        load_qwen_bpe(vocab, require_native_bpe=True, **options)
