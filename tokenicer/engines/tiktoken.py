@@ -341,6 +341,46 @@ def _special_regex(special_tokens: frozenset[str]):
         return _LargeSpecialVocabulary(tokens)
 
 
+_ENCODE_MAX_CHUNKS = 8
+_ENCODE_CHUNK_MIN_CHARS = 16 * 1024
+
+
+def _split_encode_chunks(text: str, count: int) -> list[str]:
+    """Cut ``text`` after complete newline runs for parallel BPE.
+
+    ``\\s*[\\r\\n]+`` is an isolated split, so a cut after the last newline of
+    a run never crosses a pre-token boundary.  Documents without enough
+    newlines stay whole.
+    """
+    if count <= 1 or len(text) < _ENCODE_CHUNK_MIN_CHARS:
+        return [text]
+    step = max(1, len(text) // count)
+    cuts: list[int] = []
+    for index in range(1, count):
+        position = index * step
+        cut = None
+        while position < len(text):
+            newline = text.find("\n", position)
+            if newline < 0:
+                break
+            position = newline + 1
+            if position == len(text) or text[position] not in "\r\n":
+                cut = position
+                break
+        if cut is not None and (not cuts or cut > cuts[-1]):
+            cuts.append(cut)
+    if not cuts:
+        return [text]
+    chunks: list[str] = []
+    start = 0
+    for cut in cuts:
+        chunks.append(text[start:cut])
+        start = cut
+    if start < len(text):
+        chunks.append(text[start:])
+    return chunks
+
+
 class Encoding:
     """A dependency-free drop-in for ``tiktoken.Encoding``."""
 
@@ -460,6 +500,23 @@ class Encoding:
         self._special_regex = _special_regex(self._all_special_tokens)
         prefix = os.path.commonprefix(list(special_tokens))
         self._special_ascii_prefix = prefix if prefix.isascii() else ""
+        # A short set of leading two-character prefixes catches vocabularies
+        # whose specials share no single common prefix but still start with a
+        # handful of markers (DeepSeek: ``<|`` and ``<｜``).  Skipping the
+        # 1,000+ alternative regex when none appear is a large encode win.
+        if special_tokens and all(len(token) >= 2 for token in special_tokens):
+            prefixes = {token[:2] for token in special_tokens}
+            self._special_prefixes = (
+                frozenset(prefixes) if len(prefixes) <= 16 else frozenset()
+            )
+        else:
+            self._special_prefixes = frozenset()
+        groups: dict[str, set[str]] = {}
+        for token in self._special_prefixes:
+            groups.setdefault(token[0], set()).add(token[1])
+        self._special_prefix_groups = {
+            first: frozenset(seconds) for first, seconds in groups.items()
+        }
         self._decoder = {value: key for key, value in self._token_ids.items()}
         if len(self._decoder) != len(self._token_ids):
             raise ValueError(
@@ -572,6 +629,12 @@ class Encoding:
             output[offset:] = [self._id_by_rank[rank] for rank in output[offset:]]
 
     def encode_ordinary(self, text: str) -> list[int]:
+        if self._native_encoder is not None and self._native_scan_is_linear:
+            chunked = self._encode_ordinary_chunked(
+                text, self._automatic_decode_threads()
+            )
+            if chunked is not None:
+                return chunked
         try:
             output: list[int] = []
             self._encode_ordinary_range(text, 0, len(text), output)
@@ -581,6 +644,24 @@ class Encoding:
             output = []
             self._encode_ordinary_range(text, 0, len(text), output)
             return output
+
+    def _encode_ordinary_chunked(
+        self, text: str, threads: int
+    ) -> list[int] | None:
+        """Encode one large document across threads at newline piece boundaries.
+
+        The split pattern isolates newline runs, so cutting after the last
+        newline of a run is a pre-token boundary and concatenating the rows is
+        exact.  Small documents stay on the scalar path.
+        """
+        if threads <= 1:
+            return None
+        chunks = _split_encode_chunks(
+            text, min(threads * 2, _ENCODE_MAX_CHUNKS)
+        )
+        if len(chunks) <= 1:
+            return None
+        return self.encode_ordinary_batch_flat(chunks, threads=threads)
 
     def _threads(self, threads: int | None) -> int:
         if threads is None:
@@ -665,6 +746,26 @@ class Encoding:
             raise
         return output
 
+    def encode_ordinary_batch_flat(
+        self, text: list[str], *, threads: int | None = None
+    ) -> list[int]:
+        """Encode several documents into one flat id list.
+
+        Avoids materializing one Python list per row when the caller only
+        needs the concatenation (large single-document chunking).
+        """
+        threads = self._threads(threads)
+        if self._native_encoder is not None and self._native_scan_is_linear:
+            try:
+                return self._native_encoder.encode_batch_flat(text, threads)
+            except UnicodeEncodeError:
+                pass
+        return [
+            token
+            for row in self.encode_ordinary_batch(text, threads=threads)
+            for token in row
+        ]
+
     def encode_batch(
         self,
         text: list[str],
@@ -728,6 +829,16 @@ class Encoding:
             "To disable this check for all special tokens, pass `disallowed_special=()`.\n"
         )
 
+    def _has_special_prefix(self, text: str) -> bool:
+        """Return whether any added-token two-character prefix occurs."""
+        for first, seconds in self._special_prefix_groups.items():
+            position = text.find(first)
+            while position >= 0:
+                if position + 1 < len(text) and text[position + 1] in seconds:
+                    return True
+                position = text.find(first, position + 1)
+        return False
+
     def encode(
         self,
         text: str,
@@ -736,16 +847,14 @@ class Encoding:
         disallowed_special: str | Collection[str] = "all",
     ) -> list[int]:
         # Surrogate repair cannot introduce an ASCII special-token prefix.
-        if (
-            disallowed_special == "all"
-            and self._special_ascii_prefix
-            and self._special_ascii_prefix not in text
-            and (
-                allowed_special == "all"
-                or isinstance(allowed_special, (set, frozenset))
-            )
+        if disallowed_special == "all" and (
+            allowed_special == "all"
+            or isinstance(allowed_special, (set, frozenset))
         ):
-            return self.encode_ordinary(text)
+            if self._special_ascii_prefix and self._special_ascii_prefix not in text:
+                return self.encode_ordinary(text)
+            if self._special_prefixes and not self._has_special_prefix(text):
+                return self.encode_ordinary(text)
         if allowed_special == "all":
             allowed_special = self._all_special_tokens
         if disallowed_special == "all":
