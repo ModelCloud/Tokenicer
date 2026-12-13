@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from tokenizers import (
     AddedToken,
+    Regex,
     Tokenizer,
     decoders,
     models,
@@ -18,10 +19,23 @@ from tokenizers import (
 from tokenicer.engines import EngineConfig
 from tokenicer.engines._jit import native
 from tokenicer.lean import _bytes_to_unicode
-from tokenicer.local_asset import load_serialized
+from tokenicer.local_asset import _QWEN4_PRETOKENIZE, _QWEN_PRETOKENIZE, load_serialized
+
+_METADATA_FIELDS = (
+    "ids",
+    "tokens",
+    "offsets",
+    "word_ids",
+    "sequence_ids",
+    "type_ids",
+    "special_tokens_mask",
+    "attention_mask",
+)
 
 
-def _bytelevel_graph(*, digits=False, processor=None, missing=(), prefix=False):
+def _bytelevel_graph(
+    *, digits=False, processor=None, missing=(), prefix=False, exact=False
+):
     alphabet = _bytes_to_unicode()
     vocab = {
         char: index
@@ -32,7 +46,9 @@ def _bytelevel_graph(*, digits=False, processor=None, missing=(), prefix=False):
     merges = [("A", alphabet[0xC3]), (alphabet[32], "a"), ("1", "2")]
     for piece in ["".join(pair) for pair in merges] + ["<s>", "</s>"]:
         vocab[piece] = len(vocab)
-    tokenizer = Tokenizer(models.BPE(vocab, merges))
+    if exact:
+        vocab["ab"] = len(vocab)
+    tokenizer = Tokenizer(models.BPE(vocab, merges, ignore_merges=exact))
     bytelevel = pre_tokenizers.ByteLevel(add_prefix_space=prefix)
     tokenizer.pre_tokenizer = (
         pre_tokenizers.Sequence(
@@ -110,16 +126,7 @@ def test_saved_bytelevel_offsets_match_reference(tmp_path, digits, processor):
             expected = reference.encode(
                 text, pair, add_special_tokens=specials, is_pretokenized=pretokenized
             )
-            for field in (
-                "ids",
-                "tokens",
-                "offsets",
-                "word_ids",
-                "sequence_ids",
-                "type_ids",
-                "special_tokens_mask",
-                "attention_mask",
-            ):
+            for field in _METADATA_FIELDS:
                 assert getattr(result, field) == getattr(expected, field), field
 
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -150,6 +157,77 @@ def test_saved_bytelevel_offsets_accept_raw_alignment_binding(tmp_path):
     )
     result = actual.encode_with_offsets("Aé😀")
     assert result.offsets == [(0, 2), (1, 2)] + [(2, 3)] * 4
+
+
+def _qwen_graph(path, *, exact):
+    reference = _bytelevel_graph(exact=exact)
+    pattern = _QWEN4_PRETOKENIZE if exact else _QWEN_PRETOKENIZE
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(pattern), behavior="isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.post_processor = processors.ByteLevel(
+        trim_offsets=False, add_prefix_space=False
+    )
+    if not exact:
+        reference.normalizer = normalizers.NFC()
+    reference.save(str(path))
+    return reference
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_saved_qwen_offsets_match_reference(tmp_path, exact):
+    if native(EngineConfig()) is None:
+        pytest.skip("requires native BPE")
+    path = tmp_path / "tokenizer.json"
+    reference = _qwen_graph(path, exact=exact)
+    actual = load_serialized(path)
+    cases = [
+        ("ab 12!  <mask>  <ordinary> ", "", False),
+        (["ab", "", "  <mask>  "], ["yes", " 12"], True),
+    ]
+    if actual._backend._native_scan == "unicode":
+        cases.extend(
+            [
+                ("Aé 😀 中\u0301 's\u180e", " B\t", False),
+                (["", "é à", "😀! ", "中\u0301"], ["😀😀", "中"], True),
+            ]
+        )
+    if exact:
+        cases.append(("e\u0301 ab", "é", False))
+    for text, pair, words in cases:
+        for specials in (False, True):
+            expected = reference.encode(
+                text, pair, is_pretokenized=words, add_special_tokens=specials
+            )
+            actual_row = actual.encode_with_offsets(
+                text, pair, is_pretokenized=words, special_tokens=specials
+            )
+            for field in _METADATA_FIELDS:
+                assert getattr(actual_row, field) == getattr(expected, field), field
+
+
+def test_saved_qwen_offsets_refuse_source_changes_and_unqualified_scanner(
+    tmp_path, monkeypatch
+):
+    if native(EngineConfig()) is None:
+        pytest.skip("requires native BPE")
+    from tokenicer.engines import _saved_graph
+
+    monkeypatch.setattr(_saved_graph, "_host_has_saved_categories", lambda: False)
+    path = tmp_path / "tokenizer.json"
+    reference = _qwen_graph(path, exact=False)
+    actual = load_serialized(path)
+    with pytest.raises(NotImplementedError, match="NFC changes"):
+        actual.encode_with_offsets(["ab"], ["e\u0301"], is_pretokenized=True)
+    with pytest.raises(NotImplementedError, match="NFC changes"):
+        actual.encode_with_offsets("A", "e\u0301")
+    with pytest.raises(NotImplementedError, match="native Unicode split"):
+        actual.encode_with_offsets("é")
+    assert actual.encode_with_offsets(" A").offsets == reference.encode(" A").offsets
+    assert actual.encode("e\u0301") == reference.encode("e\u0301").ids
 
 
 @pytest.mark.parametrize(

@@ -150,6 +150,11 @@ current messages, configuration, and keyword arguments.
   origin. Saved ByteLevel and RoBERTa processors apply their offset trimming
   and special-token rules. A graph or input outside this profile raises
   `NotImplementedError` from the alignment method.
+- The same metadata API supports exact saved Qwen2, Qwen3, and Qwen4
+  Split-and-ByteLevel graphs. For Qwen graphs with NFC normalization,
+  each ordinary source fragment must already be unchanged by NFC. On hosts
+  where only the native ASCII split is available, the adapter accepts ASCII
+  fragments. This keeps offsets relative to the original input.
 - Saved graphs with the Qwen split and ByteLevel stages can use the native
   BPE engine when the vocabulary has all byte symbols and the merge table
   can be flattened without changing merge order. Added-token matching and
