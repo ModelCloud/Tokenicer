@@ -7,6 +7,7 @@
 - Decode every saved Unigram vocabulary ID when multiple rows share a token spelling.
 - Keep compact decoding available for vocabularies with long token spellings, including GPT-NeoX and BLOOM.
 - Build native ByteLevel decode tables faster by converting each vocabulary piece through the character-map codec.
+- Build native ByteFallback decode tables in one vocabulary pass.
 - Normalize nonempty literal Replace patterns directly, avoiding a regex match allocation for every occurrence.
 - Preserve published Kimi BPE splits on system PCRE2 builds with different Unicode categories.
 - Add ABI v11 guarded BPE encoder creation with two regex patterns and one shared vocabulary table. The existing ABI prefix is unchanged.

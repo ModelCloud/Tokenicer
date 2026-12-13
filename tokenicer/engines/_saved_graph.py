@@ -553,17 +553,20 @@ def _byte_fallback_decoder_strip(node):
 
 def _native_byte_fallback_decoder(pieces, node):
     strip = _byte_fallback_decoder_strip(node)
-    # An empty ordinary token can separate two malformed byte runs. A native
-    # byte join would erase that boundary and might turn them into valid UTF-8.
-    if strip is None or "" in pieces.values():
+    if strip is None:
         return None, False
 
     def piece_bytes(piece):
+        if not piece:
+            # Joining across an empty ordinary token can silently turn two
+            # malformed byte runs into valid UTF-8.
+            raise ValueError("empty ordinary ByteFallback token")
         piece = piece.replace("▁", " ")
         fallback = _byte_fallback_value(piece)
         return piece.encode() if fallback is None else bytes((fallback,))
 
-    return _native_piece_decoder(pieces.items(), piece_bytes), strip
+    decoder = _native_piece_decoder(pieces.items(), piece_bytes)
+    return decoder, strip if decoder is not None else False
 
 
 def _native_wordpiece_decoder(pieces, node):

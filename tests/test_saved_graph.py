@@ -1324,6 +1324,34 @@ def test_saved_byte_fallback_sequence_uses_native_decode_for_valid_utf8(
         assert list(pool.map(actual.decode, rows)) == expected
 
 
+def test_saved_byte_fallback_build_packs_pieces_in_one_pass():
+    if native(EngineConfig()) is None:
+        pytest.skip("native TokeNicer required for this dispatch test")
+
+    from tokenicer.engines._saved_graph import _native_byte_fallback_decoder
+
+    traversals = []
+
+    class Vocabulary(dict):
+        def values(self):
+            traversals.append("values")
+            return super().values()
+
+        def items(self):
+            traversals.append("items")
+            return super().items()
+
+    decoder = decoders.Sequence(
+        [decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse()]
+    )
+    descriptor = json.loads(decoder.__getstate__())
+    pieces = Vocabulary({0: "▁café", 1: "<0xC3>", 2: "<0xA9>"})
+    decoder, strip = _native_byte_fallback_decoder(pieces, descriptor)
+    assert decoder.decode_str([0, 1, 2], "strict") == " caféé"
+    assert not strip
+    assert traversals == ["items"]
+
+
 def test_saved_byte_fallback_sequence_preserves_empty_token_boundaries(tmp_path):
     reference = Tokenizer(models.BPE({"<0xC3>": 0, "": 1, "<0xA9>": 2}, []))
     reference.decoder = decoders.Sequence(
