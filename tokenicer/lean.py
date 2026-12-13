@@ -42,6 +42,7 @@ from .local_asset import (
     _load_fast_llama_model,
     _load_serialized_graph,
     _load_wordpiece_backend,
+    _qwen_bytelevel_split,
     _SerializedTokenizer,
 )
 
@@ -216,18 +217,38 @@ def _pcre2_supports_class_intersection() -> bool:
 
 
 @cache
-def _deepseek_split_pattern(extended: bool) -> str:
-    def within_span(body: str, cjk: bool) -> str:
-        if extended and not cjk:
-            return rf"(?[[{body}]&[^{_DEEPSEEK_CJK}]])"
+def _deepseek_split_pattern(extended: bool, host_categories: bool) -> str | None:
+    classes = {
+        "letters": r"[\p{L}\p{M}]",
+        "punctuation": r"[\p{P}\p{S}]",
+        "prefix": r"[^\r\n\p{L}\p{P}\p{S}\p{N}]",
+        "gap": r"[^\p{White_Space}\p{L}\p{M}\p{P}\p{S}\p{N}]",
+        "number": r"[\p{N}]",
+    }
+    definitions = ""
+    if not host_categories:
+        from .engines._saved_text import _saved_categories
+
+        # Compiling each expanded Unicode class at every use can exceed the
+        # linked PCRE2's pattern limit. Define each category once instead.
+        definitions = "".join(
+            f"(?<{name}>{_saved_categories(atom)})"
+            for name, atom in classes.items()
+        )
+        classes = {name: f"(?&{name})" for name in classes}
+    number = r"\p{N}" if host_categories else classes["number"]
+
+    def within_span(atom: str, cjk: bool) -> str:
+        if extended and host_categories and not cjk:
+            return rf"(?[{atom}&[^{_DEEPSEEK_CJK}]])"
         guard = "=" if cjk else "!"
-        return rf"(?:(?{guard}[{_DEEPSEEK_CJK}])[{body}])"
+        return rf"(?:(?{guard}[{_DEEPSEEK_CJK}]){atom})"
 
     def parts(cjk: bool) -> tuple[str, ...]:
-        letters = within_span(r"\p{L}\p{M}", cjk)
-        punctuation = within_span(r"\p{P}\p{S}", cjk)
-        prefix = within_span(r"^\r\n\p{L}\p{P}\p{S}\p{N}", cjk)
-        gap = within_span(r"^\p{White_Space}\p{L}\p{M}\p{P}\p{S}\p{N}", cjk)
+        letters = within_span(classes["letters"], cjk)
+        punctuation = within_span(classes["punctuation"], cjk)
+        prefix = within_span(classes["prefix"], cjk)
+        gap = within_span(classes["gap"], cjk)
         words = rf"{prefix}?{letters}+"
         # The last unmatched character may start a word via its optional prefix.
         unmatched = rf"(?:{gap}(?!{letters}))+"
@@ -240,12 +261,21 @@ def _deepseek_split_pattern(extended: bool) -> str:
             rf" ?{punctuation}+[\r\n]*",
             r"\p{White_Space}*[\r\n]+",
             # Whitespace before either earlier split ends its current span.
-            rf"\p{{White_Space}}+(?:(?!\P{{White_Space}})|(?=\p{{N}})|(?=[{_DEEPSEEK_CJK}]))",
+            rf"\p{{White_Space}}+(?:(?!\P{{White_Space}})|(?={number})|(?=[{_DEEPSEEK_CJK}]))",
             r"\p{White_Space}+",
             unmatched,
         )
 
-    return "|".join((_DEEPSEEK_DIGITS, *parts(False), *parts(True)))
+    pattern = "|".join((rf"{number}{{1,3}}", *parts(False), *parts(True)))
+    if definitions:
+        pattern = f"(?(DEFINE){definitions})(?:{pattern})"
+        try:
+            pcre.compile(pattern)
+        except pcre.PcreErrorPatternTooLarge:
+            # PCRE2's maximum bytecode size depends on its build. Saved stages
+            # compile their smaller patterns separately on those builds.
+            return None
+    return pattern
 
 
 def _combined_split_pattern(stages: list[Any]) -> str | None:
@@ -271,7 +301,11 @@ def _combined_split_pattern(stages: list[Any]) -> str | None:
             )
         ):
             return None
-    return _deepseek_split_pattern(_pcre2_supports_class_intersection())
+    from .engines._saved_text import _host_has_saved_categories
+
+    return _deepseek_split_pattern(
+        _pcre2_supports_class_intersection(), _host_has_saved_categories()
+    )
 
 
 _SPECIAL_TOKEN_FIELDS = (
@@ -467,11 +501,7 @@ class _UnicodeContent:
 
 def _needs_saved_unicode(graph, backend):
     if getattr(backend, "_lean_splits", False):
-        from .engines._saved_text import _host_has_saved_categories
-
-        # The compact native pattern uses the host's Unicode categories.
-        # Older PCRE2 builds need the saved stages' explicit category tables.
-        return not _host_has_saved_categories()
+        return False
     if isinstance(backend, WordPieceProcessor):
         return True
     if not isinstance(backend, Encoding):
@@ -494,7 +524,10 @@ def _bpe_requires_serialized(
     decoder = graph.get("decoder") or {}
     combined: str | None = None
     if pre.get("type") == "Sequence":
-        combined = _combined_split_pattern(_pre_tokenizer_stages(pre))
+        stages = _pre_tokenizer_stages(pre)
+        if _qwen_bytelevel_split(stages) is not None:
+            return True
+        combined = _combined_split_pattern(stages)
         if combined is None:
             stages = pre.get("pretokenizers", [])
             if (

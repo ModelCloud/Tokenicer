@@ -16,8 +16,29 @@ _QWEN_PRETOKENIZE = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
     r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 )
+_QWEN4_PRETOKENIZE = _QWEN_PRETOKENIZE.replace(
+    r"\p{L}+", r"[\p{L}\p{M}]+"
+).replace(r"[^\s\p{L}\p{N}]", r"[^\s\p{L}\p{M}\p{N}]")
 _QWEN_BPE_TOKENIZER_CLASSES = ("DreamTokenizer", "Qwen2Tokenizer", "Qwen2TokenizerFast")
 _SPECIAL_TOKEN_FIELDS = ("bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token")
+
+
+def _qwen_bytelevel_split(stages):
+    if len(stages) != 2:
+        return None
+    split, bytelevel = stages
+    pattern = (split.get("pattern") or {}).get("Regex")
+    if (
+        split.get("type") == "Split"
+        and pattern in (_QWEN_PRETOKENIZE, _QWEN4_PRETOKENIZE)
+        and split.get("behavior") == "Isolated"
+        and not split.get("invert", False)
+        and bytelevel.get("type") == "ByteLevel"
+        and not bytelevel.get("add_prefix_space", True)
+        and not bytelevel.get("use_regex", True)
+    ):
+        return pattern
+    return None
 
 
 def normalize_legacy_metaspace(metadata):

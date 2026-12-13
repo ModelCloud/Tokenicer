@@ -382,11 +382,16 @@ def test_saved_split_advances_after_empty_match(tmp_path, behavior, pattern):
 
 
 @pytest.mark.parametrize(
-    ("portable_pattern", "literal_newlines"),
-    [(False, False), (False, True), (True, True)],
+    ("portable_pattern", "literal_newlines", "pattern_too_large"),
+    [
+        (False, False, False),
+        (False, True, False),
+        (True, True, False),
+        (True, True, True),
+    ],
 )
 def test_saved_sequence_splits_fold_into_native_pattern(
-    tmp_path, monkeypatch, portable_pattern, literal_newlines
+    tmp_path, monkeypatch, portable_pattern, literal_newlines, pattern_too_large
 ):
     """DeepSeek V4 style: digit/CJK/GPT splits plus ByteLevel, non-special added token."""
     from tokenicer import lean
@@ -395,6 +400,18 @@ def test_saved_sequence_splits_fold_into_native_pattern(
     if portable_pattern:
         monkeypatch.setattr(lean, "_pcre2_supports_class_intersection", lambda: False)
         monkeypatch.setattr(_saved_text, "_host_has_saved_categories", lambda: False)
+    if pattern_too_large:
+        compile_pattern = lean.pcre.compile
+
+        def compile_with_limit(pattern, *args, **kwargs):
+            if isinstance(pattern, str) and pattern.startswith("(?(DEFINE)"):
+                raise lean.pcre.PcreErrorPatternTooLarge("compile", "pattern too large")
+            return compile_pattern(pattern, *args, **kwargs)
+
+        monkeypatch.setattr(lean.pcre, "compile", compile_with_limit)
+        monkeypatch.setattr(
+            lean, "_deepseek_split_pattern", lean._deepseek_split_pattern.__wrapped__
+        )
     alphabet = lean._bytes_to_unicode()
     vocab = {char: byte for byte, char in alphabet.items()}
     zwj = "".join(alphabet[byte] for byte in "\u200d".encode())
@@ -404,6 +421,7 @@ def test_saved_sequence_splits_fold_into_native_pattern(
         (zwj[0], zwj[1]),
         (zwj[:2], zwj[2]),
         (zwj, zwj),
+        (alphabet[ord(" ")], alphabet[0xE1]),
         (alphabet[ord(" ")], alphabet[0xF0]),
     ]
     for left, right in merges:
@@ -428,10 +446,14 @@ def test_saved_sequence_splits_fold_into_native_pattern(
     reference = Tokenizer.from_file(str(path))
     tokenizer = load(path)
 
-    assert type(tokenizer._backend).__name__ == "Encoding"
-    if portable_pattern:
+    if pattern_too_large:
+        assert type(tokenizer._backend).__name__ == "_SerializedTokenizer"
+    else:
+        assert type(tokenizer._backend).__name__ == "Encoding"
+        assert tokenizer._unicode_content is None
+    if portable_pattern and not pattern_too_large:
         assert "(?[[" not in tokenizer._backend._pat_str
-        assert tokenizer._unicode_content is not None
+        assert "(?(DEFINE)" in tokenizer._backend._pat_str
     texts = [
         "",
         "abc中文def",
@@ -441,6 +463,7 @@ def test_saved_sequence_splits_fold_into_native_pattern(
         "\u200d\u200de",
         " \U00011f04",
         "  \U00011f50",
+        " \u180e",
         "12345",
         "  -",
         "\t\t-",

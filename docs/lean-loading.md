@@ -158,10 +158,10 @@ current messages, configuration, and keyword arguments.
   The saved ByteLevel decoder also applies its byte alphabet to added specials.
   DeepSeek V4-style isolated split sequences use a single native BPE pattern
   that preserves numeric, CJK, and unmatched spans. When the linked PCRE2 lacks
-  extended classes, the pattern expresses those boundaries with lookaheads.
-  If PCRE2 uses different Unicode categories, non-ASCII input uses the saved
-  stages with their explicit Unicode tables and native BPE for eligible pieces.
-  Other sequences apply their saved split stages in order.
+  extended classes, lookaheads express the boundaries. If PCRE2 uses different
+  Unicode categories, the native pattern defines each saved class once and
+  reuses it across the split branches. Tokenizers with other split sequences,
+  or hosts with a smaller regex size limit, apply the saved split stages in order.
   The loader verifies that its byte-rank representation preserves the exact
   declared merge pairs. Graphs that need pair-specific ranks use the
   serialized backend. BPE graphs with a `Digits` stage also use the serialized
