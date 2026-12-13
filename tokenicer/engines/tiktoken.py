@@ -441,9 +441,13 @@ class Encoding:
             translated = translated.replace(r"\s", r"\p{White_Space}").replace(
                 r"\S", r"\P{White_Space}"
             )
+        compatibility = None
         if kimi_pattern:
             # The Rust pattern's Han property means Script=Han.
             translated = translated.replace(r"\p{Han}", r"\p{sc:Han}")
+            from ._saved_text import _kimi_unicode_compatibility
+
+            compatibility = _kimi_unicode_compatibility()
         self._native_encoder = None
         native_backend = native(engine_config)
         self._discover_default_threads = (
@@ -457,8 +461,11 @@ class Encoding:
                 mergeable_ranks, self._token_ids
             )
             try:
+                options = (
+                    (len(mergeable_ranks), *compatibility) if compatibility else ()
+                )
                 self._native_encoder = native_backend.Encoder(
-                    translated, blob, offsets, ranks, ids
+                    translated, blob, offsets, ranks, ids, *options
                 )
             except (MemoryError, ValueError) as error:
                 logging.getLogger(__name__).warning(
@@ -485,7 +492,7 @@ class Encoding:
             assert self.max_token_value == explicit_n_vocab - 1
         # Kimi's vocabulary uses Rust-style class intersection
         # (``[\p{Lu}&&[^\p{Han}]]``), which is rewritten for PCRE2.
-        self._pat = pcre.compile(translated)
+        self._pat = pcre.compile(compatibility[0] if compatibility else translated)
         # Older PyPcre can report JIT for a pattern with (*NO_JIT), even
         # though the engine interprets it.
         self._native_scan_is_linear = (

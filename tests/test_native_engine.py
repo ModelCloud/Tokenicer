@@ -2047,6 +2047,45 @@ def test_kimi_pattern_uses_han_script(jit):
     assert encoding.encode_ordinary("中$B") == [*"中".encode(), 256]
 
 
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "native"])
+def test_kimi_pattern_uses_release_unicode_categories(jit):
+    ranks = {bytes([value]): value for value in range(256)}
+    ranks[b"$A"] = 256
+    encoding = Encoding(
+        "kimi-unicode-categories",
+        pat_str=KIMI_PATTERN,
+        mergeable_ranks=ranks,
+        special_tokens={"[BOS]": 257},
+        engine_config=EngineConfig(jit=jit),
+    )
+    kawi = "\U00011f04"
+    affected = kawi + "$A"
+    expected = [*kawi.encode(), 256]
+    assert encoding.encode_ordinary(affected) == expected
+    assert encoding.encode(affected + "[BOS]", allowed_special="all") == [
+        *expected,
+        257,
+    ]
+    rows = ["$A", affected]
+    assert encoding.encode_ordinary_batch(rows, threads=2) == [[256], expected]
+    assert encoding.encode_ordinary_batch_flat(rows, threads=2) == [256, *expected]
+    if jit:
+        aligned = [
+            (value, index, index + 1, 0) for index, value in enumerate(kawi.encode())
+        ]
+        aligned.append((256, 4, 6, 1))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(encoding.encode_ordinary_aligned, [affected] * 16))
+        assert results == [aligned] * 16
+        # Exercise the segmented batch planner as well as short rows.
+        repeat = 16_384
+        rows = [(affected + "\n") * repeat, ("$A\n") * repeat]
+        assert encoding.encode_ordinary_batch(rows, threads=4) == [
+            [*expected, 10] * repeat,
+            [256, 10] * repeat,
+        ]
+
+
 @pytest.mark.parametrize("threads", [1, 2])
 def test_batch_repairs_surrogates_like_scalar_encode(threads):
     encoding = Encoding(

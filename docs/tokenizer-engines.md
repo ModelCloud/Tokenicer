@@ -37,7 +37,10 @@ that implements `__index__`.
 
 The published Kimi rank-file pattern uses Unicode White_Space and the Han script
 when translated to PCRE2. These properties preserve the pre-tokenization
-boundaries used by the checkpoint's tiktoken encoder.
+boundaries used by the checkpoint's tiktoken encoder. On PCRE2 hosts with
+different Unicode categories, the native encoder checks for affected code
+points and selects a Unicode 16-compatible pattern only where those
+differences can change the split. Both patterns share the native BPE table.
 
 A rank file supplies the mergeable tokens. Use the pre-tokenization pattern and special-token IDs from the same checkpoint. For example, a model port can construct its encoding as follows.
 

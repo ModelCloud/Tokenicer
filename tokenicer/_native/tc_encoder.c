@@ -19,6 +19,8 @@
 
 struct tc_encoder {
     tc_regex *regex;
+    tc_regex *alternate_regex;
+    uint8_t *unicode_guard;
     tc_unicode_classifier *classifier;
     tc_bpe *bpe;
     uint64_t *dec_inline; /* short byte spellings or tagged blob spans */
@@ -267,6 +269,71 @@ duplicate_token_id:
     return NULL;
 }
 
+int tc_encoder_add_regex_guard(tc_encoder *encoder, const char *pattern,
+                               size_t length, const uint8_t *bits,
+                               size_t byte_count, char *error, size_t errcap) {
+    static const uint8_t ascii_bits[16] = {0};
+    if (encoder == NULL || encoder->alternate_regex != NULL ||
+        pattern == NULL || bits == NULL ||
+        byte_count != TOKENICER_UNICODE_GUARD_BYTES ||
+        memcmp(bits, ascii_bits, sizeof(ascii_bits)) != 0) {
+        if (error != NULL && errcap != 0) {
+            snprintf(error, errcap, "invalid Unicode regex guard");
+        }
+        return -1;
+    }
+    tc_regex *regex = tc_regex_create(pattern, length, error, errcap);
+    if (regex == NULL) {
+        return -1;
+    }
+    uint8_t *copy = (uint8_t *)malloc(byte_count);
+    if (copy == NULL) {
+        tc_regex_free(regex);
+        if (error != NULL && errcap != 0) {
+            snprintf(error, errcap, "unable to allocate Unicode regex guard");
+        }
+        return -1;
+    }
+    memcpy(copy, bits, byte_count);
+    encoder->alternate_regex = regex;
+    encoder->unicode_guard = copy;
+    return 0;
+}
+
+static tc_regex *tc_encoder_select_regex(const tc_encoder *encoder,
+                                         const uint8_t *text, size_t length) {
+    const uint8_t *bits = encoder->unicode_guard;
+    if (bits == NULL) {
+        return encoder->regex;
+    }
+    size_t index = 0;
+    while (index < length) {
+        if (text[index] < 0x80) {
+            if (length - index >= sizeof(uint64_t)) {
+                uint64_t chunk;
+                memcpy(&chunk, text + index, sizeof(chunk));
+                if ((chunk & UINT64_C(0x8080808080808080)) == 0) {
+                    index += sizeof(chunk);
+                    continue;
+                }
+            }
+            index++;
+            continue;
+        }
+        uint32_t point;
+        size_t next;
+        if (tc_unicode_read_utf8(text, length, index, &point, &next) != 0) {
+            /* The selected matcher reports the invalid UTF-8 as usual. */
+            return encoder->regex;
+        }
+        if (bits[point >> 3] & (1u << (point & 7u))) {
+            return encoder->alternate_regex;
+        }
+        index = next;
+    }
+    return encoder->regex;
+}
+
 void tc_encoder_free(tc_encoder *encoder) {
     if (encoder == NULL) {
         return;
@@ -276,6 +343,8 @@ void tc_encoder_free(tc_encoder *encoder) {
     free(encoder->dec_inline);
     free(encoder->dec64);
     tc_regex_free(encoder->regex);
+    tc_regex_free(encoder->alternate_regex);
+    free(encoder->unicode_guard);
     free(encoder);
 }
 
@@ -777,7 +846,8 @@ static int tc_encode_ordinary_impl(const tc_encoder *encoder, const uint8_t *tex
     if (!grow_output && tc_buffer_reserve(out, out->length + length) != 0) {
         return -1;
     }
-    if (encoder->fast_digits > 0) {
+    tc_regex *regex = tc_encoder_select_regex(encoder, text, length);
+    if (encoder->fast_digits > 0 && regex == encoder->regex) {
         size_t saved = out->length;
         result = tc_scan_for_each(encoder->classifier, text, length,
                                   encoder->fast_digits,
@@ -805,7 +875,7 @@ static int tc_encode_ordinary_impl(const tc_encoder *encoder, const uint8_t *tex
     }
     tc_regex_match_fn encode = encoder->has_exact_only
                                    ? tc_encode_exact_piece : tc_encode_piece;
-    result = tc_regex_for_each(encoder->regex, text, length, encode, &context);
+    result = tc_regex_for_each(regex, text, length, encode, &context);
     if (result != 0 && tc_regex_validates_utf8()) {
         /* Map an invalid subject to -2 instead of a generic match failure. */
         int invalid = tc_reject_invalid_utf8(text, length);
@@ -934,8 +1004,9 @@ int tc_encode_aligned(const tc_encoder *encoder, const uint8_t *text,
     /* Use the same regex stages as ordinary encode. The fast scanner is an
      * optional acceleration for those stages, so offsets stay independent of
      * the host's scanner eligibility. */
-    int result = tc_regex_for_each(encoder->regex, text, length,
-                                    tc_record_aligned_piece, &context);
+    tc_regex *regex = tc_encoder_select_regex(encoder, text, length);
+    int result = tc_regex_for_each(regex, text, length,
+                                   tc_record_aligned_piece, &context);
     tc_buffer_free(&scratch);
     if (result != 0 || context.encode.error != 0) {
         tc_alignment_free(&context.alignment);
@@ -1249,7 +1320,9 @@ static void tc_plan_document(void *raw, size_t slot) {
     plan.bytes_per_run = context->bytes_per_run;
     plan.max_runs = context->run_offsets[slot + 1] - context->run_offsets[slot];
 
-    if (context->encoder->fast_digits > 0) {
+    tc_regex *regex = tc_encoder_select_regex(context->encoder, context->texts[doc],
+                                               plan.length);
+    if (context->encoder->fast_digits > 0 && regex == context->encoder->regex) {
         result = tc_fast_for_each(context->encoder->classifier,
                                   context->texts[doc], plan.length,
                                   context->encoder->fast_digits,
@@ -1272,7 +1345,7 @@ static void tc_plan_document(void *raw, size_t slot) {
             atomic_store_explicit(&context->status, -1, memory_order_relaxed);
             return;
         }
-        result = tc_regex_for_each(context->encoder->regex, context->texts[doc],
+        result = tc_regex_for_each(regex, context->texts[doc],
                                    plan.length, tc_record_piece, &plan);
     }
     if (result != 0 || plan.invalid) {

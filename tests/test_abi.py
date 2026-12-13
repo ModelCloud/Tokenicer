@@ -996,7 +996,7 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
@@ -1011,7 +1011,7 @@ _PROBE = textwrap.dedent(
             api->pair_bpe_segment != NULL, api->pair_bpe_encode != NULL,
             api->create_exact != NULL, api->encode_aligned != NULL,
             api->alignment_free != NULL, api->encode_aligned_chars != NULL,
-            api->decode_filtered != NULL);
+            api->decode_filtered != NULL, api->create_guarded != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -1138,7 +1138,55 @@ _PROBE = textwrap.dedent(
         return PyBool_FromLong(ok);
     }
 
+    static PyObject *probe_guarded_bpe(PyObject *self, PyObject *capsule) {
+        const uint8_t blob[] = { 'a', 0xc2, 0x80, 0xc2, 0x80, 'a' };
+        const uint8_t affected[] = { 0xc2, 0x80, 'a' };
+        const uint8_t malformed[] = { 0xc2, 0x80, 0xff };
+        const uint8_t plain[] = { 'a', 'a' };
+        const uint32_t offsets[] = {0, 1, 2, 3, 6};
+        const uint32_t vocab[] = {0, 1, 2, 3};
+        uint8_t bits[TOKENICER_UNICODE_GUARD_BYTES] = {0};
+        const TokenicerApi *api = get_api(capsule);
+        tokenicer_buffer output = {0};
+        tokenicer_alignment aligned = {0};
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        bits[0x80 >> 3] = 1;
+        tokenicer_encoder *encoder = api->create_guarded(
+            ".", 1, blob, sizeof(blob), offsets, 4, vocab, vocab, 3,
+            ".+", 2, bits, sizeof(bits), NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "guarded encoder creation failed");
+            return NULL;
+        }
+        bits[0x80 >> 3] = 0;  /* The encoder owns its copy. */
+        int ok = api->encode(encoder, plain, sizeof(plain), &output) == 0 &&
+                 output.length == 2 && output.ids[0] == 0 && output.ids[1] == 0 &&
+                 api->encode(encoder, affected, sizeof(affected), &output) == 0 &&
+                 output.length == 3 && output.ids[2] == 3 &&
+                 api->encode(encoder, malformed, sizeof(malformed), &output) == -2 &&
+                 output.length == 3 &&
+                 api->encode_aligned_chars(encoder, affected, sizeof(affected), &aligned) == 0 &&
+                 aligned.count == 1 && aligned.tokens[0].id == 3 &&
+                 aligned.tokens[0].start == 0 && aligned.tokens[0].end == 2;
+        api->buffer_free(&output);
+        api->alignment_free(&aligned);
+        api->destroy(encoder);
+        bits[0] = 1;
+        encoder = api->create_guarded(
+            ".", 1, blob, sizeof(blob), offsets, 4, vocab, vocab, 3,
+            ".+", 2, bits, sizeof(bits), NULL, 0);
+        if (encoder != NULL) {
+            api->destroy(encoder);
+            ok = 0;
+        }
+        return PyBool_FromLong(ok);
+    }
+
     static PyMethodDef methods[] = {
+        {"guarded_bpe", probe_guarded_bpe, METH_O, "Select an alternate regex by Unicode scalar."},
         {"wordpiece", probe_wordpiece, METH_O, "segment a WordPiece word"},
         {"decode_copy_width", probe_decode_copy_width, METH_O, "Decode with bounded output."},
         {"decode_filtered", probe_decode_filtered, METH_O, "Decode through a skip bitset."},
@@ -1579,9 +1627,13 @@ def test_abi_saved_unigram_preserves_score_precision(probe):
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 10
-    assert len(present) == 29
+    assert version == native(EngineConfig()).abi_version() == 11
+    assert len(present) == 30
     assert all(present), present
+
+
+def test_abi_selects_guarded_regex_for_encoding_and_alignment(probe):
+    assert probe.guarded_bpe(tokenicer.abi())
 
 
 def test_abi_decodes_filtered_ids_and_reports_exact_capacity(probe):

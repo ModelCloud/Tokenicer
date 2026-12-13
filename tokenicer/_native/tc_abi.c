@@ -667,6 +667,25 @@ static int tc_abi_encode_aligned_chars(const tokenicer_encoder *encoder,
     return tc_encode_aligned_chars((const tc_encoder *)encoder, text, length, out);
 }
 
+static tokenicer_encoder *tc_abi_create_guarded(
+        const char *pattern, size_t pattern_length,
+        const uint8_t *blob, size_t blob_length,
+        const uint32_t *offsets, uint32_t count, const uint32_t *ranks,
+        const uint32_t *token_ids, uint32_t ranked_count,
+        const char *alternate, size_t alternate_length,
+        const uint8_t *guard_bits, size_t guard_bytes, char *errbuf, size_t errcap) {
+    tokenicer_encoder *encoder = tc_abi_create_exact(
+        pattern, pattern_length, blob, blob_length, offsets, count, ranks,
+        token_ids, ranked_count, errbuf, errcap);
+    if (encoder != NULL && tc_encoder_add_regex_guard(
+            (tc_encoder *)encoder, alternate, alternate_length, guard_bits,
+            guard_bytes, errbuf, errcap) != 0) {
+        tc_abi_destroy(encoder);
+        return NULL;
+    }
+    return encoder;
+}
+
 /*
  * The table is immutable and lives for the lifetime of the shared object.
  * Keeping it out of the module state means a consumer can cache the pointer
@@ -703,6 +722,7 @@ static const TokenicerApi tc_abi = {
     tc_alignment_free,
     tc_abi_encode_aligned_chars,
     tc_abi_decode_filtered,
+    tc_abi_create_guarded,
 };
 
 const TokenicerApi *tc_abi_table(void) {

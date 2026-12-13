@@ -258,3 +258,8 @@ Exact-version consumers must update their version check.
 `tests/fuzz/README.md`. `tests/test_fuzz_native.py` runs deterministic
 adversarial cases in CI, including truncated UTF-8, 64 KiB single pieces,
 out-of-range ids, zero-length batches, and backtracking regex subjects.
+
+ABI v11 appends `create_guarded`. A guarded encoder shares one immutable BPE
+table between two pre-tokenizer patterns. Scalar, batch, and aligned encoding
+use the alternate pattern when the input contains a non-ASCII Unicode scalar
+marked in the supplied bitmap. The encoder copies the bitmap before returning.
