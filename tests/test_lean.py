@@ -1976,6 +1976,33 @@ def test_flattenable_bpe_pairs_keep_lean_engine(tmp_path):
         assert tokenizer.encode(text) == reference.encode(text).ids
 
 
+def test_byte_pair_replay_preserves_leftmost_ties_and_final_pair():
+    from tokenicer.engines._kernels import _byte_pair_merge_small
+
+    ranks = {
+        b"a": 0,
+        b"b": 1,
+        b"c": 2,
+        b"d": 3,
+        b"ab": 4,
+        b"bc": 4,
+        b"cd": 5,
+        b"abc": 6,
+        b"abcd": 7,
+    }
+    ids = {token: index + 100 for index, token in enumerate(ranks)}
+    assert _byte_pair_merge_small(b"abcd", ranks, minimum_parts=3, output_ids=ids) == [
+        ids[b"ab"],
+        ids[b"c"],
+        ids[b"d"],
+    ]
+    assert _byte_pair_merge_small(b"abcd", ranks, minimum_parts=2, output_ids=ids) == [
+        ids[b"ab"],
+        ids[b"cd"],
+    ]
+    assert _byte_pair_merge_small(b"abcd", ranks, output_ids=ids) == [ids[b"abcd"]]
+
+
 def test_bpe_branching_graphs_match_serialized_reference(tmp_path):
     from itertools import product
     from random import Random
