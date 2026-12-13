@@ -42,6 +42,44 @@ def test_saved_graph_preserves_word_boundaries(tmp_path, pre_tokenizer):
         assert actual.encode(text) == reference.encode(text).ids
 
 
+def test_saved_precompiled_normalizer_matches_grapheme_prefix_rules(tmp_path):
+    from test_sentencepiece_native import darts
+
+    rules = {
+        "e\u0301": "é",
+        "a": "A",
+        "a\u0301": "á",
+        "\u200d": " ",
+        "\r": "R",
+        "\r\n": "N",
+    }
+    cases = {
+        "e\u0301": "é",
+        "e\u0301\u200d": "e\u0301 ",
+        "a\u0301": "A",
+        "e\u0301\U0001e6e3": "e\u0301\U0001e6e3",
+        "\r\n": "R",
+        "\x00a": "\x00A",
+        "aa": "AA",
+    }
+    vocab = {piece: i for i, piece in enumerate(["[UNK]", *cases.values()])}
+    reference = Tokenizer(models.WordLevel(vocab, "[UNK]"))
+    reference.normalizer = normalizers.Precompiled(
+        darts({key.encode(): value.encode() for key, value in rules.items()})
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+
+    for text, expected in cases.items():
+        assert reference.normalizer.normalize_str(text) == expected
+        assert actual.encode(text) == reference.encode(text).ids
+    inputs = list(cases) * 32
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(actual.encode, inputs)) == [
+            reference.encode(text).ids for text in inputs
+        ]
+
+
 def test_saved_ctc_decodes_repeated_and_padding_tokens(tmp_path):
     reference = Tokenizer(
         models.WordLevel({"[UNK]": 0, "<pad>": 1, "|": 2, "a": 3, "b": 4}, "[UNK]")
