@@ -670,3 +670,75 @@ def test_native_compact_decode_uses_one_snapshot_when_a_list_resizes():
             stop.set()
         writer.result(timeout=5)
     assert decode(ids) == expected[0]
+
+
+@pytest.mark.parametrize("strip", [False, True])
+def test_saved_byte_fallback_sequence_uses_native_decode_for_valid_utf8(
+    tmp_path, strip
+):
+    pieces = [
+        "▁▁home",
+        "<0xC3>",
+        "<0xA9>",
+        "<0xFF>",
+        "<0x41>",
+        "<skip>",
+        "�",
+        "▁<0x41>",
+    ]
+    vocab = {piece: index for index, piece in enumerate(pieces)}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.add_special_tokens(["<skip>"])
+    stages = [decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse()]
+    if strip:
+        stages.append(decoders.Strip(" ", 1, 0))
+    reference.decoder = decoders.Sequence(stages)
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+
+    graph = actual._backend._backend
+    if native(EngineConfig()) is None:
+        pytest.skip("native TokeNicer required for this dispatch test")
+    assert graph._byte_fallback_decoder[0] is not None
+    original_decode = graph.decode_pieces
+    reference_calls = []
+
+    def record(pieces):
+        reference_calls.append(pieces)
+        return original_decode(pieces)
+
+    graph.decode_pieces = record
+    for ids, skip in [
+        ([], False),
+        ([0, 1, 2, 6, 7], False),
+        ([1, 5, 2], True),
+        ([1, 200, 2], False),
+    ]:
+        expected = reference.decode(ids, skip_special_tokens=skip)
+        assert actual.decode(ids, skip_special_tokens=skip) == expected
+        assert actual.decode(iter(ids), skip_special_tokens=skip) == expected
+    assert not reference_calls
+
+    for ids in ([1, 5, 2], [4, 3], [3, 6]):
+        expected = reference.decode(ids, skip_special_tokens=False)
+        assert actual.decode(ids) == expected
+        assert actual.decode(iter(ids)) == expected
+    assert len(reference_calls) == 6
+
+    rows = [[0, 1, 2], [4, 3], [1, 2, 6], [1, 5, 2]] * 50
+    expected = [reference.decode(ids, skip_special_tokens=False) for ids in rows]
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(actual.decode, rows)) == expected
+
+
+def test_saved_byte_fallback_sequence_preserves_empty_token_boundaries(tmp_path):
+    reference = Tokenizer(models.BPE({"<0xC3>": 0, "": 1, "<0xA9>": 2}, []))
+    reference.decoder = decoders.Sequence(
+        [decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse()]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+
+    assert actual._backend._backend._byte_fallback_decoder[0] is None
+    assert actual.decode([0, 1, 2]) == reference.decode([0, 1, 2]) == "��"
+    assert actual.decode([0, 2]) == reference.decode([0, 2]) == "é"

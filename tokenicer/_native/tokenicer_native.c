@@ -1269,6 +1269,11 @@ static PyObject *TcEncoder_try_decode_compact(TcEncoderObject *self,
                                               PyObject *tokens_obj) {
     return tc_decode_str(self, tokens_obj, "replace", 1);
 }
+
+static PyObject *TcEncoder_try_decode_compact_strict(TcEncoderObject *self,
+                                                     PyObject *tokens_obj) {
+    return tc_decode_str(self, tokens_obj, "strict", 1);
+}
 #endif
 
 #if PY_VERSION_HEX >= 0x030D0000 && !defined(Py_LIMITED_API)
@@ -1462,6 +1467,8 @@ static PyMethodDef TcEncoder_methods[] = {
 #ifdef TC_PY_INLINE_DECODE
     {"_try_decode_compact", (PyCFunction)TcEncoder_try_decode_compact, METH_O,
      "Decode known compact IDs or return None without coercing token IDs."},
+    {"_try_decode_compact_strict", (PyCFunction)TcEncoder_try_decode_compact_strict,
+     METH_O, "Decode known compact IDs with strict UTF-8 validation."},
 #endif
 #if PY_VERSION_HEX >= 0x030D0000 && !defined(Py_LIMITED_API)
     {"decode_small_batch", (PyCFunction)TcEncoder_decode_small_batch, METH_O,
