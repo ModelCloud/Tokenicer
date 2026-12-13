@@ -130,6 +130,11 @@ current messages, configuration, and keyword arguments.
 
 ## Supported graphs
 
+- A saved Split made entirely of nonempty literal alternatives can exceed
+  PCRE2's pattern-size limit. In that case the loader indexes the literals by
+  initial character and width, preserving the first matching alternative at
+  each position. This covers exported Persimmon fast graphs and keeps the
+  saved Unigram segmentation and eligible ByteFallback decode in C.
 - Saved BPE graphs whose last pre-tokenization stage is ByteLevel can run
   native BPE per piece when the merge table can be flattened without changing
   merge order. Graphs that drop unknown symbols filter absent bytes before

@@ -422,6 +422,64 @@ def _match_spans(regex, text):
             return
 
 
+def _literal_alternatives(pattern):
+    metacharacters = ".^$*+?{}[]()|\\"
+    alternatives = []
+    literal = []
+    escaped = False
+    for character in pattern:
+        if escaped:
+            if character not in metacharacters:
+                return None
+            escaped = False
+        elif character == "\\":
+            escaped = True
+            continue
+        elif character == "|":
+            if not literal:
+                return None
+            alternatives.append("".join(literal))
+            literal.clear()
+            continue
+        elif character in metacharacters:
+            return None
+        literal.append(character)
+    if escaped or not literal:
+        return None
+    alternatives.append("".join(literal))
+    return alternatives
+
+
+def _literal_split_spans(alternatives):
+    groups = {}
+    for priority, literal in enumerate(alternatives):
+        widths = groups.setdefault(literal[0], {})
+        widths.setdefault(len(literal), {}).setdefault(literal, priority)
+
+    by_initial = {initial: tuple(widths.items()) for initial, widths in groups.items()}
+    no_match = len(alternatives)
+
+    def spans(text):
+        start = 0
+        length = len(text)
+        while start < length:
+            best = no_match
+            stop = start
+            for width, choices in by_initial.get(text[start], ()):
+                end = start + width
+                priority = choices.get(text[start:end], best)
+                if priority < best:
+                    best = priority
+                    stop = end
+            if stop > start:
+                yield start, stop
+                start = stop
+            else:
+                start += 1
+
+    return spans
+
+
 def _spans(pattern):
     if "String" in pattern:
         regex = pcre.compile(pcre.escape(pattern["String"]))
@@ -429,7 +487,15 @@ def _spans(pattern):
         source = pattern["Regex"]
         if needle := _literal_fold(source):
             return lambda text: _fold_spans(text, needle)
-        regex = _saved_regex(source)
+        try:
+            regex = _saved_regex(source)
+        except pcre.PcreErrorPatternTooLarge:
+            # A fully literal disjunction needs only leftmost-first text
+            # matching. Keep the saved alternatives' order at each start.
+            alternatives = _literal_alternatives(source)
+            if alternatives is None:
+                raise
+            return _literal_split_spans(alternatives)
     else:
         raise ValueError("Tokenicer: invalid saved text pattern")
     return lambda text: _match_spans(regex, text)
