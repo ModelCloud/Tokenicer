@@ -39,20 +39,35 @@ class _AlignedEncoding:
 def _rows(backend, align, raw_offsets, text):
     source_is_ascii = text.isascii()
     missing = backend._missing_bytes
+    normalize = (
+        backend.normalize if backend.graph.get("normalizer") is not None else None
+    )
+    ascii_only = backend._native_scan == "ascii"
+    check_ascii = raw_offsets or ascii_only
     source_bytes = (
         str.encode(text) if not source_is_ascii and (raw_offsets or missing) else None
     )
     position = piece_index = 0
     for raw, raw_id in backend.raw_tokens.split(text):
-        subparts = (
-            backend.normalized_tokens.split(raw) if raw_id is None else ((raw, raw_id),)
-        )
+        if raw_id is None:
+            if normalize is not None and normalize(raw) != raw:
+                raise NotImplementedError(
+                    "Tokenicer: offsets are unavailable when NFC changes the input"
+                )
+            subparts = backend.normalized_tokens.split(raw)
+        else:
+            subparts = ((raw, raw_id),)
         for part, token_id in subparts:
             if token_id is not None:
                 yield token_id, part, position, position + len(part), piece_index
                 piece_index += 1
             else:
-                project = raw_offsets and not (source_is_ascii or part.isascii())
+                non_ascii = check_ascii and not (source_is_ascii or part.isascii())
+                if ascii_only and non_ascii:
+                    raise NotImplementedError(
+                        "Tokenicer: offsets require the native Unicode split for this input"
+                    )
+                project = raw_offsets and non_ascii
                 data = None
                 if project or missing:
                     data = (
@@ -129,11 +144,16 @@ def encode_saved_bytelevel(backend, text, pair, *, special_tokens, is_pretokeniz
         align = getattr(backend._native_bpe, "encode_aligned", None)
     processor = backend.graph.get("post_processor") or {}
     kind = processor.get("type")
+    scan = backend._native_scan
+    normalizer = backend.graph.get("normalizer")
     if (
         not callable(align)
-        or backend._native_scan != "bytelevel"
+        or scan not in ("bytelevel", "ascii", "unicode")
         or not backend._native_decode
-        or backend.graph.get("normalizer") is not None
+        or (
+            normalizer is not None
+            and (scan == "bytelevel" or normalizer != {"type": "NFC"})
+        )
         or backend.padding is not None
         or backend.truncation is not None
         or kind not in (None, "ByteLevel", "RobertaProcessing")
