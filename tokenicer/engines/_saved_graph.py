@@ -291,12 +291,17 @@ def _native_bytelevel_bpe(graph, model, bpe):
     ranked_count = len(ranks)
     if native_scan and bpe.ignore_merges:
         # Only include spellings that ByteLevel can actually emit.
-        ranks.update(
-            (raw, 0)
-            for raw in token_ids
+        exact_only = [
+            raw for raw in token_ids
             if raw not in ranks
             and "".join(BYTE_ENCODER[byte] for byte in raw) in bpe.vocab
-        )
+        ]
+        if exact_only:
+            abi_version = getattr(backend, "abi_version", None)
+            if abi_version is not None and abi_version() >= 7:
+                ranks.update(dict.fromkeys(exact_only, 0))
+            else:
+                native_scan = False
     pattern = r"(?!)"
     scan = None
     if native_scan:
@@ -332,7 +337,9 @@ def _native_bytelevel_bpe(graph, model, bpe):
                 )
             )
     try:
-        packed = (*_pack_vocabulary(*tables), ranked_count)
+        packed = _pack_vocabulary(*tables)
+        if ranked_count != len(ranks):
+            packed = (*packed, ranked_count)
     except OverflowError:
         return None, None
     try:
