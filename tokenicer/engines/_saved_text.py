@@ -569,18 +569,25 @@ def pretokenizer(node):
     return lambda text, _first: _split(spans, behavior, node.get("invert", False), text)
 
 
+def _byte_fallback_value(token):
+    if (
+        len(token) == 6
+        and token.startswith("<0x")
+        and token.endswith(">")
+        and (token[3] in hexdigits or token[3] == "+")
+        and token[4] in hexdigits
+    ):
+        return int(token[3:5], 16)
+    return None
+
+
 def _byte_fallback(tokens):
     output = []
     raw = bytearray()
     for token in tokens:
-        if (
-            len(token) == 6
-            and token.startswith("<0x")
-            and token.endswith(">")
-            and (token[3] in hexdigits or token[3] == "+")
-            and token[4] in hexdigits
-        ):
-            raw.append(int(token[3:5], 16))
+        value = _byte_fallback_value(token)
+        if value is not None:
+            raw.append(value)
             continue
         if raw:
             output.extend(_decode_bytes(raw))

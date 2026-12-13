@@ -20,6 +20,7 @@ from ._saved_text import (
     BYTE_DECODER,
     BYTE_PATTERN,
     SPACE,
+    _byte_fallback_value,
     _host_has_saved_categories,
     _saved_regex_pattern,
     decoder,
@@ -395,6 +396,30 @@ def _native_piece_decoder(pieces, piece_bytes):
         return None
 
 
+def _native_byte_fallback_decoder(pieces, node):
+    stages = node.get("decoders", ())
+    if stages[:3] != [
+        {"type": "Replace", "pattern": {"String": "▁"}, "content": " "},
+        {"type": "ByteFallback"},
+        {"type": "Fuse"},
+    ] or stages[3:] not in (
+        [],
+        [{"type": "Strip", "content": " ", "start": 1, "stop": 0}],
+    ):
+        return None, False
+    # An empty ordinary token can separate two malformed byte runs. A native
+    # byte join would erase that boundary and might turn them into valid UTF-8.
+    if "" in pieces.values():
+        return None, False
+
+    def piece_bytes(piece):
+        piece = piece.replace("▁", " ")
+        fallback = _byte_fallback_value(piece)
+        return piece.encode() if fallback is None else bytes((fallback,))
+
+    return _native_piece_decoder(pieces, piece_bytes), len(stages) == 4
+
+
 def _native_metaspace_decoder(pieces, node):
     from ._jit import native
     from ._native_kernels import _DECODE_ADD_DUMMY_PREFIX, _pack
@@ -767,10 +792,15 @@ class SavedGraph:
         self._bytelevel_decoder = None
         self._fused_unigram_decoder = None
         self._metaspace_unigram_decoder = None
+        self._byte_fallback_decoder = None, False
         decoder_node = self.graph.get("decoder") or {}
         decoder_kind = decoder_node.get("type")
         if not self._native_decode and decoder_kind == "ByteLevel":
             self._bytelevel_decoder = _native_bytelevel_decoder(self.id_to_piece)
+        elif decoder_kind == "Sequence":
+            self._byte_fallback_decoder = _native_byte_fallback_decoder(
+                self.id_to_piece, decoder_node
+            )
         elif isinstance(self.encode_piece, _SavedUnigram):
             if decoder_kind == "Fuse":
                 self._fused_unigram_decoder = _native_piece_decoder(
@@ -933,12 +963,44 @@ class SavedGraph:
             output.extend(self._native_bpe.decode_bytes(ids[start:]))
         return output.decode(errors="replace")
 
+    def _decode_byte_fallback(self, native_decoder, strip, ids, skip, unfiltered):
+        if (
+            unfiltered
+            and type(ids) in (list, tuple)
+            and (compact := getattr(native_decoder, "_try_decode_compact_strict", None))
+        ):
+            try:
+                decoded = compact(ids)
+            except UnicodeDecodeError:
+                return self._decode_saved_pieces(ids, skip)
+            if decoded is not None:
+                return decoded.removeprefix(" ") if strip else decoded
+
+        selected = [
+            number
+            for number in map(_id, ids)
+            if number in self.id_to_piece
+            and (not skip or number not in self.special_ids)
+        ]
+        try:
+            decoded = native_decoder.decode_str(selected, "strict")
+        except UnicodeDecodeError:
+            # The saved graph replaces every byte in a malformed run. CPython's
+            # normal UTF-8 replacement can preserve valid bytes within that run.
+            return self.decode_pieces([self.id_to_piece[number] for number in selected])
+        return decoded.removeprefix(" ") if strip else decoded
+
     def decode(self, ids: Iterable[int], *, skip_special_tokens):
         piece_decoder = self._bytelevel_decoder or self._fused_unigram_decoder
         metaspace_decoder = self._metaspace_unigram_decoder
         unfiltered = skip_special_tokens is False or (
             skip_special_tokens is True and not self.special_ids
         )
+        byte_fallback, strip = self._byte_fallback_decoder
+        if byte_fallback is not None:
+            return self._decode_byte_fallback(
+                byte_fallback, strip, ids, skip_special_tokens, unfiltered
+            )
         if unfiltered and type(ids) in (list, tuple):
             if metaspace_decoder is not None and type(ids) is list:
                 decoded = metaspace_decoder.decode(ids, None)
@@ -981,6 +1043,9 @@ class SavedGraph:
                         return self._decode_with_added_pieces(ids)
                     except KeyError:
                         pass  # An unknown or decode-only model ID needs the graph.
+        return self._decode_saved_pieces(ids, skip_special_tokens)
+
+    def _decode_saved_pieces(self, ids, skip_special_tokens):
         tokens = []
         for value in ids:
             index = _id(value)
