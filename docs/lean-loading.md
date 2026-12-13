@@ -125,8 +125,9 @@ current messages, configuration, and keyword arguments.
 ## Supported graphs
 
 - Saved BPE graphs whose last pre-tokenization stage is ByteLevel can run
-  native BPE per piece when the vocabulary covers every byte and the merge
-  table can be flattened without changing merge order.
+  native BPE per piece when the merge table can be flattened without changing
+  merge order. Graphs that drop unknown symbols filter absent bytes before
+  running native merges.
 - Saved graphs with the Qwen split and ByteLevel stages can use the native
   BPE engine when the vocabulary has all byte symbols and the merge table
   can be flattened without changing merge order. Added-token matching and

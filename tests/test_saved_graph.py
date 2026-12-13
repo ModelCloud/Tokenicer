@@ -217,3 +217,18 @@ def test_saved_bytelevel_bpe_runs_native_after_digits_split(tmp_path):
         assert 257 not in ids
         assert actual.encode(text, special_tokens=False) == ids
         assert actual.decode(ids) == reference.decode(ids, skip_special_tokens=False)
+
+
+def test_saved_bytelevel_bpe_merges_across_dropped_symbols(tmp_path):
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1, "ab": 2}, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    actual = load(tmp_path)
+    if native(EngineConfig()) is not None:
+        assert actual._backend._backend._native_bpe is not None
+    for text in ("axb", "a😀b", "x"):
+        assert actual.encode(text) == reference.encode(text).ids

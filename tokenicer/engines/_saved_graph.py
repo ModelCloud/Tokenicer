@@ -261,7 +261,6 @@ def _native_bytelevel_bpe(graph, model, bpe):
     if (
         not stages
         or stages[-1].get("type") != "ByteLevel"
-        or not BYTE_DECODER.keys() <= bpe.vocab.keys()
     ):
         return None, False
     backend = native(EngineConfig())
@@ -287,6 +286,7 @@ def _native_bytelevel_bpe(graph, model, bpe):
         and not bytelevel.get("add_prefix_space", True)
         and not bytelevel.get("use_regex", True)
         and not bpe.ignore_merges
+        and BYTE_DECODER.keys() <= bpe.vocab.keys()
     )
     pattern = r"(?!)"
     if ascii_scan:
@@ -511,6 +511,11 @@ class SavedGraph:
                 self.encode_piece = (
                     bpe if self._native_bpe is None else self._encode_native_byte_piece
                 )
+                if self._native_bpe is not None:
+                    self._missing_bytes = bytes(
+                        byte for symbol, byte in BYTE_DECODER.items()
+                        if symbol not in self.vocab
+                    )
             elif kind == "WordLevel":
                 self.encode_piece = self._wordlevel(model.get("unk_token", "<unk>"))
             elif kind == "WordPiece":
@@ -647,6 +652,10 @@ class SavedGraph:
         if self._bpe_ignore_merges and (token_id := self.vocab.get(piece)) is not None:
             return [token_id]
         raw = bytes(BYTE_DECODER[char] for char in piece)
+        if self._missing_bytes:
+            # A saved BPE without an unknown token drops missing symbols
+            # before merging, including pairs across the dropped positions.
+            raw = raw.translate(None, self._missing_bytes)
         return self._native_bpe.encode_single_piece(raw)
 
     def _content(self, text):
