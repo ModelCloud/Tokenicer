@@ -16,19 +16,21 @@
 #include "tc_parallel.h"
 #include "tc_sentencepiece.h"
 
-static tokenicer_encoder *tc_abi_create(const char *pattern,
+static tokenicer_encoder *tc_abi_create_exact(const char *pattern,
                                         size_t pattern_length,
                                         const uint8_t *blob,
                                         size_t blob_length,
                                         const uint32_t *offsets, uint32_t count,
                                         const uint32_t *ranks,
-                                        const uint32_t *token_ids, char *errbuf,
-                                        size_t errcap) {
+                                        const uint32_t *token_ids, uint32_t ranked_count,
+                                        char *errbuf, size_t errcap) {
     const char *problem = NULL;
     if (pattern == NULL) {
         problem = "missing pre-tokenizer pattern";
     } else if (count == 0) {
         problem = "empty vocabulary";
+    } else if (ranked_count > count) {
+        problem = "ranked vocabulary exceeds total vocabulary";
     } else if (offsets == NULL || ranks == NULL || token_ids == NULL ||
                (blob_length && blob == NULL)) {
         problem = "missing vocabulary buffers";
@@ -41,7 +43,18 @@ static tokenicer_encoder *tc_abi_create(const char *pattern,
     }
     return (tokenicer_encoder *)tc_encoder_create(
         pattern, pattern_length, blob, blob_length, offsets, count, ranks,
-        token_ids, errbuf, errcap);
+        token_ids, ranked_count, errbuf, errcap);
+}
+
+static tokenicer_encoder *tc_abi_create(const char *pattern, size_t pattern_length,
+                                        const uint8_t *blob, size_t blob_length,
+                                        const uint32_t *offsets, uint32_t count,
+                                        const uint32_t *ranks,
+                                        const uint32_t *token_ids, char *errbuf,
+                                        size_t errcap) {
+    return tc_abi_create_exact(pattern, pattern_length, blob, blob_length,
+                               offsets, count, ranks, token_ids, count,
+                               errbuf, errcap);
 }
 
 static void tc_abi_destroy(tokenicer_encoder *encoder) {
@@ -663,6 +676,7 @@ static const TokenicerApi tc_abi = {
     tc_pair_bpe_destroy,
     tc_pair_bpe_segment,
     tc_pair_bpe_encode,
+    tc_abi_create_exact,
 };
 
 const TokenicerApi *tc_abi_table(void) {

@@ -28,22 +28,28 @@ typedef struct tc_bpe tc_bpe;
  *   blob/offsets  concatenated token bytes and count+1 offsets
  *   ranks         merge priority for each token (parallel to offsets)
  *   token_ids     emitted id for each token (parallel to offsets)
+ *   ranked_count  number of merge-ranked entries at the start of the table
  *
  * Returns NULL on allocation failure or malformed input.
  */
 tc_bpe *tc_bpe_create(const uint8_t *blob, size_t blob_len,
                       const uint32_t *offsets, uint32_t count,
-                      const uint32_t *ranks, const uint32_t *token_ids);
+                      const uint32_t *ranks, const uint32_t *token_ids,
+                      uint32_t ranked_count);
 
 void tc_bpe_free(tc_bpe *table);
 
-/* 1 when the span is a token, 0 otherwise. */
+/* 1 when the span has a merge rank, 0 otherwise. */
 int tc_bpe_lookup(const tc_bpe *table, const uint8_t *key, size_t length,
                   uint32_t *rank_out);
 
 /* Exact lookup for a validated, nonempty piece. Writes its emitted ID. */
 int tc_bpe_lookup_id(const tc_bpe *table, const uint8_t *key, size_t length,
                      uint32_t *id);
+
+/* Lookup for a validated whole piece, excluding spellings with a rank. */
+int tc_bpe_lookup_exact_only_id(const tc_bpe *table, const uint8_t *key,
+                               size_t length, uint32_t *id);
 
 /*
  * Encode one pre-tokenized piece, using its exact vocabulary entry if present.

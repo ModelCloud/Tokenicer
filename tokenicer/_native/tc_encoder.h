@@ -32,8 +32,8 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
                               const uint8_t *blob, size_t blob_length,
                               const uint32_t *offsets, uint32_t count,
                               const uint32_t *ranks,
-                              const uint32_t *token_ids, char *errbuf,
-                              size_t errcap);
+                              const uint32_t *token_ids, uint32_t ranked_count,
+                              char *errbuf, size_t errcap);
 void tc_encoder_free(tc_encoder *encoder);
 
 /* Largest token id the vocabulary can emit (0 when the table is empty). */

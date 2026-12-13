@@ -14,7 +14,8 @@
 - Use the native BPE encoder and decoder for eligible saved Qwen graphs. Preserve saved normalization and added-token rules.
 - Allow explicit Qwen2 and Dream vocabulary and merge loads to require native BPE.
 - Load Qwen4 checkpoints from their published tokenizer-compat graph.
-- Use native whole-span pre-tokenization for Qwen4 text without vocabulary-only spellings.
+- Use native whole-span pre-tokenization for Qwen4 with exact vocabulary-only matches.
+- Add ABI v7 whole-piece BPE vocabulary entries. The existing ABI prefix is unchanged.
 - Use native SentencePiece decode for sequences of known piece spellings.
 - Run greedy WordPiece segmentation through the native vocabulary engine for saved WordPiece graphs (C ABI v5).
 - Run saved Unigram segmentation in C with double-precision scores and saved unknown and byte-fallback rules. C consumers can use the new encoder through ABI v5.
