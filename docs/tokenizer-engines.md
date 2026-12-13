@@ -22,6 +22,10 @@ ids = processor.encode(["Hello", "Good morning"])
 print(processor.decode(ids))
 ```
 
+Decode by piece spelling uses the native ID decoder when all spellings are
+present in the model vocabulary. Literal segments outside that vocabulary
+retain the input spelling as the unknown-token surface.
+
 `decode()` also accepts a single integer ID, including an integer scalar
 that implements `__index__`.
 
