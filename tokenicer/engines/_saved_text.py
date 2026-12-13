@@ -4,11 +4,16 @@
 """Text stages from a saved tokenizer graph."""
 
 import base64
+import os
+import sys
 import unicodedata
+from array import array
 from bisect import bisect_right
+from collections import Counter
 from functools import cache, lru_cache, partial
 from itertools import groupby, pairwise
 from string import hexdigits
+from threading import Lock
 
 import pcre
 
@@ -73,6 +78,90 @@ def byte_decode(tokens):
 def _host_has_saved_categories():
     letter = pcre.compile(r"\p{L}")
     return bool(letter.fullmatch("\U000105c9")) and not letter.fullmatch("\U00016ea0")
+
+
+_QWEN_UNICODE_UNBUILT = object()
+_qwen_unicode_guard = _QWEN_UNICODE_UNBUILT
+_qwen_unicode_lock = Lock()
+
+
+def _reset_qwen_unicode_lock():
+    global _qwen_unicode_lock
+    _qwen_unicode_lock = Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_qwen_unicode_lock)
+
+
+def _build_qwen_unicode_guard():
+    from ._saved_unicode16 import CATEGORY_RANGES
+
+    # A span is eligible only when both versions agree on every L and N
+    # membership. Match host ranges in bounded chunks of Unicode scalars.
+    endpoints = {
+        category: Counter(
+            point
+            for label, ranges in CATEGORY_RANGES.items()
+            if label.startswith(category)
+            for point in ranges
+        )
+        for category in ("L", "N")
+    }
+    patterns = {category: pcre.compile(rf"\p{{{category}}}+") for category in endpoints}
+    # The scanner also classifies letters matched by contraction case folds
+    # as L. If any fold reached a non-letter, its classification and the
+    # scanner's fallback regex would need different guards.
+    unexpected_fold = pcre.compile(r"(?!\p{L})(?i:[delmrstv])")
+    utf32 = "utf-32-le" if sys.byteorder == "little" else "utf-32-be"
+    for start, stop in ((0, 0xD800), (0xE000, 0x110000)):
+        for first in range(start, stop, 0x10000):
+            points = array("I", range(first, min(first + 0x10000, stop)))
+            text = points.tobytes().decode(utf32)
+            if unexpected_fold.search(text) is not None:
+                return None
+            for category, pattern in patterns.items():
+                counts = endpoints[category]
+                for match in pattern.finditer(text):
+                    left, right = match.span()
+                    counts[first + left] += 1
+                    counts[first + right] += 1
+    mismatches = []
+    for counts in endpoints.values():
+        # Odd endpoints remain after XOR of the host and saved ranges.
+        odd = sorted(point for point, count in counts.items() if count % 2)
+        mismatches.extend(zip(odd[::2], odd[1::2]))
+    merged = []
+    for first, stop in sorted(mismatches):
+        if merged and first <= merged[-1][1]:
+            first, previous_stop = merged[-1]
+            merged[-1] = first, max(previous_stop, stop)
+        else:
+            merged.append((first, stop))
+    contents = "".join(
+        rf"\x{{{first:x}}}"
+        if stop == first + 1
+        else rf"\x{{{first:x}}}-\x{{{stop - 1:x}}}"
+        for first, stop in merged
+    )
+    return pcre.compile(f"[{contents}]" if contents else r"(?!)")
+
+
+def _qwen_unicode_span_qualifies(text):
+    global _qwen_unicode_guard
+    guard = _qwen_unicode_guard
+    if guard is _QWEN_UNICODE_UNBUILT:
+        with _qwen_unicode_lock:
+            if _qwen_unicode_guard is _QWEN_UNICODE_UNBUILT:
+                try:
+                    _qwen_unicode_guard = _build_qwen_unicode_guard()
+                except pcre.error:
+                    _qwen_unicode_guard = None
+            guard = _qwen_unicode_guard
+    try:
+        return guard is not None and guard.search(text) is None
+    except pcre.error:
+        return False
 
 
 @cache

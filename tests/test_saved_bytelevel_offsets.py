@@ -216,7 +216,7 @@ def test_saved_qwen_offsets_match_reference(tmp_path, exact):
         ("ab 12!  <mask>  <ordinary> ", "", False),
         (["ab", "", "  <mask>  "], ["yes", " 12"], True),
     ]
-    if actual._backend._native_scan == "unicode":
+    if actual._backend._native_scan in ("unicode", "qwen-system"):
         cases.extend(
             [
                 ("Aé 😀 中\u0301 's\u180e", " B\t", False),
@@ -252,6 +252,8 @@ def test_saved_qwen_offsets_refuse_source_changes_and_unqualified_scanner(
         actual.encode_with_offsets(["ab"], ["e\u0301"], is_pretokenized=True)
     with pytest.raises(NotImplementedError, match="NFC changes"):
         actual.encode_with_offsets("A", "e\u0301")
+    assert actual.encode_with_offsets("é").offsets == reference.encode("é").offsets
+    monkeypatch.setattr(_saved_graph, "_qwen_unicode_span_qualifies", lambda _: False)
     with pytest.raises(NotImplementedError, match="native Unicode split"):
         actual.encode_with_offsets("é")
     assert actual.encode_with_offsets(" A").offsets == reference.encode(" A").offsets
