@@ -541,33 +541,39 @@ int tc_encode_wordpiece(const tc_encoder *encoder, const uint8_t *text,
             goto unknown_word;
         }
     }
-    if (capacity < chars) {
-        return -3;
-    }
     uint32_t id;
     if (tc_bpe_lookup_id(encoder->bpe, text, length, &id)) {
+        if (capacity == 0) {
+            return -3;
+        }
         output[0] = id;
         *out_len = 1;
         return 0;
     }
 
+    size_t max_key = tc_bpe_max_span(encoder->bpe);
     for (size_t start = 0; start < length;) {
-        size_t end = length;
-        const uint8_t *piece = text;
-        size_t extra = 0;
-        if (start != 0 && prefix_length != 0) {
-            if (key == local_key && prefix_length + length > sizeof(local_key)) {
-                key = malloc(prefix_length + length);
+        size_t extra = start != 0 ? prefix_length : 0;
+        if (extra >= max_key) {
+            goto unknown_word;
+        }
+        size_t max_piece = max_key - extra;
+        size_t end = max_piece < length - start ? start + max_piece : length;
+        while (end < length && end > start && (text[end] & 0xc0) == 0x80) {
+            end--;
+        }
+        const uint8_t *piece = text + start;
+        if (extra != 0 && end > start) {
+            size_t key_length = extra + end - start;
+            if (key == local_key && key_length > sizeof(local_key)) {
+                key = malloc(max_key < prefix_length + length ? max_key : prefix_length + length);
                 if (key == NULL) {
                     return -1;
                 }
             }
-            memcpy(key, prefix, prefix_length);
-            memcpy(key + prefix_length, text + start, length - start);
+            memcpy(key, prefix, extra);
+            memcpy(key + extra, piece, end - start);
             piece = key;
-            extra = prefix_length;
-        } else if (start != 0) {
-            piece = text + start;
         }
         while (end > start) {
             if (tc_bpe_lookup_id(encoder->bpe, piece, extra + end - start, &id)) {
@@ -580,10 +586,17 @@ int tc_encode_wordpiece(const tc_encoder *encoder, const uint8_t *text,
         if (end == start) {
             goto unknown_word;
         }
-        output[written++] = id;
+        if (written < capacity) {
+            output[written] = id;
+        }
+        written++;
         start = end;
     }
-    *out_len = written;
+    if (written > capacity) {
+        result = -3;
+    } else {
+        *out_len = written;
+    }
     goto done;
 
 unknown_word:

@@ -7,7 +7,7 @@
 - Use the native BPE encoder and decoder for eligible saved Qwen graphs. Preserve saved normalization and added-token rules.
 - Load Qwen4 checkpoints from their published tokenizer-compat graph.
 - Use native SentencePiece decode for sequences of known piece spellings.
-- Run greedy WordPiece segmentation through the native vocabulary engine for saved and lean WordPiece graphs (C ABI v5).
+- Run greedy WordPiece segmentation through the native vocabulary engine for saved WordPiece graphs (C ABI v5).
 - Run saved Unigram segmentation in C with double-precision scores and saved unknown and byte-fallback rules. C consumers can use the new encoder through ABI v5.
 
 - Reduce memory pressure during concurrent BPE string decode by using CPython’s strict UTF-8 conversion for valid output and retrying malformed output with replacement.

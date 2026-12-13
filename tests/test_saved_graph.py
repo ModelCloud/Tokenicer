@@ -284,9 +284,18 @@ def test_saved_wordpiece_uses_native_segmentation(tmp_path):
     expected = [reference.encode(text).ids for text in texts]
     assert expected == [[3, 4, 5], [1, 2], [0], [0], [1, 2, 3, 4, 5], [0]]
     saved = actual._backend._backend
-    assert saved.encode_piece.__self__._native_wordpiece is not None
+    assert saved._wordpiece_batch is not None
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert list(pool.map(actual.encode, texts * 4)) == expected * 4
     assert [actual.decode(ids) for ids in expected] == [
         reference.decode(ids) for ids in expected
     ]
+
+
+def test_public_wordpiece_vocabulary_mutation_updates_encode():
+    from tokenicer.engines.wordpiece import WordPieceProcessor
+
+    processor = WordPieceProcessor({"[UNK]": 0, "abc": 1})
+    assert processor.encode("abc") == [1]
+    processor.vocab["abc"] = 2
+    assert processor.encode("abc") == [2]

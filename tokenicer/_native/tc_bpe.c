@@ -200,6 +200,10 @@ void tc_bpe_free(tc_bpe *table) {
     free(table);
 }
 
+size_t tc_bpe_max_span(const tc_bpe *table) {
+    return table->max_span;
+}
+
 const uint8_t *tc_bpe_blob(const tc_bpe *table) {
     return table == NULL ? NULL : table->blob;
 }

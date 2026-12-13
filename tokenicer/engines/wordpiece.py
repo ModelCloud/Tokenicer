@@ -121,16 +121,6 @@ class WordPieceProcessor:
             ),
             default=0,
         )
-        self._native_wordpiece = self._build_native_wordpiece()
-
-    def __getstate__(self):
-        state = self.__dict__.copy()
-        state.pop("_native_wordpiece", None)
-        return state
-
-    def __setstate__(self, state):
-        self.__dict__.update(state)
-        self._native_wordpiece = self._build_native_wordpiece()
 
     def _build_native_wordpiece(self):
         from ._jit import native
@@ -218,11 +208,12 @@ class WordPieceProcessor:
             ids.append(token_id)
         return ids
 
-    def _wordpieces_ids(self, words: Sequence[str]) -> list[int]:
-        if self._native_wordpiece is not None:
+    def _wordpieces_ids(self, words: Sequence[str], native_wordpiece) -> list[int]:
+        if native_wordpiece is not None:
+            words = tuple(words)
             try:
-                ids = self._native_wordpiece.encode_wordpieces(
-                    tuple(words),
+                ids = native_wordpiece.encode_wordpieces(
+                    words,
                     self.prefix,
                     self.max_input_chars_per_word,
                     self.unk_id if self.unk_id is not None else 0xFFFFFFFF,
@@ -234,7 +225,7 @@ class WordPieceProcessor:
         return [index for word in words for index in self._wordpiece_ids(word)]
 
     def encode_ordinary(self, text: str) -> list[int]:
-        return self._wordpieces_ids(self._pre_tokenize(self._normalize(text)))
+        return self._wordpieces_ids(self._pre_tokenize(self._normalize(text)), None)
 
     def encode(
         self,

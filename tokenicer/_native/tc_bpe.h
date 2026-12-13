@@ -67,6 +67,8 @@ int tc_bpe_encode_trivial(const tc_bpe *table, const uint8_t *piece,
 const uint8_t *tc_bpe_last_missing(size_t *length);
 void tc_bpe_set_missing(const uint8_t *data, size_t length);
 
+size_t tc_bpe_max_span(const tc_bpe *table);
+
 /* Immutable token-byte storage; valid for the lifetime of the table. */
 const uint8_t *tc_bpe_blob(const tc_bpe *table);
 

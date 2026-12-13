@@ -940,10 +940,10 @@ _PROBE = textwrap.dedent(
             return NULL;
         }
         int status = api->encode_wordpiece(encoder, word, 3, prefix, 2, 3,
-                                           UINT32_MAX, output, 3, &length);
+                                           UINT32_MAX, output, 2, &length);
         int success = status == 0 && length == 2 && output[0] == 1 && output[1] == 2;
         int short_rc = api->encode_wordpiece(encoder, word, 3, prefix, 2, 3,
-                                             UINT32_MAX, output, 2, &length);
+                                             UINT32_MAX, output, 1, &length);
         api->destroy(encoder);
         return PyBool_FromLong(success && short_rc == -3 && length == 0);
     }

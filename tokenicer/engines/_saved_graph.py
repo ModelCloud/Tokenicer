@@ -11,6 +11,7 @@ import unicodedata
 from array import array
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import partial
 from heapq import heappop, heappush
 
 import pcre
@@ -577,8 +578,11 @@ class SavedGraph:
                     max_input_chars_per_word=model.get("max_input_chars_per_word", 100),
                 )
                 self.encode_piece = wordpiece._wordpiece_ids
-                if wordpiece._native_wordpiece is not None:
-                    self._wordpiece_batch = wordpiece._wordpieces_ids
+                native_wordpiece = wordpiece._build_native_wordpiece()
+                if native_wordpiece is not None:
+                    self._wordpiece_batch = partial(
+                        wordpiece._wordpieces_ids, native_wordpiece=native_wordpiece
+                    )
         self.cache_pieces = not bool(model.get("dropout"))
         self.normalize = normalizer(graph.get("normalizer"))
         self.pre_tokenize = pretokenizer(graph.get("pre_tokenizer"))
