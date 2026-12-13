@@ -31,7 +31,8 @@ static const uint32_t k_ids[] = {0, 1, 2, 3};
 
 int tokenicer_fuzz_init(const TokenicerApi *table) {
     api = table;
-    encoder = api->create("\\p{L}+|\\s+|[^\\s\\p{L}]+", 25, k_blob,
+    static const char pattern[] = "\\p{L}+|\\s+|[^\\s\\p{L}]+";
+    encoder = api->create(pattern, sizeof(pattern) - 1, k_blob,
                           sizeof(k_blob), k_offsets, 4, k_ranks, k_ids, NULL,
                           0);
     return encoder != NULL;

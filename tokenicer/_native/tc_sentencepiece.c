@@ -1741,7 +1741,7 @@ static int tc_sp_heap_push(tc_sp_heap *heap, const tc_sp_merge *item) {
     if (heap->length == heap->capacity) {
         size_t capacity = heap->capacity ? heap->capacity * 2 : 64;
         tc_sp_merge *items;
-        if (capacity > SIZE_MAX / sizeof(*items)) {
+        if (capacity < heap->capacity || capacity > SIZE_MAX / sizeof(*items)) {
             return TC_SP_NO_MEMORY;
         }
         items = (tc_sp_merge *)realloc(heap->items, capacity * sizeof(*items));
@@ -1997,6 +1997,9 @@ static int tc_sp_resegment(const tc_sp_model *model, tc_sp_bpe_state *state,
         } else {
             /* Push the right part first so the left part is emitted first.
              * Depth never exceeds 101, so 102 frames always suffice. */
+            if ((top + 2) * 3 > state->stack_capacity) {
+                return TC_SP_INDEX;
+            }
             state->stack[3 * top] = piece_start + left;
             state->stack[3 * top + 1] = piece_end;
             state->stack[3 * top + 2] = depth + 1;
@@ -2418,7 +2421,9 @@ int tc_sp_decode(const tc_sp_model *model, const int64_t *ids, size_t size,
     int is_bos_ws = 1;
     size_t index = 0;
     int result = TC_SP_OK;
-    uint8_t byte_stack[256];
+    /* A BYTE run is at least one piece, but initialize so the append below
+     * never reads an indeterminate pointer even if that ever changes. */
+    uint8_t byte_stack[256] = {0};
 
     out->length = 0;
     /* Python raises at the first id it cannot index; check them all up front

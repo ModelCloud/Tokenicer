@@ -142,6 +142,10 @@ typedef struct {
     /*
      * Encode ordinary text (special-token spellings are plain text).
      *
+     * The pattern is a UTF regex, so ``text`` must be valid UTF-8.  A subject
+     * that is not valid UTF-8 returns -2 before matching; use
+     * ``encode_single_piece`` for arbitrary bytes.
+     *
      * Appends to ``out`` and grows it as needed.  Returns 0, -1 on allocation
      * failure, or -2 when the vocabulary cannot represent a byte span.  On
      * failure ``out`` is left unchanged.
@@ -151,6 +155,8 @@ typedef struct {
 
     /*
      * Encode ``count`` documents. An empty item may use NULL with length zero.
+     *
+     * Each document must be valid UTF-8; see ``encode``.
      *
      * ``threads`` <= 0 picks the optimal fan-out, 1 runs inline, and larger
      * values limit the participants, including the caller. Empty items have

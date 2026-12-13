@@ -494,6 +494,35 @@ typedef struct {
     int error;
 } tc_encode_context;
 
+/*
+ * The pre-tokenizer is a UTF pattern.  Reject a subject that is not valid
+ * UTF-8 before it reaches PCRE2, whose JIT entry point assumes validity, and
+ * record the offending bytes for the Python KeyError.  Returns 0 or -2.
+ */
+static int tc_reject_invalid_utf8(const uint8_t *text, size_t length) {
+    size_t bad = tc_utf8_invalid_index(text, length);
+    size_t span;
+
+    if (bad == SIZE_MAX) {
+        return 0;
+    }
+    span = length - bad;
+    if (span > 4) {
+        span = 4;
+    }
+    tc_bpe_set_missing(text + bad, span);
+    return -2;
+}
+
+/*
+ * PyPcre ABI v3 validates the subject on the first match, so a consumer that
+ * feeds it arbitrary bytes gets -1 instead of a JIT read past the subject.
+ * Older tables do not, and the caller must pre-validate.
+ */
+static int tc_regex_validates_utf8(void) {
+    return tc_regex_abi_version() >= 3;
+}
+
 static inline int tc_encode_piece(void *raw, size_t start, size_t end) {
     tc_encode_context *context = (tc_encode_context *)raw;
     tc_cache *cache = NULL;
@@ -590,12 +619,33 @@ static int tc_encode_ordinary_impl(const tc_encoder *encoder, const uint8_t *tex
         if (result == 0) {
             return context.error;
         }
-        /* The scanner could not finish. Restart with the original regex. */
+        /*
+         * The scanner could not finish. Restart with the original regex, but
+         * only for valid UTF-8: PCRE2's JIT match does not validate a subject
+         * and reads out of bounds on a truncated sequence.
+         */
         out->length = saved;
         context.error = 0;
+        /* The scanner fails only on invalid UTF-8; confirm before the regex. */
+        result = tc_reject_invalid_utf8(text, length);
+        if (result != 0) {
+            return result;
+        }
+    } else if (!tc_regex_validates_utf8()) {
+        result = tc_reject_invalid_utf8(text, length);
+        if (result != 0) {
+            return result;
+        }
     }
     result = tc_regex_for_each(encoder->regex, text, length, tc_encode_piece,
                                &context);
+    if (result != 0 && tc_regex_validates_utf8()) {
+        /* Map an invalid subject to -2 instead of a generic match failure. */
+        int invalid = tc_reject_invalid_utf8(text, length);
+        if (invalid != 0) {
+            return invalid;
+        }
+    }
     if (result != 0) {
         return result;
     }
@@ -868,6 +918,15 @@ static void tc_plan_document(void *raw, size_t slot) {
         }
     }
     if (result != 0) {
+        /*
+         * Never hand a non-UTF-8 subject to a JIT pre-tokenizer that does not
+         * validate. The per-document retry reports -2 for the bad subject.
+         */
+        if (!tc_regex_validates_utf8() &&
+            tc_reject_invalid_utf8(context->texts[doc], plan.length) != 0) {
+            atomic_store_explicit(&context->status, -1, memory_order_relaxed);
+            return;
+        }
         result = tc_regex_for_each(context->encoder->regex, context->texts[doc],
                                    plan.length, tc_record_piece, &plan);
     }

@@ -211,3 +211,23 @@ int tc_unicode_classify_utf8(tc_unicode_classifier *classifier, const uint8_t *t
     }
     return tc_unicode_class(classifier, *cp, text + index, *next - index);
 }
+
+size_t tc_utf8_invalid_index(const uint8_t *text, size_t length) {
+    size_t index = 0;
+
+    while (index < length) {
+        uint8_t first = text[index];
+        uint32_t cp;
+        size_t next;
+
+        if (first < 0x80) {
+            index++;
+            continue;
+        }
+        if (tc_utf8(text, length, index, &cp, &next) != 0) {
+            return index;
+        }
+        index = next;
+    }
+    return SIZE_MAX;
+}

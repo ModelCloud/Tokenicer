@@ -830,8 +830,68 @@ _PROBE = textwrap.dedent(
         return result;
     }
 
+    /*
+     * The pre-tokenizer is a UTF pattern and PCRE2's JIT match performs no
+     * UTF check of its own.  Every non-UTF-8 subject must be rejected with a
+     * clean -2 instead of reaching the matcher.
+     */
+    static PyObject *probe_invalid_utf8(PyObject *self, PyObject *capsule) {
+        static const char pattern[] = "\\p{L}+|\\s+";
+        static const uint8_t blob[] = {'a', 'b', 'a', 'b', ' '};
+        static const uint32_t offsets[] = {0, 1, 2, 4, 5};
+        static const uint32_t ranks[] = {0, 1, 2, 3};
+        static const uint32_t ids[] = {0, 1, 2, 3};
+        static const uint8_t valid[] = "ab ab";
+        static const uint8_t bad[] = {'a', 'b', 0xff, 'a', 'b'};
+        static const uint8_t trunc[] = {0xe2, 0x96};
+        static const uint8_t overlong[] = {0xc0, 0x80};
+        static const uint8_t surrogate[] = {0xed, 0xa0, 0x80};
+        static const uint8_t continuation[] = {0x80};
+        const TokenicerApi *api = get_api(capsule);
+        tokenicer_encoder *encoder;
+        tokenicer_buffer out = {0};
+        tokenicer_batch batch = {0};
+        const uint8_t *texts[1];
+        size_t lengths[1];
+        int valid_rc, bad_rc, trunc_rc, over_rc, sur_rc, cont_rc, batch_rc;
+
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        encoder = api->create(pattern, sizeof(pattern) - 1, blob, sizeof(blob),
+                              offsets, 4, ranks, ids, NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
+            return NULL;
+        }
+        Py_BEGIN_ALLOW_THREADS
+        valid_rc = api->encode(encoder, valid, sizeof(valid) - 1, &out);
+        api->buffer_free(&out);
+        bad_rc = api->encode(encoder, bad, sizeof(bad), &out);
+        api->buffer_free(&out);
+        trunc_rc = api->encode(encoder, trunc, sizeof(trunc), &out);
+        api->buffer_free(&out);
+        over_rc = api->encode(encoder, overlong, sizeof(overlong), &out);
+        api->buffer_free(&out);
+        sur_rc = api->encode(encoder, surrogate, sizeof(surrogate), &out);
+        api->buffer_free(&out);
+        cont_rc = api->encode(encoder, continuation, sizeof(continuation), &out);
+        api->buffer_free(&out);
+        texts[0] = bad;
+        lengths[0] = sizeof(bad);
+        batch_rc = api->encode_batch(encoder, texts, lengths, 1, 1, &batch);
+        api->batch_free(&batch);
+        Py_END_ALLOW_THREADS
+        api->destroy(encoder);
+        return PyBool_FromLong(valid_rc == 0 && bad_rc == -2 && trunc_rc == -2 &&
+                               over_rc == -2 && sur_rc == -2 && cont_rc == -2 &&
+                               batch_rc == -2);
+    }
+
     static PyMethodDef methods[] = {
         {"decode_copy_width", probe_decode_copy_width, METH_O, "Decode with bounded output."},
+        {"invalid_utf8", probe_invalid_utf8, METH_O, "reject non-UTF-8 subjects"},
         {"roundtrip", probe_roundtrip, METH_VARARGS, "encode/decode via ABI"},
         {"create_errors", probe_create_errors, METH_O, "encoder diagnostics"},
         {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
@@ -1210,6 +1270,11 @@ def test_abi_create_diagnostics(probe):
 
 def test_abi_decode_respects_output_capacity(probe):
     assert probe.decode_copy_width(tokenicer.abi())
+
+
+def test_abi_rejects_invalid_utf8(probe):
+    """A non-UTF-8 subject must not reach the JIT pre-tokenizer."""
+    assert probe.invalid_utf8(tokenicer.abi())
 
 
 def test_abi_rejects_invalid_arguments(probe):

@@ -78,7 +78,8 @@ static void tc_abi_compact_piece(tc_buffer *pending, size_t length) {
     size_t capacity = pending->capacity;
     uint32_t *ids;
 
-    if (length > capacity / 2 || capacity - length < minimum_saving) {
+    if (length == 0 || length > capacity / 2 ||
+        capacity - length < minimum_saving) {
         return;
     }
     /* Keep the same doubling increments as a growing token buffer. */
@@ -290,15 +291,18 @@ static tokenicer_sentencepiece *tc_abi_sp_create(
         return NULL;
     }
     for (i = 0; i < spec->piece_count; i++) {
+        uint32_t span;
         if (spec->piece_offsets[i + 1] < spec->piece_offsets[i]) {
             if (errbuf != NULL && errcap != 0) {
                 snprintf(errbuf, errcap, "piece offsets are not ordered");
             }
             return NULL;
         }
+        span = spec->piece_offsets[i + 1] - spec->piece_offsets[i];
         if (spec->piece_types[i] == TC_SP_USER_DEFINED) {
             user_count++;
-            user_length += spec->piece_offsets[i + 1] - spec->piece_offsets[i];
+            /* Monotonic offsets keep this sum within pieces_length. */
+            user_length += span;
         }
     }
     processor = (tokenicer_sentencepiece *)calloc(1, sizeof(*processor));

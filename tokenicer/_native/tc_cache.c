@@ -71,6 +71,7 @@ static INIT_ONCE tc_cache_once = INIT_ONCE_STATIC_INIT;
 #else
 static pthread_key_t tc_cache_key;
 static pthread_once_t tc_cache_once = PTHREAD_ONCE_INIT;
+static int tc_cache_key_status = -1;
 #endif
 
 /* The key length is compared separately. For 4–8 bytes the first and last
@@ -170,7 +171,7 @@ static void tc_cache_thread_exit(void *value) {
 }
 
 static void tc_cache_key_init(void) {
-    (void)pthread_key_create(&tc_cache_key, tc_cache_thread_exit);
+    tc_cache_key_status = pthread_key_create(&tc_cache_key, tc_cache_thread_exit);
 }
 #endif
 
@@ -183,6 +184,9 @@ static tc_cache *tc_cache_thread_get(void) {
     return (tc_cache *)FlsGetValue(tc_cache_index);
 #else
     (void)pthread_once(&tc_cache_once, tc_cache_key_init);
+    if (tc_cache_key_status != 0) {
+        return NULL;
+    }
     return (tc_cache *)pthread_getspecific(tc_cache_key);
 #endif
 }
@@ -192,7 +196,8 @@ static int tc_cache_thread_set(tc_cache *cache) {
     return tc_cache_index != FLS_OUT_OF_INDEXES &&
            FlsSetValue(tc_cache_index, cache);
 #else
-    return pthread_setspecific(tc_cache_key, cache) == 0;
+    return tc_cache_key_status == 0 &&
+           pthread_setspecific(tc_cache_key, cache) == 0;
 #endif
 }
 

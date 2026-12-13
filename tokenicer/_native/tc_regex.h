@@ -26,6 +26,13 @@ typedef struct tc_regex tc_regex;
  */
 int tc_regex_bind_api(const void *api);
 
+/*
+ * Version of the bound PyPcre ABI, or 0 before binding.  ABI v3 validates a
+ * subject inside ``for_each_match``; v2 does not, so callers that accept raw
+ * bytes must validate the subject themselves before matching.
+ */
+int tc_regex_abi_version(void);
+
 tc_regex *tc_regex_create(const char *pattern, size_t length, char *errbuf,
                           size_t errcap);
 void tc_regex_free(tc_regex *regex);

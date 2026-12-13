@@ -89,11 +89,17 @@ empty allocation; that is exactly the class of bug this contract forbids.
 - Keep the zero-padding rule: a fixed-width read past the end of a blob is
   safe only because the allocation is padded for it. If you change the read,
   change the padding.
+- Treat a third-party matcher as unsafe for its documented preconditions. A
+  UTF pattern is only valid over UTF-8, so validate the subject before calling
+  PyPcre instead of trusting its JIT entry point to check.
+- Check one-time thread-local key creation. If `pthread_key_create` fails, do
+  not call `pthread_getspecific` on the uninitialized key; report no storage
+  and take the slow path.
 - Run the ASan build and the fuzz harness for any native change.
 
 **Enforced by.** `tests/fuzz/fuzz_encoder.c`, `tests/test_fuzz_native.py`,
-`tests/test_native_engine.py` (oversized-id cases), the ASan recipe in
-`AGENTS.md`.
+`tests/test_native_engine.py` (oversized-id cases), `tests/test_abi.py`
+(invalid UTF-8 subjects), the ASan recipe in `AGENTS.md`.
 
 ## 4. Do not retain memory longer than necessary
 
