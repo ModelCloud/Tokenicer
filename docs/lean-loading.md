@@ -139,6 +139,17 @@ current messages, configuration, and keyword arguments.
   when ByteLevel uses its regular expression without adding a prefix space.
   Spans containing bytes absent from the vocabulary use the saved split stages
   so absent bytes can be discarded inside each piece.
+- The explicit serialized adapter offers `encode_with_offsets` for these
+  native ByteLevel graphs with identity normalization, a matching ByteLevel
+  decoder, and no saved padding or truncation. The result includes IDs, token
+  spellings, half-open Unicode character offsets, word and sequence IDs,
+  type IDs, and special-token and attention masks. A token may share a
+  character offset with another token when BPE splits that character's
+  UTF-8 bytes. Pre-tokenized offsets are
+  relative to each input word and both sides of pair inputs have their own
+  origin. Saved ByteLevel and RoBERTa processors apply their offset trimming
+  and special-token rules. A graph or input outside this profile raises
+  `NotImplementedError` from the alignment method.
 - Saved graphs with the Qwen split and ByteLevel stages can use the native
   BPE engine when the vocabulary has all byte symbols and the merge table
   can be flattened without changing merge order. Added-token matching and

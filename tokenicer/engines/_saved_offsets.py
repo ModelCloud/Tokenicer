@@ -1,0 +1,171 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Character alignment for the qualified saved ByteLevel pipelines."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from itertools import repeat
+
+from ._saved_text import SPACE
+
+_CONTINUATION_BYTES = bytes(range(0x80, 0xC0))
+_TRIM_CHARS = SPACE + "Ġ"
+_TRIM_EDGES = frozenset(_TRIM_CHARS)
+_UNAVAILABLE = "Tokenicer: offsets are unavailable for this saved graph"
+
+
+@dataclass
+class _AlignedEncoding:
+    ids: list[int] = field(default_factory=list)
+    tokens: list[str] = field(default_factory=list)
+    offsets: list[tuple[int, int]] = field(default_factory=list)
+    word_ids: list[int | None] = field(default_factory=list)
+    sequence_ids: list[int | None] = field(default_factory=list)
+    type_ids: list[int] = field(default_factory=list)
+    special_tokens_mask: list[int] = field(default_factory=list)
+    attention_mask: list[int] = field(default_factory=list)
+
+    def append_boundary(self, token_id, token):
+        self.ids.append(token_id)
+        self.tokens.append(token)
+        self.offsets.append((0, 0))
+        self.word_ids.append(None)
+        self.sequence_ids.append(None)
+        self.type_ids.append(0)
+        self.special_tokens_mask.append(1)
+
+
+def _rows(backend, align, raw_offsets, text):
+    source_is_ascii = text.isascii()
+    missing = backend._missing_bytes
+    source_bytes = (
+        str.encode(text) if not source_is_ascii and (raw_offsets or missing) else None
+    )
+    position = piece_index = 0
+    for raw, raw_id in backend.raw_tokens.split(text):
+        subparts = (
+            backend.normalized_tokens.split(raw) if raw_id is None else ((raw, raw_id),)
+        )
+        for part, token_id in subparts:
+            if token_id is not None:
+                yield token_id, part, position, position + len(part), piece_index
+                piece_index += 1
+            else:
+                project = raw_offsets and not (source_is_ascii or part.isascii())
+                data = None
+                if project or missing:
+                    data = (
+                        source_bytes
+                        if part is text and source_bytes is not None
+                        else str.encode(part)
+                    )
+                    if missing and len(data.translate(None, missing)) != len(data):
+                        raise NotImplementedError(
+                            "Tokenicer: offsets are unavailable for input bytes absent from the saved BPE vocabulary"
+                        )
+                first_piece = piece_index
+                byte_cursor = char_cursor = 0
+                for number, start, end, split in align(part):
+                    if project:
+                        # Several byte pieces may overlap the same Unicode scalar.
+                        if byte_cursor != start:
+                            char_cursor += len(
+                                data[byte_cursor:start].translate(
+                                    None, _CONTINUATION_BYTES
+                                )
+                            )
+                        char_start = char_cursor - (0x80 <= data[start] < 0xC0)
+                        piece = data[start:end]
+                        char_cursor += (
+                            len(piece)
+                            if piece.isascii()
+                            else len(piece.translate(None, _CONTINUATION_BYTES))
+                        )
+                        byte_cursor = end
+                        start, end = char_start, char_cursor
+                    piece_index = first_piece + split + 1
+                    yield (
+                        number,
+                        backend.id_to_piece[number],
+                        position + start,
+                        position + end,
+                        piece_index - 1,
+                    )
+            position += len(part)
+
+
+def _trim(token, start, end, index, add_prefix_space):
+    if token[:1] in _TRIM_EDGES:
+        leading = len(token) - len(token.lstrip(_TRIM_CHARS))
+        if not (add_prefix_space and leading == 1 and (index == 0 or start == 0)):
+            start = min(start + leading, end)
+    if token[-1:] in _TRIM_EDGES:
+        trailing = len(token) - len(token.rstrip(_TRIM_CHARS))
+        if end >= trailing:
+            end = max(start, end - trailing)
+    return start, end
+
+
+def _sequence(backend, align, raw_offsets, value, is_pretokenized):
+    if not is_pretokenized:
+        if not isinstance(value, str):
+            raise TypeError("Tokenicer: expected text as a string")
+        yield from _rows(backend, align, raw_offsets, value)
+        return
+    if isinstance(value, str) or not isinstance(value, Sequence):
+        raise TypeError("Tokenicer: expected a pre-tokenized sequence of strings")
+    for word_id, word in enumerate(value):
+        if not isinstance(word, str):
+            raise TypeError("Tokenicer: expected pre-tokenized words as strings")
+        for token_id, token, start, end, _ in _rows(backend, align, raw_offsets, word):
+            yield token_id, token, start, end, word_id
+
+
+def encode_saved_bytelevel(backend, text, pair, *, special_tokens, is_pretokenized):
+    align = getattr(backend._native_bpe, "encode_aligned_chars", None)
+    raw_offsets = not callable(align)
+    if raw_offsets:
+        align = getattr(backend._native_bpe, "encode_aligned", None)
+    processor = backend.graph.get("post_processor") or {}
+    kind = processor.get("type")
+    if (
+        not callable(align)
+        or backend._native_scan != "bytelevel"
+        or not backend._native_decode
+        or backend.graph.get("normalizer") is not None
+        or backend.padding is not None
+        or backend.truncation is not None
+        or kind not in (None, "ByteLevel", "RobertaProcessing")
+    ):
+        raise NotImplementedError(_UNAVAILABLE)
+    roberta = kind == "RobertaProcessing"
+    add_boundaries = roberta and special_tokens
+    trim_offsets = processor.get("trim_offsets", False)
+    add_prefix_space = processor.get("add_prefix_space", False)
+    result = _AlignedEncoding()
+    for sequence_id, value in enumerate((text,) if pair is None else (text, pair)):
+        if add_boundaries:
+            token, token_id = processor["cls" if sequence_id == 0 else "sep"]
+            result.append_boundary(token_id, token)
+        before = len(result.ids)
+        rows = _sequence(backend, align, raw_offsets, value, is_pretokenized)
+        for index, (token_id, token, start, end, word_id) in enumerate(rows):
+            offsets = (
+                _trim(token, start, end, index, add_prefix_space)
+                if trim_offsets
+                else (start, end)
+            )
+            result.ids.append(token_id)
+            result.tokens.append(token)
+            result.offsets.append(offsets)
+            result.word_ids.append(word_id)
+        count = len(result.ids) - before
+        result.sequence_ids.extend(repeat(sequence_id, count))
+        result.type_ids.extend(repeat(0 if roberta else sequence_id, count))
+        result.special_tokens_mask.extend(repeat(0, count))
+        if add_boundaries:
+            token, token_id = processor["sep"]
+            result.append_boundary(token_id, token)
+    result.attention_mask = [1] * len(result.ids)
+    return result
