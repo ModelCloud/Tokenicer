@@ -418,9 +418,65 @@ def test_saved_qwen_graph_uses_unicode_white_space(
 
     graph = actual._backend._backend
     if native(EngineConfig()) is not None:
-        assert graph._native_scan == ("unicode" if saved_categories else "ascii")
+        assert graph._native_scan == ("unicode" if saved_categories else "qwen-system")
         graph._native_scan = None
         assert actual.encode(text) == expected
+
+
+def test_saved_qwen_allows_qualified_unicode_on_old_pcre(tmp_path, monkeypatch):
+    from tokenicer.engines import _saved_graph, _saved_text
+
+    backend = native(EngineConfig())
+    if backend is None:
+        pytest.skip("native encoder unavailable")
+    monkeypatch.setattr(_saved_graph, "_host_has_saved_categories", lambda: False)
+    reference = Tokenizer(
+        models.BPE({c: b for b, c in _bytes_to_unicode().items()}, [])
+    )
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(_QWEN_PRETOKENIZE), behavior="isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load_serialized(tmp_path / "tokenizer.json", require_native_bpe=True)
+    saved = actual._backend
+
+    def unexpected(*args):
+        pytest.fail("ASCII and compatible Unicode must not use the saved splitter")
+
+    original_split = saved.pre_tokenize
+    saved.pre_tokenize = unexpected
+    for text in ("ascii", "café 世界𐐷!", "isn't 'ſ 世"):
+        assert actual.encode(text) == reference.encode(text).ids
+
+    saved.pre_tokenize = original_split
+    probe = _saved_text._build_qwen_unicode_guard()
+    for text in ("a\U000105c9x", "é\U00016ea0世界"):
+        assert actual.encode(text) == reference.encode(text).ids
+        assert saved._can_encode_native_span(text) == (probe.search(text) is None)
+
+
+def test_saved_qwen_unicode_probe_fails_closed_and_caches_failure(monkeypatch):
+    from tokenicer.engines import _saved_text
+
+    calls = 0
+
+    def build():
+        nonlocal calls
+        calls += 1
+        raise _saved_text.pcre.error("unsupported Unicode probe")
+
+    monkeypatch.setattr(
+        _saved_text, "_qwen_unicode_guard", _saved_text._QWEN_UNICODE_UNBUILT
+    )
+    monkeypatch.setattr(_saved_text, "_build_qwen_unicode_guard", build)
+    with ThreadPoolExecutor(4) as pool:
+        qualified = list(pool.map(_saved_text._qwen_unicode_span_qualifies, ["字"] * 8))
+    assert qualified == [False] * 8
+    assert calls == 1
 
 
 @pytest.mark.parametrize("older_native", [False, True])

@@ -42,8 +42,8 @@ def _rows(backend, align, raw_offsets, text):
     normalize = (
         backend.normalize if backend.graph.get("normalizer") is not None else None
     )
-    ascii_only = backend._native_scan == "ascii"
-    check_ascii = raw_offsets or ascii_only
+    qualify_unicode = backend._native_scan in ("ascii", "qwen-system")
+    check_ascii = raw_offsets or qualify_unicode
     source_bytes = (
         str.encode(text) if not source_is_ascii and (raw_offsets or missing) else None
     )
@@ -64,7 +64,11 @@ def _rows(backend, align, raw_offsets, text):
                 piece_index += 1
             else:
                 non_ascii = check_ascii and not (source_is_ascii or part.isascii())
-                if ascii_only and non_ascii:
+                if (
+                    qualify_unicode
+                    and non_ascii
+                    and not backend._can_encode_native_span(part)
+                ):
                     raise NotImplementedError(
                         "Tokenicer: offsets require the native Unicode split for this input"
                     )
@@ -148,7 +152,7 @@ def encode_saved_bytelevel(backend, text, pair, *, special_tokens, is_pretokeniz
     normalizer = backend.graph.get("normalizer")
     if (
         not callable(align)
-        or scan not in ("bytelevel", "ascii", "unicode")
+        or scan not in ("bytelevel", "ascii", "qwen-system", "unicode")
         or not backend._native_decode
         or (
             normalizer is not None
