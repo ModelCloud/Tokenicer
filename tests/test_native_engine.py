@@ -1941,9 +1941,16 @@ LLAMA3_PATTERN = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}|"
     r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 )
+KIMI_PATTERN = (
+    r"[\p{Han}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]*"
+    r"[\p{Ll}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]+"
+    r"[\p{Ll}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
+    r"\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
 
 
-@pytest.mark.parametrize("pattern", [QWEN_PATTERN, LLAMA3_PATTERN])
+@pytest.mark.parametrize("pattern", [QWEN_PATTERN, LLAMA3_PATTERN, KIMI_PATTERN])
 @pytest.mark.parametrize("jit", [False, True], ids=["python", "native"])
 def test_known_patterns_use_unicode_white_space(pattern, jit):
     ranks = {bytes([value]): value for value in range(256)}
@@ -1970,6 +1977,23 @@ def test_known_patterns_use_unicode_white_space(pattern, jit):
         expected,
         expected * 16384,
     ]
+
+
+@pytest.mark.parametrize("jit", [False, True], ids=["python", "native"])
+def test_kimi_pattern_uses_han_script(jit):
+    ranks = {bytes([value]): value for value in range(256)}
+    ranks[b"$B"] = 256
+    encoding = Encoding(
+        "kimi-han-script",
+        pat_str=KIMI_PATTERN,
+        mergeable_ranks=ranks,
+        special_tokens={},
+        engine_config=EngineConfig(jit=jit),
+    )
+    assert (encoding._native_encoder is not None) == jit
+    # U+30FB has Script=Common and Han in its Script_Extensions.
+    assert encoding.encode_ordinary("・$B") == list("・$B".encode())
+    assert encoding.encode_ordinary("中$B") == [*"中".encode(), 256]
 
 
 @pytest.mark.parametrize("threads", [1, 2])
