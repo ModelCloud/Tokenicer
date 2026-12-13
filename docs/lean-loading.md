@@ -193,6 +193,8 @@ current messages, configuration, and keyword arguments.
   On non-ASCII content, the saved WordPiece graph provides its Unicode
   normalization and boundary rules. Eligible vocabulary-only BERT checkpoints
   build an equivalent content pipeline on demand for non-ASCII input.
+  The saved pipeline batches pre-tokenized words through the native BPE vocabulary
+  engine for greedy WordPiece segmentation when JIT is available.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
   the continuation prefix on the first decoded token. With a serialized
   WordPiece graph, the saved decoder applies its own skip-special rules to
@@ -240,6 +242,10 @@ current messages, configuration, and keyword arguments.
 
 Unsupported normalizers, pre-tokenizers, or model types raise a descriptive
 `ValueError` instead of silently producing different ids.
+
+Saved Unigram graphs use native segmentation for supported score tables. The
+segmenter uses double precision and the graph’s unknown-token and byte-fallback
+rules. Normalization, boundary processing, and decoding follow the saved graph.
 
 Standalone and checkpoint-local serialized BPE, WordPiece, Unigram, and
 WordLevel graphs use TokeNicer's local graph engine and share the same

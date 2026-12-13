@@ -594,6 +594,43 @@ static int tc_abi_sp_decode(const tokenicer_sentencepiece *processor,
     return result;
 }
 
+static int tc_abi_encode_wordpiece(const tokenicer_encoder *encoder,
+                                   const uint8_t *text, size_t length,
+                                   const uint8_t *prefix, size_t prefix_length,
+                                   size_t max_chars, uint32_t unknown,
+                                   uint32_t *output, size_t capacity, size_t *out_len) {
+    return tc_encode_wordpiece((const tc_encoder *)encoder, text, length,
+                               prefix, prefix_length, max_chars, unknown,
+                               output, capacity, out_len);
+}
+
+static tokenicer_saved_unigram *tc_abi_saved_unigram_create(
+    const uint8_t *blob, size_t blob_length, const uint32_t *offsets,
+    uint32_t count, const double *scores, int32_t unk_id,
+    const int32_t *byte_ids) {
+    return (tokenicer_saved_unigram *)tc_sp_saved_unigram_create(
+        blob, blob_length, offsets, count, scores, unk_id, byte_ids);
+}
+
+static void tc_abi_saved_unigram_destroy(tokenicer_saved_unigram *model) {
+    tc_sp_model_free((tc_sp_model *)model);
+}
+
+static int tc_abi_saved_unigram_encode(const tokenicer_saved_unigram *model,
+                                       const uint8_t *piece, size_t length,
+                                       tokenicer_buffer *out) {
+    if (model == NULL || (length && piece == NULL) || !tc_abi_valid_buffer(out)) {
+        return -1;
+    }
+    tc_sp_ids ids = {NULL, 0, 0};
+    int status = tc_sp_encode_ids((const tc_sp_model *)model, piece, length, &ids);
+    int result = status == TC_SP_OK
+        ? tc_abi_append_ids(out, (const uint32_t *)ids.ids, ids.length)
+        : status == TC_SP_INDEX ? -2 : -1;
+    tc_sp_ids_free(&ids);
+    return result;
+}
+
 /*
  * The table is immutable and lives for the lifetime of the shared object.
  * Keeping it out of the module state means a consumer can cache the pointer
@@ -617,6 +654,10 @@ static const TokenicerApi tc_abi = {
     tc_abi_sp_encode,
     tc_abi_sp_segment,
     tc_abi_sp_decode,
+    tc_abi_encode_wordpiece,
+    tc_abi_saved_unigram_create,
+    tc_abi_saved_unigram_destroy,
+    tc_abi_saved_unigram_encode,
 };
 
 const TokenicerApi *tc_abi_table(void) {

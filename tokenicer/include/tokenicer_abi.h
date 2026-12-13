@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 4
+#define TOKENICER_ABI_VERSION 5
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
 #ifdef __cplusplus
@@ -58,6 +58,7 @@ typedef struct {
 
 /* ABI v3: SentencePiece (``tokenizer.model``) engine. */
 typedef struct tokenicer_sentencepiece tokenicer_sentencepiece;
+typedef struct tokenicer_saved_unigram tokenicer_saved_unigram;
 
 /* tokenicer_sentencepiece_spec.model_type (TrainerSpec.model_type). */
 #define TOKENICER_SP_UNIGRAM 1
@@ -264,6 +265,43 @@ typedef struct {
     int (*sp_decode)(const tokenicer_sentencepiece *processor,
                      const uint32_t *ids, size_t count, uint8_t *buffer,
                      size_t capacity, size_t *out_len);
+    /*
+     * ABI v5: greedily segment one pre-tokenized WordPiece word with the
+     * immutable vocabulary from create(). max_chars counts Unicode scalars.
+     * unknown is UINT32_MAX when the vocabulary has no unknown token.
+     * Supply output space for one ID per scalar (or one ID for oversize input).
+     * Returns 0 on success, -1 on invalid input or allocation failure,
+     * -2 for an unknown word without an unknown ID, and -3 for short output.
+     * Output contents are unspecified on failure and *out_len remains zero.
+     */
+    int (*encode_wordpiece)(const tokenicer_encoder *encoder, const uint8_t *text,
+                            size_t length, const uint8_t *prefix, size_t prefix_length,
+                            size_t max_chars, uint32_t unknown, uint32_t *output,
+                            size_t capacity, size_t *out_len);
+
+    /*
+     * ABI v5: create a saved Unigram segmenter with finite double-precision
+     * scores in vocabulary ID order. Every buffer is copied. offsets has count + 1
+     * entries. Use -1 for an absent unknown ID and NULL for no byte fallback.
+     * With byte fallback, supply 256 IDs in byte order, using -1 for gaps.
+     * Returns NULL for invalid inputs or allocation failure.
+     */
+    tokenicer_saved_unigram *(*saved_unigram_create)(
+        const uint8_t *blob, size_t blob_length, const uint32_t *offsets,
+        uint32_t count, const double *scores, int32_t unk_id,
+        const int32_t *byte_ids);
+
+    void (*saved_unigram_destroy)(tokenicer_saved_unigram *model);
+
+    /*
+     * ABI v5: segment a normalized, pre-tokenized UTF-8 piece and append its
+     * IDs. Returns 0 on success, -1 on invalid arguments or allocation
+     * failure, or -2 on invalid UTF-8 or an unrepresentable unknown piece.
+     * A failure leaves the caller's buffer unchanged.
+     */
+    int (*saved_unigram_encode)(const tokenicer_saved_unigram *model,
+                               const uint8_t *piece, size_t length,
+                               tokenicer_buffer *out);
 } TokenicerApi;
 
 #ifdef __cplusplus

@@ -39,6 +39,7 @@ enum {
     TC_SP_MODEL_NONE = 0,
     TC_SP_MODEL_UNIGRAM = 1,
     TC_SP_MODEL_BPE = 2,
+    TC_SP_MODEL_SAVED_UNIGRAM = 3,
 };
 
 /* Normalizer flags (NormalizerSpec plus the trainer's suffix flag). */
@@ -151,6 +152,10 @@ tc_sp_model *tc_sp_model_create(const uint8_t *blob, size_t blob_length,
                                 unsigned flags, const uint8_t *unk_surface,
                                 size_t unk_surface_length, char *errbuf,
                                 size_t errcap);
+tc_sp_model *tc_sp_saved_unigram_create(const uint8_t *blob, size_t blob_length,
+                                       const uint32_t *offsets, uint32_t count,
+                                       const double *scores, int32_t unk_id,
+                                       const int32_t *byte_ids);
 void tc_sp_model_free(tc_sp_model *model);
 
 int32_t tc_sp_model_unk_id(const tc_sp_model *model);

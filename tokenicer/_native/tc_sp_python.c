@@ -631,6 +631,64 @@ static PyObject *tc_sp_module_utf8_replace(PyObject *module, PyObject *arg) {
     return tc_sp_normalized_bytes(&out);
 }
 
+static PyTypeObject TcSavedUnigramType;
+
+static PyObject *TcSavedUnigram_new(PyTypeObject *type, PyObject *args,
+                                    PyObject *keywords) {
+    static char *names[] = {"blob", "offsets", "scores", "unk_id", "byte_ids", NULL};
+    Py_buffer blob, offsets, scores, byte_ids;
+    int unk_id;
+    tc_sp_model *model = NULL;
+
+    if (!PyArg_ParseTupleAndKeywords(args, keywords, "y*y*y*iy*", names,
+                                     &blob, &offsets, &scores, &unk_id, &byte_ids)) {
+        return NULL;
+    }
+    if (offsets.len >= 8 && offsets.len % 4 == 0 &&
+        (uintptr_t)offsets.buf % _Alignof(uint32_t) == 0 &&
+        offsets.len / 4 - 1 < INT32_MAX && scores.len % sizeof(double) == 0 &&
+        (size_t)scores.len / sizeof(double) == (size_t)offsets.len / 4 - 1 &&
+        (byte_ids.len == 0 || byte_ids.len == 256 * sizeof(int32_t))) {
+        Py_BEGIN_ALLOW_THREADS
+        model = tc_sp_saved_unigram_create(
+            blob.buf, (size_t)blob.len, offsets.buf, (uint32_t)(offsets.len / 4 - 1),
+            scores.buf, unk_id, byte_ids.len ? byte_ids.buf : NULL);
+        Py_END_ALLOW_THREADS
+    }
+    PyBuffer_Release(&blob);
+    PyBuffer_Release(&offsets);
+    PyBuffer_Release(&scores);
+    PyBuffer_Release(&byte_ids);
+    if (model == NULL) {
+        PyErr_SetString(PyExc_ValueError, "invalid saved Unigram model");
+        return NULL;
+    }
+    TcSpModelObject *self = (TcSpModelObject *)type->tp_alloc(type, 0);
+    if (self == NULL) {
+        tc_sp_model_free(model);
+        return NULL;
+    }
+    self->model = model;
+    return (PyObject *)self;
+}
+
+static PyMethodDef TcSavedUnigram_methods[] = {
+    {"encode_ids", (PyCFunction)TcSpModel_encode_ids, METH_O,
+     "Encode pre-tokenized UTF-8 text as saved Unigram token IDs."},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyTypeObject TcSavedUnigramType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "tokenicer._toknicer.SavedUnigram",
+    .tp_basicsize = sizeof(TcSpModelObject),
+    .tp_dealloc = (destructor)TcSpModel_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "Immutable saved Unigram segmenter with double-precision scores.",
+    .tp_methods = TcSavedUnigram_methods,
+    .tp_new = TcSavedUnigram_new,
+};
+
 static PyMethodDef tc_sp_module_methods[] = {
     {"sentencepiece_utf8_replace", tc_sp_module_utf8_replace, METH_O,
      "Replace ill-formed UTF-8 like bytes.decode('utf-8', 'replace')."},
@@ -652,6 +710,9 @@ int tc_sp_register(PyObject *module) {
     if (PyModule_AddObject(module, "SentencePieceModel",
                            (PyObject *)&TcSpModelType) < 0) {
         Py_DECREF(&TcSpModelType);
+        return -1;
+    }
+    if (PyModule_AddType(module, &TcSavedUnigramType) < 0) {
         return -1;
     }
     return PyModule_AddFunctions(module, tc_sp_module_methods);
