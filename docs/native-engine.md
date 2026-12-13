@@ -335,10 +335,11 @@ classifier validates UTF-8 and looks up Unicode properties. The scanner lives
 in `tc_scan.h` so the encoder can inline its piece handler and avoid an
 indirect call per piece.
 
-Decode uses an immutable token-ID table. For vocabularies with token
-spellings below 256 bytes, an entry can store up to eight bytes directly
-or point into the padded byte blob. Longer spellings use an offset and
-length. When supported by CPython, decoding exact lists and tuples of
+Decode uses an immutable token-ID table. The compact table stores short
+spellings directly in eight-byte entries. Longer spellings use a tag,
+a 24-bit length, and an offset into the padded byte blob. A spelling
+that exceeds the 24-bit limit uses the wider offset-length table.
+When supported by CPython, decoding exact lists and tuples of
 compact integers reads each ID and copies its bytes in one pass. The
 decoder borrows list items only while holding the list lock and falls
 back to the general decoder for unsupported IDs or insufficient output

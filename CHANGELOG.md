@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep compact decoding available for vocabularies with long token spellings, including GPT-NeoX and BLOOM.
 - Build native ByteLevel decode tables faster by converting each vocabulary piece through the character-map codec.
 - Normalize nonempty literal Replace patterns directly, avoiding a regex match allocation for every occurrence.
 - Preserve published Kimi BPE splits on system PCRE2 builds with different Unicode categories.

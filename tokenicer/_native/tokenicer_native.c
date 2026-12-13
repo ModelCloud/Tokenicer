@@ -1120,7 +1120,12 @@ static inline int tc_inline_decode_row_impl(PyObject *row, const uint64_t *table
                         complete = 0;
                         break;
                     }
-                    total += (size_t)tc_decode_inline_size(table[rest_id]);
+                    size_t piece_length = tc_decode_inline_size(table[rest_id]);
+                    if (piece_length > SIZE_MAX - total) {
+                        complete = 0;
+                        break;
+                    }
+                    total += piece_length;
                 }
                 if (complete && probe == count) {
                     *length = total;

@@ -382,7 +382,7 @@ def test_native_small_decode_batches_match_scalar_and_preserve_fallbacks():
     encoding = Encoding(
         "small-decode",
         pat_str=".",
-        mergeable_ranks={b"a": 0, b"\xff": 1, b"b" * 2049: 2, b"ab": 4},
+        mergeable_ranks={b"a": 0, b"\xff": 1, b"b" * 16385: 2, b"ab": 4},
         special_tokens={"<eos>": 3},
     )
     decode_native = encoding._native_encoder.decode_small_batch
@@ -425,7 +425,7 @@ def test_native_decode_replaces_malformed_utf8_after_a_valid_prefix():
     assert encoding.decode_batch(rows, threads=1) == expected
 
 
-@pytest.mark.parametrize("long_token", [False, True], ids=["inline", "wide-table"])
+@pytest.mark.parametrize("long_token", [False, True], ids=["inline", "long-external"])
 def test_native_decode_handles_reserved_inline_token_tags(long_token):
     spellings = [
         b"a",
@@ -453,6 +453,28 @@ def test_native_decode_handles_reserved_inline_token_tags(long_token):
         expected.decode("utf-8", "replace"),
         "",
     ]
+
+
+@pytest.mark.parametrize("piece_size", [255, 256, 512, 65536])
+def test_native_compact_decode_accepts_long_vocabulary_pieces(piece_size):
+    piece = b"b" * piece_size
+    encoding = Encoding(
+        "long-compact-decode",
+        pat_str=".",
+        mergeable_ranks={b"a": 0, piece: 2},
+        special_tokens={},
+    )
+    encoder = encoding._native_encoder
+    compact = getattr(encoder, "_try_decode_compact", None)
+    if compact is None:
+        pytest.skip("compact decoding needs little-endian CPython 3.13 or 3.14")
+
+    assert compact([0] * 128) == "a" * 128
+    expected = "a" + piece.decode() + "a"
+    assert compact([0, 2, 0]) == compact((0, 2, 0)) == expected
+    assert encoder.decode_bytes([0, 2, 0]) == expected.encode()
+    assert encoder._try_decode_compact_filtered([0, 2, 0], b"\x04") == "aa"
+    assert compact([0, 1, 2]) is None
 
 
 @pytest.mark.parametrize("special_id", [-1, 1 << 32])

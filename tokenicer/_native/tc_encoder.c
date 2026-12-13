@@ -204,7 +204,7 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
                 max_span = span;
             }
         }
-        if (max_span < 256u) {
+        if (max_span <= TC_DECODE_EXTERNAL_MAX_LENGTH) {
             encoder->dec_inline =
                 (uint64_t *)malloc(id_count * sizeof(uint64_t));
             if (encoder->dec_inline == NULL) {
@@ -377,6 +377,7 @@ static int tc_decode_remaining(const tc_encoder *encoder, const uint32_t *ids,
 
     for (; index < count; index++) {
         uint32_t token_id = ids[index];
+        size_t length;
         if (tc_skip_decode_id(token_id, skip_bits, skip_bytes)) {
             continue;
         }
@@ -394,7 +395,7 @@ static int tc_decode_remaining(const tc_encoder *encoder, const uint32_t *ids,
                 }
                 return -2;
             }
-            sum += tc_decode_inline_size(entry);
+            length = tc_decode_inline_size(entry);
         } else {
             uint64_t entry = encoder->dec64[token_id];
             if (entry == UINT64_MAX) {
@@ -403,8 +404,12 @@ static int tc_decode_remaining(const tc_encoder *encoder, const uint32_t *ids,
                 }
                 return -2;
             }
-            sum += (uint32_t)entry;
+            length = (uint32_t)entry;
         }
+        if (length > SIZE_MAX - sum) {
+            return -1;
+        }
+        sum += length;
     }
     *total = sum;
     return 0;
@@ -445,12 +450,17 @@ static inline int tc_decode_into(const tc_encoder *encoder, const uint32_t *ids,
             }
             if (size == -3) {
                 size_t rest;
-                if (tc_decode_remaining(encoder, ids, count, index + 1, &rest,
-                                        unknown_id, skip_bits, skip_bytes) != 0) {
-                    return -2;
+                size_t length = tc_decode_inline_size(entry);
+                int result = tc_decode_remaining(encoder, ids, count, index + 1, &rest,
+                                                 unknown_id, skip_bits, skip_bytes);
+                if (result != 0) {
+                    return result;
                 }
                 /* Exact total so the caller can grow once, not twice. */
-                *out_len = position + tc_decode_inline_size(entry) + rest;
+                if (length > SIZE_MAX - position || rest > SIZE_MAX - position - length) {
+                    return -1;
+                }
+                *out_len = position + length + rest;
                 return -3;
             }
             if (size < 0) {
@@ -485,11 +495,15 @@ static inline int tc_decode_into(const tc_encoder *encoder, const uint32_t *ids,
             }
             if (length > capacity - position) {
                 size_t rest;
-                if (tc_decode_remaining(encoder, ids, count, index + 1, &rest,
-                                        unknown_id, skip_bits, skip_bytes) != 0) {
-                    return -2;
+                int result = tc_decode_remaining(encoder, ids, count, index + 1, &rest,
+                                                 unknown_id, skip_bits, skip_bytes);
+                if (result != 0) {
+                    return result;
                 }
                 /* Exact total so the caller can grow once, not twice. */
+                if (length > SIZE_MAX - position || rest > SIZE_MAX - position - length) {
+                    return -1;
+                }
                 *out_len = position + length + rest;
                 return -3;
             }
