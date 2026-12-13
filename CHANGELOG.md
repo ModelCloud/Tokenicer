@@ -4,6 +4,7 @@
 
 - Run native BPE per piece for eligible saved byte-level BPE graphs.
 - Decode saved ByteLevel graphs using the native byte reconstruction table.
+- Restore standalone loading of the original Salesforce CTRL vocabulary and pair-ranked BPE merges.
 - Use the native BPE encoder and decoder for eligible saved Qwen graphs. Preserve saved normalization and added-token rules.
 - Load Qwen4 checkpoints from their published tokenizer-compat graph.
 - Use native SentencePiece decode for sequences of known piece spellings.

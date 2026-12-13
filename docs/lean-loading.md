@@ -99,6 +99,10 @@ ID iterators, including on model-only SentencePiece checkpoints.
   `BertTokenizerFast`, `vocab.txt` takes precedence over sibling SentencePiece
   model files.
   When both CLS and SEP are present, it inserts them around each input by default.
+- `vocab.json` and `merges.txt`: legacy Salesforce CTRL checkpoints declared
+  by `model_type: "ctrl"` or `tokenizer_class: "CTRLTokenizer"`. The loader
+  preserves ranked symbol pairs, word-final merge markers, continuation
+  markers, and the original newline and unknown-token handling.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /
   `add_eos_token`.
 
