@@ -10,6 +10,8 @@
 - Run native BPE per piece for eligible saved byte-level BPE graphs.
 - Run native pre-tokenization and BPE for eligible saved ByteLevel and
   individual-digit ByteLevel spans.
+- Add character offsets and sequence metadata to the explicit saved ByteLevel
+  adapter for qualified raw and pre-tokenized inputs.
 - Decode saved ByteLevel graphs using the native byte reconstruction table.
 - Restore standalone loading of the original Salesforce CTRL vocabulary and pair-ranked BPE merges.
 - Use the native BPE encoder and decoder for eligible saved Qwen graphs. Preserve saved normalization and added-token rules.

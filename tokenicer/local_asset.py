@@ -98,6 +98,30 @@ class _SerializedTokenizer:
         row = self._backend.encode(text, add_special_tokens=special_tokens)
         return self._row_ids(row, special_tokens)
 
+    def encode_with_offsets(
+        self,
+        text: str | Sequence[str],
+        pair: str | Sequence[str] | None = None,
+        *,
+        special_tokens: bool = True,
+        is_pretokenized: bool = False,
+    ):
+        """Encode a qualified saved ByteLevel graph with character offsets.
+
+        For pre-tokenized input each offset is relative to its source word.
+        Raise NotImplementedError if the graph or input needs a different
+        alignment pipeline.
+        """
+        from .engines._saved_offsets import encode_saved_bytelevel
+
+        return encode_saved_bytelevel(
+            self._backend,
+            text,
+            pair,
+            special_tokens=special_tokens,
+            is_pretokenized=is_pretokenized,
+        )
+
     def _row_ids(self, row, special_tokens: bool) -> list[int]:
         if self._detached_post_processor is not None:
             return self._detached_post_processor.process(
