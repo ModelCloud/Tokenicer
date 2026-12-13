@@ -913,6 +913,57 @@ _PROBE = textwrap.dedent(
         return PyBool_FromLong(valid);
     }
 
+    static PyObject *probe_aligned_bpe(PyObject *self, PyObject *capsule) {
+        const TokenicerApi *api = get_api(capsule);
+        const char pattern[] = "\\p{L}+";
+        const uint8_t blob[] = {'a', 'b', 0xc3, 0xa9, 'a', 'b'};
+        const uint32_t offsets[] = {0, 1, 2, 3, 4, 6};
+        const uint32_t ranks[] = {0, 1, 2, 3, 0};
+        const uint32_t ids[] = {7, 8, 9, 10, 11};
+        const uint8_t text[] = {'a','b','!',0xc3,0xa9,'b'};
+        const uint8_t missing[] = {'a','!','x'};
+        const uint8_t invalid[] = {'a','!',0xc3};
+        tokenicer_encoder *encoder;
+        tokenicer_alignment out = {0};
+        int valid = 0;
+
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        Py_BEGIN_ALLOW_THREADS
+        encoder = api->create_exact(pattern, sizeof(pattern) - 1,
+                                    blob, sizeof(blob), offsets, 5, ranks,
+                                    ids, 4, NULL, 0);
+        if (encoder != NULL &&
+            api->encode_aligned(encoder, text, sizeof(text), &out) == 0 &&
+            out.count == 4 && out.tokens[0].id == 11 &&
+            out.tokens[0].start == 0 && out.tokens[0].end == 2 &&
+            out.tokens[0].piece_index == 0 && out.tokens[1].id == 9 &&
+            out.tokens[1].start == 3 && out.tokens[1].end == 4 &&
+            out.tokens[1].piece_index == 1 && out.tokens[2].id == 10 &&
+            out.tokens[2].start == 4 && out.tokens[2].end == 5 &&
+            out.tokens[2].piece_index == 1 && out.tokens[3].id == 8 &&
+            out.tokens[3].start == 5 && out.tokens[3].end == 6 &&
+            out.tokens[3].piece_index == 1) {
+            api->alignment_free(&out);
+            valid =
+                api->encode_aligned(encoder, missing, sizeof(missing), &out) == -2 &&
+                out.tokens == NULL && out.count == 0 &&
+                api->encode_aligned(encoder, invalid, sizeof(invalid), &out) == -2 &&
+                out.tokens == NULL && out.count == 0 &&
+                api->encode_aligned(encoder, NULL, 0, &out) == 0 &&
+                out.tokens == NULL && out.count == 0 &&
+                api->encode_aligned(encoder, NULL, 1, &out) == -1 &&
+                api->encode_aligned(encoder, NULL, 0, NULL) == -1;
+        }
+        api->alignment_free(&out);
+        api->alignment_free(&out);
+        api->destroy(encoder);
+        Py_END_ALLOW_THREADS
+        return PyBool_FromLong(valid);
+    }
+
     static PyObject *probe_table(PyObject *self, PyObject *ignored) {
         PyObject *module = PyImport_ImportModule("tokenicer");
         PyObject *capsule;
@@ -936,7 +987,7 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
@@ -949,7 +1000,8 @@ _PROBE = textwrap.dedent(
             api->saved_unigram_destroy != NULL, api->saved_unigram_encode != NULL,
             api->pair_bpe_create != NULL, api->pair_bpe_destroy != NULL,
             api->pair_bpe_segment != NULL, api->pair_bpe_encode != NULL,
-            api->create_exact != NULL);
+            api->create_exact != NULL, api->encode_aligned != NULL,
+            api->alignment_free != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -1052,6 +1104,7 @@ _PROBE = textwrap.dedent(
         {"encode_rollback", probe_encode_rollback, METH_VARARGS, "buffer ownership on error"},
         {"pair_bpe", probe_pair_bpe, METH_O, "segment pair-ranked symbols"},
         {"exact_bpe", probe_exact_bpe, METH_O, "encode whole-piece BPE entries"},
+        {"aligned_bpe", probe_aligned_bpe, METH_O, "report raw BPE byte alignments"},
         {"table", probe_table, METH_NOARGS, "table completeness"},
         {"saved_unigram", probe_saved_unigram, METH_O, "encode saved Unigram with doubles"},
         {"batch_storage", probe_batch_storage, METH_VARARGS, "batch output ownership"},
@@ -1481,9 +1534,13 @@ def test_abi_saved_unigram_preserves_score_precision(probe):
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 7
-    assert len(present) == 25
+    assert version == native(EngineConfig()).abi_version() == 8
+    assert len(present) == 27
     assert all(present), present
+
+
+def test_abi_reports_raw_offsets_and_clears_failed_alignment(probe):
+    assert probe.aligned_bpe(tokenicer.abi())
 
 
 def test_abi_exact_bpe_does_not_merge_exact_only_subspans(probe):

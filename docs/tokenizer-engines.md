@@ -51,6 +51,14 @@ def load_encoding(rank_file, pattern, special_tokens):
 
 Use `encoding.encode_ordinary_batch(texts)` to treat special-token spellings as ordinary text. Use `encoding.encode_batch(texts, allowed_special={"<|endoftext|>"})` when the checkpoint defines that token and the caller wants it interpreted. Both return lists of token IDs in input order. Use `encoding.decode_batch(ids)` to decode the batch.
 
+Use `encoding.encode_ordinary_aligned(text)` for raw UTF-8 byte positions.
+Each row is `(token_id, byte_start, byte_end, piece_index)`. Offsets are
+half-open and may fall within a multibyte character. The piece index counts
+nonempty regex matches. Like ordinary encoding, this treats special-token
+spellings as plain text. Aligned encoding requires the native engine and a
+pattern that emits its regex matches directly. It raises `UnicodeEncodeError`
+for lone surrogates.
+
 Ordinary batch encoding handles surrogate code points the same way as scalar
 encoding. It combines valid surrogate pairs and replaces isolated surrogates
 with U+FFFD.

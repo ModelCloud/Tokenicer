@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 7
+#define TOKENICER_ABI_VERSION 8
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
 #ifdef __cplusplus
@@ -75,6 +75,19 @@ typedef struct {
     size_t *counts;
     size_t count;
 } tokenicer_batch;
+
+/* One encoded ID with half-open byte offsets into the original text. */
+typedef struct {
+    size_t start;
+    size_t end;
+    size_t piece_index;
+    uint32_t id;
+} tokenicer_aligned_token;
+
+typedef struct {
+    tokenicer_aligned_token *tokens;
+    size_t count;
+} tokenicer_alignment;
 
 /* ABI v3: SentencePiece (``tokenizer.model``) engine. */
 typedef struct tokenicer_sentencepiece tokenicer_sentencepiece;
@@ -365,6 +378,17 @@ typedef struct {
         size_t blob_length, const uint32_t *offsets, uint32_t count,
         const uint32_t *ranks, const uint32_t *token_ids, uint32_t ranked_count,
         char *errbuf, size_t errcap);
+    /*
+     * ABI v8: encode ordinary UTF-8 with raw byte offsets. piece_index is the
+     * zero-based index of each nonempty matched pre-tokenizer piece. Gaps
+     * between matches are omitted. A byte token can end inside a UTF-8 scalar.
+     * Returns 0, -1 for invalid arguments or allocation/matcher failure,
+     * or -2 for invalid UTF-8 or unrepresentable bytes. out is zeroed on
+     * failure. Pass an unused result and free it with alignment_free.
+     */
+    int (*encode_aligned)(const tokenicer_encoder *encoder, const uint8_t *text,
+                          size_t length, tokenicer_alignment *out);
+    void (*alignment_free)(tokenicer_alignment *out);
 } TokenicerApi;
 
 #ifdef __cplusplus

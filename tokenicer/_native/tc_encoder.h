@@ -12,6 +12,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "tokenicer_abi.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -52,6 +54,10 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
 /* Grow owned storage as pieces are emitted. Never pass a borrowed slice. */
 int tc_encode_ordinary_growing(const tc_encoder *encoder, const uint8_t *text,
                                size_t length, tc_buffer *out);
+
+int tc_encode_aligned(const tc_encoder *encoder, const uint8_t *text,
+                       size_t length, tokenicer_alignment *out);
+void tc_alignment_free(tokenicer_alignment *out);
 
 int tc_encode_wordpiece(const tc_encoder *encoder, const uint8_t *text,
                         size_t length, const uint8_t *prefix, size_t prefix_length,

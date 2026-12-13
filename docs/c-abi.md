@@ -229,6 +229,15 @@ they cannot participate in merges. The existing `create` entry still treats
 every entry as ranked, including entries with the maximum uint32 rank. C
 consumers that require an exact ABI version must update the version check.
 
+ABI v8 adds `encode_aligned` and `alignment_free`. Ordinary BPE encoding
+can return each ID with a half-open raw byte range and the index of its
+nonempty pre-tokenizer match. Text skipped by the regex has no token rows.
+A token can consume only part of a UTF-8 scalar, so these ranges are byte
+positions into the supplied text. Callers can project them onto character
+offsets and apply their own normalization and post-processor metadata.
+Free the owned result with `alignment_free`. The existing ABI prefix is
+unchanged. Exact-version consumers must update their version check.
+
 ## Fuzzing
 
 `tests/fuzz/fuzz_encoder.c` is a libFuzzer harness over the same table. See
