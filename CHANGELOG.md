@@ -19,6 +19,7 @@
 - Support offsets and sequence metadata for exact saved Qwen ByteLevel splits
   when normalization preserves the source text.
 - Decode saved ByteLevel graphs using the native byte reconstruction table.
+- Decode eligible saved end-of-word BPE pieces with native reconstruction, preserving the final marker rule.
 - Restore standalone loading of the original Salesforce CTRL vocabulary and pair-ranked BPE merges.
 - Use the native BPE encoder and decoder for eligible saved Qwen graphs. Preserve saved normalization and added-token rules.
 - Reduce cold load time and peak memory for eligible saved BPE graphs by constructing the Python merge table only when the native table is unavailable.

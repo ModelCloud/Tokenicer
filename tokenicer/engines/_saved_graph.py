@@ -474,6 +474,26 @@ def _native_piece_decoder(pieces, piece_bytes):
         return None
 
 
+_BPE_END_MARKER = "\0"
+
+
+def _native_bpe_suffix_decoder(pieces, suffix):
+    if not isinstance(suffix, str) or not suffix:
+        return None
+    for piece in pieces.values():
+        if not piece or _BPE_END_MARKER in piece:
+            return None
+        position = piece.find(suffix)
+        if position >= 0 and position != len(piece) - len(suffix):
+            return None
+
+    # No valid UTF-8 encoding of a non-NUL scalar contains byte zero. The
+    # marker therefore remains distinct even across concatenated spellings.
+    return _native_piece_decoder(
+        pieces.items(), lambda piece: piece.replace(suffix, _BPE_END_MARKER).encode()
+    )
+
+
 def _native_byte_fallback_decoder(pieces, node):
     stages = node.get("decoders", ())
     if stages[:3] != [
@@ -914,6 +934,7 @@ class SavedGraph:
         self.id_to_piece = model_pieces
         self.id_to_piece.update(added_pieces)
         self._bytelevel_decoder = None
+        self._bpe_suffix_decoder = None
         self._fused_unigram_decoder = None
         self._metaspace_unigram_decoder = None
         self._byte_fallback_decoder = None, False
@@ -922,6 +943,10 @@ class SavedGraph:
         decoder_kind = decoder_node.get("type")
         if not self._native_decode and decoder_kind == "ByteLevel":
             self._bytelevel_decoder = _native_bytelevel_decoder(self.id_to_piece)
+        elif decoder_kind == "BPEDecoder":
+            self._bpe_suffix_decoder = _native_bpe_suffix_decoder(
+                self.id_to_piece, decoder_node.get("suffix", "</w>")
+            )
         elif decoder_kind == "Sequence":
             self._byte_fallback_decoder = _native_byte_fallback_decoder(
                 self.id_to_piece, decoder_node
@@ -1119,6 +1144,24 @@ class SavedGraph:
             return self.decode_pieces([self.id_to_piece[number] for number in selected])
         return decoded.removeprefix(" ") if strip else decoded
 
+    def _decode_bpe_suffix(self, native_decoder, ids, skip_special_tokens, unfiltered):
+        decoded = None
+        if (
+            unfiltered
+            and type(ids) in (list, tuple)
+            and (try_decode := getattr(native_decoder, "_try_decode_compact", None))
+        ):
+            decoded = try_decode(ids)
+        if decoded is None:
+            selected = [
+                number
+                for number in map(_id, ids)
+                if number in self.id_to_piece
+                and (not skip_special_tokens or number not in self.special_ids)
+            ]
+            decoded = native_decoder.decode_str(selected)
+        return decoded.removesuffix(_BPE_END_MARKER).replace(_BPE_END_MARKER, " ")
+
     def decode(self, ids: Iterable[int], *, skip_special_tokens):
         wordpiece_decoder, first_offset = self._wordpiece_decoder
         piece_decoder = (
@@ -1128,6 +1171,10 @@ class SavedGraph:
         unfiltered = skip_special_tokens is False or (
             skip_special_tokens is True and not self.special_ids
         )
+        if self._bpe_suffix_decoder is not None:
+            return self._decode_bpe_suffix(
+                self._bpe_suffix_decoder, ids, skip_special_tokens, unfiltered
+            )
         byte_fallback, strip = self._byte_fallback_decoder
         if byte_fallback is not None:
             return self._decode_byte_fallback(
