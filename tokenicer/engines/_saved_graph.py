@@ -969,7 +969,14 @@ class SavedGraph:
     def _compile_added_tokens(self):
         self._filtered_decode = None
         self.added_ids = {entry["content"]: entry["id"] for entry in self.entries}
-        model_pieces = {value: piece for piece, value in self.vocab.items()}
+        if isinstance(self.encode_piece, _SavedUnigram):
+            # Unigram row positions remain valid IDs even for repeated spellings.
+            model_pieces = {
+                index: piece
+                for index, (piece, _) in enumerate(self.graph["model"]["vocab"])
+            }
+        else:
+            model_pieces = {value: piece for piece, value in self.vocab.items()}
         added_pieces = {
             entry["id"]: (
                 self.normalize(entry["content"])

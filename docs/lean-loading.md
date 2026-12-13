@@ -355,11 +355,12 @@ delimiter can split and segment each normalized span in one native call,
 including OmniASR LLM. Adjacent delimiters, unknown runs and byte fallback
 retain their saved piece boundaries.
 Saved Fuse and compatible Metaspace decoders use existing native decode
-tables, including the Metaspace graphs in XGLM and BigBird-Pegasus. Metaspace
-`always` and `first` remove every marker in the first retained token. For tokens
-with interior or repeated first-token markers, the saved decoder applies that
-rule directly. Normalization, special-token filtering, and composed decoder
-stages continue to follow the saved graph.
+tables, including the Metaspace graphs in XGLM and BigBird-Pegasus. Saved
+Unigram decode preserves every vocabulary row ID, including rows whose
+spelling is shared. Metaspace `always` and `first` remove every marker in the
+first retained token. For tokens with interior or repeated first-token markers,
+the saved decoder applies that rule directly. Normalization, special-token
+filtering, and composed decoder stages continue to follow the saved graph.
 
 A saved `BPEDecoder` can reconstruct IDs through the native decoder when
 every effective token spelling is nonempty and NUL-free and each end marker
