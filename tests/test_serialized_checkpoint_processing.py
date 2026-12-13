@@ -449,3 +449,27 @@ def test_serialized_checkpoint_reuses_bytes_and_applies_batch_options(
     assert tokenizer("a b", truncation=True, max_length=4, padding="max_length")[
         "input_ids"
     ] == [[3, 1, 1, 4]]
+
+
+def test_saved_empty_literal_replace_inserts_once_per_boundary(tmp_path):
+    pieces = ["[UNK]", "▁a▁", "▁▁a▁", "▁東▁京▁", "▁▁東▁京▁", "▁a▁\n▁b▁"]
+    vocab = {piece: index for index, piece in enumerate(pieces)}
+    reference = Tokenizer(models.WordLevel(vocab, "[UNK]"))
+    reference.normalizer = normalizers.Replace("", "▁")
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    rows = ("", "a", "東京", "a\nb")
+    expected = [reference.encode(row).ids for row in rows]
+    assert expected == [[], [1], [3], [5]]
+    assert [tokenizer.encode(row) for row in rows] == expected
+
+def test_saved_empty_literal_replace_preserves_normalizer_sequence(tmp_path):
+    vocab = {"[UNK]": 0, "  a": 1, " a": 2}
+    reference = Tokenizer(models.WordLevel(vocab, "[UNK]"))
+    reference.normalizer = normalizers.Sequence(
+        [normalizers.Replace("", " "), normalizers.Strip(left=False, right=True)]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    assert reference.encode("a").ids == [1]
+    assert load(tmp_path).encode("a") == [1]
