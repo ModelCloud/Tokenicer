@@ -260,7 +260,7 @@ def _native_bytelevel_bpe(graph, model, bpe):
     # ByteLevel is the final stage, so every produced piece uses the byte
     # alphabet. Earlier stages and the saved added-token rules still run.
     from ..lean import _flatten_bpe_vocabulary, _pre_tokenizer_stages
-    from ..local_asset import _QWEN_PRETOKENIZE
+    from ..local_asset import _QWEN_PRETOKENIZE, _qwen_bytelevel_split
     from ._jit import native
     from .config import EngineConfig
     from .tiktoken import _pack_vocabulary
@@ -282,20 +282,9 @@ def _native_bytelevel_bpe(graph, model, bpe):
 
     # These Qwen splits cover the subject and need no Python gap handling.
     # Use the same Unicode category tables as saved pre-tokenization.
-    qwen4_pattern = _QWEN_PRETOKENIZE.replace(
-        r"\p{L}+", r"[\p{L}\p{M}]+"
-    ).replace(r"[^\s\p{L}\p{N}]", r"[^\s\p{L}\p{M}\p{N}]")
-    split = stages[0]
-    bytelevel = stages[-1]
-    split_pattern = (split.get("pattern") or {}).get("Regex")
+    split_pattern = _qwen_bytelevel_split(stages)
     native_scan = (
-        len(stages) == 2
-        and split.get("type") == "Split"
-        and split_pattern in (_QWEN_PRETOKENIZE, qwen4_pattern)
-        and split.get("behavior") == "Isolated"
-        and not split.get("invert", False)
-        and not bytelevel.get("add_prefix_space", True)
-        and not bytelevel.get("use_regex", True)
+        split_pattern is not None
         and not bpe.ignore_merges
         and BYTE_DECODER.keys() <= bpe.vocab.keys()
     )

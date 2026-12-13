@@ -381,26 +381,61 @@ def test_saved_split_advances_after_empty_match(tmp_path, behavior, pattern):
     ]
 
 
-def test_saved_sequence_splits_fold_into_native_pattern(tmp_path):
+@pytest.mark.parametrize(
+    ("portable_pattern", "literal_newlines", "pattern_too_large"),
+    [
+        (False, False, False),
+        (False, True, False),
+        (True, True, False),
+        (True, True, True),
+    ],
+)
+def test_saved_sequence_splits_fold_into_native_pattern(
+    tmp_path, monkeypatch, portable_pattern, literal_newlines, pattern_too_large
+):
     """DeepSeek V4 style: digit/CJK/GPT splits plus ByteLevel, non-special added token."""
-    from tokenicer.lean import _bytes_to_unicode
+    from tokenicer import lean
+    from tokenicer.engines import _saved_text
 
-    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
-    vocab["ab"] = len(vocab)
-    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    if portable_pattern:
+        monkeypatch.setattr(lean, "_pcre2_supports_class_intersection", lambda: False)
+        monkeypatch.setattr(_saved_text, "_host_has_saved_categories", lambda: False)
+    if pattern_too_large:
+        compile_pattern = lean.pcre.compile
+
+        def compile_with_limit(pattern, *args, **kwargs):
+            if isinstance(pattern, str) and pattern.startswith("(?(DEFINE)"):
+                raise lean.pcre.PcreErrorPatternTooLarge("compile", "pattern too large")
+            return compile_pattern(pattern, *args, **kwargs)
+
+        monkeypatch.setattr(lean.pcre, "compile", compile_with_limit)
+        monkeypatch.setattr(
+            lean, "_deepseek_split_pattern", lean._deepseek_split_pattern.__wrapped__
+        )
+    alphabet = lean._bytes_to_unicode()
+    vocab = {char: byte for byte, char in alphabet.items()}
+    zwj = "".join(alphabet[byte] for byte in "\u200d".encode())
+    merges = [
+        ("a", "b"),
+        (".", "a"),
+        (zwj[0], zwj[1]),
+        (zwj[:2], zwj[2]),
+        (zwj, zwj),
+        (alphabet[ord(" ")], alphabet[0xE1]),
+        (alphabet[ord(" ")], alphabet[0xF0]),
+    ]
+    for left, right in merges:
+        vocab[left + right] = len(vocab)
+    reference = Tokenizer(models.BPE(vocab, merges))
     reference.normalizer = normalizers.Sequence([])
+    split_pattern = r"""[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
+    if literal_newlines:
+        split_pattern = split_pattern.replace(r"\r\n", "\r\n")
     reference.pre_tokenizer = pre_tokenizers.Sequence(
         [
             pre_tokenizers.Split(Regex(r"\p{N}{1,3}"), behavior="isolated"),
-            pre_tokenizers.Split(
-                Regex(r"[一-龥぀-ゟ゠-ヿ]+"), behavior="isolated"
-            ),
-            pre_tokenizers.Split(
-                Regex(
-                    r"""[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
-                ),
-                behavior="isolated",
-            ),
+            pre_tokenizers.Split(Regex(r"[一-龥぀-ゟ゠-ヿ]+"), behavior="isolated"),
+            pre_tokenizers.Split(Regex(split_pattern), behavior="isolated"),
             pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
         ]
     )
@@ -411,10 +446,28 @@ def test_saved_sequence_splits_fold_into_native_pattern(tmp_path):
     reference = Tokenizer.from_file(str(path))
     tokenizer = load(path)
 
-    assert type(tokenizer._backend).__name__ == "Encoding"
+    if pattern_too_large:
+        assert type(tokenizer._backend).__name__ == "_SerializedTokenizer"
+    else:
+        assert type(tokenizer._backend).__name__ == "Encoding"
+        assert tokenizer._unicode_content is None
+    if portable_pattern and not pattern_too_large:
+        assert "(?[[" not in tokenizer._backend._pat_str
+        assert "(?(DEFINE)" in tokenizer._backend._pat_str
+        interpreted = lean.pcre.compile("(*NO_JIT)" + tokenizer._backend._pat_str)
+        for gap, letter in (("\x00", "a"), ("\u3040", "あ")):
+            text = gap * 2_000_000 + letter
+            assert interpreted.match(text).end() == len(text) - 2
     texts = [
         "",
         "abc中文def",
+        "e\u0301中文abカタカナab",
+        "a\u180e中文\u00a0ab",
+        "?・.a",
+        "\u200d\u200de",
+        " \U00011f04",
+        "  \U00011f50",
+        " \u180e",
         "12345",
         "  -",
         "\t\t-",
@@ -429,6 +482,32 @@ def test_saved_sequence_splits_fold_into_native_pattern(tmp_path):
     assert [tokenizer.decode(ids) for ids in expected] == [
         reference.decode(ids) for ids in expected
     ]
+
+
+@pytest.mark.parametrize(
+    ("first_split", "second_split"),
+    [("[b]+", "[ab]+"), ("[a]+|[b]+", r"[\p{L}\p{M}]+")],
+)
+def test_saved_sequence_keeps_split_boundaries(tmp_path, first_split, second_split):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab["ab"] = len(vocab)
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(first_split), behavior="isolated"),
+            pre_tokenizers.Split(Regex(second_split), behavior="isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    tokenizer = load(path)
+
+    for text in ("abba", "ababxyz"):
+        assert tokenizer.encode(text, special_tokens=False) == reference.encode(text).ids
 
 
 def test_large_document_chunks_at_newline_piece_boundaries(tmp_path):

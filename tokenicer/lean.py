@@ -16,6 +16,7 @@ import os
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -41,12 +42,24 @@ from .local_asset import (
     _load_fast_llama_model,
     _load_serialized_graph,
     _load_wordpiece_backend,
+    _qwen_bytelevel_split,
     _SerializedTokenizer,
 )
 
 
 _GPT2_PATTERN = (
     r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"
+)
+_DEEPSEEK_DIGITS = r"\p{N}{1,3}"
+_DEEPSEEK_CJK = "一-龥぀-ゟ゠-ヿ"
+# Unassigned Unicode 16 code points within the checkpoint's CJK ranges.
+_DEEPSEEK_CJK_GAP = "\u3040\u3097\u3098"
+_DEEPSEEK_PUNCT_WORD = r"""[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+"""
+_DEEPSEEK_SPLITS = (
+    _DEEPSEEK_DIGITS,
+    f"[{_DEEPSEEK_CJK}]+",
+    _DEEPSEEK_PUNCT_WORD
+    + r"|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
 )
 
 
@@ -196,35 +209,81 @@ def _pre_tokenizer_stages(node: Any) -> list[Any]:
     return [node]
 
 
-def _isolated_class(pattern: str) -> str | None:
-    """Return the class body when ``pattern`` is exactly ``[class]+``."""
-    if (
-        len(pattern) >= 3
-        and pattern.startswith("[")
-        and pattern.endswith("]+")
-        and not pattern[1:].startswith("^")
-    ):
-        return pattern[1:-2]
-    return None
+@cache
+def _pcre2_supports_class_intersection() -> bool:
+    try:
+        pcre.compile(r"(*NO_JIT)(?[[a]&[a]])")
+    except pcre.PcreErrorInvalidAfterParensQuery:
+        return False
+    return True
 
 
-def _split_can_match_empty(pattern: str) -> bool:
-    """Detect zero-width split matches that need the saved engine's advance."""
-    if pcre.search(pattern, "") is not None:
-        return True
-    sample = "aA0 中\t\n-_.$\\"
-    return any(m.start() == m.end() for m in pcre.finditer(pattern, sample))
+@cache
+def _deepseek_split_pattern(extended: bool, host_categories: bool) -> str | None:
+    classes = {
+        "letters": r"[\p{L}\p{M}]",
+        "punctuation": r"[\p{P}\p{S}]",
+        "prefix": r"[^\r\n\p{L}\p{P}\p{S}\p{N}]",
+        "gap": rf"[^\p{{White_Space}}\p{{L}}\p{{M}}\p{{P}}\p{{S}}\p{{N}}{_DEEPSEEK_CJK}]+",
+        "number": r"[\p{N}]",
+    }
+    definitions = ""
+    if not host_categories:
+        from .engines._saved_text import _saved_categories
+
+        # Compiling each expanded Unicode class at every use can exceed the
+        # linked PCRE2's pattern limit. Define each category once instead.
+        definitions = "".join(
+            f"(?<{name}>{_saved_categories(atom)})"
+            for name, atom in classes.items()
+        )
+        classes = {name: f"(?&{name})" for name in classes}
+    number = r"\p{N}" if host_categories else classes["number"]
+
+    def within_span(atom: str, cjk: bool) -> str:
+        if extended and host_categories and not cjk:
+            return rf"(?[{atom}&[^{_DEEPSEEK_CJK}]])"
+        guard = "=" if cjk else "!"
+        return rf"(?:(?{guard}[{_DEEPSEEK_CJK}]){atom})"
+
+    def parts(cjk: bool) -> tuple[str, ...]:
+        letters = within_span(classes["letters"], cjk)
+        punctuation = within_span(classes["punctuation"], cjk)
+        prefix = within_span(classes["prefix"], cjk)
+        words = rf"{prefix}?{letters}+"
+        # Match the gap as a class run so long inputs stay within PCRE2's match
+        # budget. Backtrack one character if a word can consume it as a prefix.
+        gap = rf"[{_DEEPSEEK_CJK_GAP}]+" if cjk else classes["gap"]
+        unmatched = rf"{gap}(?!{letters})"
+        if cjk:
+            # The third stage also splits punctuation within isolated CJK runs.
+            return words, rf"{punctuation}+", unmatched
+        return (
+            _DEEPSEEK_PUNCT_WORD,
+            words,
+            rf" ?{punctuation}+[\r\n]*",
+            r"\p{White_Space}*[\r\n]+",
+            # Whitespace before either earlier split ends its current span.
+            rf"\p{{White_Space}}+(?:(?!\P{{White_Space}})|(?={number})|(?=[{_DEEPSEEK_CJK}]))",
+            r"\p{White_Space}+",
+            unmatched,
+        )
+
+    pattern = "|".join((rf"{number}{{1,3}}", *parts(False), *parts(True)))
+    if definitions:
+        pattern = f"(?(DEFINE){definitions})(?:{pattern})"
+        try:
+            pcre.compile(pattern)
+        except pcre.PcreErrorPatternTooLarge:
+            # PCRE2's maximum bytecode size depends on its build. Saved stages
+            # compile their smaller patterns separately on those builds.
+            return None
+    return pattern
 
 
 def _combined_split_pattern(stages: list[Any]) -> str | None:
-    """Fold ``Sequence[Split..., ByteLevel(no regex)]`` into one pattern.
-
-    Sequential isolated splits make every earlier match a boundary.  A later
-    letter run must not swallow characters an earlier ``[class]+`` stage
-    isolates (DeepSeek V4 isolates CJK before its GPT-style letter run), and
-    trailing whitespace before such a boundary behaves as end-of-piece.
-    """
-    if len(stages) < 2:
+    """Recognize only the DeepSeek split sequence the native regex mirrors."""
+    if len(stages) != len(_DEEPSEEK_SPLITS) + 1:
         return None
     last = stages[-1]
     if (
@@ -233,46 +292,22 @@ def _combined_split_pattern(stages: list[Any]) -> str | None:
         or last.get("add_prefix_space", False)
     ):
         return None
-    excluded: list[str] = []
-    boundaries: list[str] = []
-    parts: list[str] = []
-    for stage in stages[:-1]:
-        if stage.get("type") != "Split":
-            return None
-        if stage.get("behavior", "Isolated") != "Isolated" or stage.get("invert", False):
-            return None
-        raw_pattern = (stage.get("pattern") or {}).get("Regex")
-        if not isinstance(raw_pattern, str) or not raw_pattern:
-            return None
-        if _split_can_match_empty(raw_pattern):
-            return None
-        pattern = raw_pattern
-        if boundaries:
-            pattern = pattern.replace(
-                r"\s+(?!\S)",
-                r"\s+(?:(?!\S)|" + "|".join(boundaries) + r")",
+    for stage, pattern in zip(stages[:-1], _DEEPSEEK_SPLITS):
+        raw = stage.get("pattern")
+        if (
+            stage.get("type") != "Split"
+            or stage.get("behavior", "Isolated") != "Isolated"
+            or stage.get("invert", False)
+            or raw not in (
+                {"Regex": pattern},
+                {"Regex": pattern.replace(r"\r\n", "\r\n")},
             )
-        isolated = _isolated_class(raw_pattern)
-        if isolated is not None:
-            excluded.append(isolated)
-            boundaries.append(f"(?=[{isolated}])")
-        if r"\p{N}" in raw_pattern:
-            boundaries.append(r"(?=\p{N})")
-        for body in excluded:
-            pattern = pattern.replace(
-                r"[\p{L}\p{M}]+",
-                r"(?[[\p{L}\p{M}]&[^" + body + r"]])+",
-            )
-        parts.append(pattern)
-    # Split keeps unmatched text as gap pieces; add the complementary run so
-    # the synthesized pattern truly covers every character (needed for the
-    # native full-coverage fast path).  Cf/control characters land here.
-    combined = "|".join(f"(?:{part})" for part in parts) + (
-        r"|(?:[^\s\p{L}\p{M}\p{P}\p{S}\p{N}]+)"
-    )
-    # Match the Rust regex White_Space set instead of PCRE2's \s.
-    return combined.replace(r"\s", r"\p{White_Space}").replace(
-        r"\S", r"\P{White_Space}"
+        ):
+            return None
+    from .engines._saved_text import _host_has_saved_categories
+
+    return _deepseek_split_pattern(
+        _pcre2_supports_class_intersection(), _host_has_saved_categories()
     )
 
 
@@ -469,8 +504,6 @@ class _UnicodeContent:
 
 def _needs_saved_unicode(graph, backend):
     if getattr(backend, "_lean_splits", False):
-        # A synthesized multi-stage pattern already applies the saved Unicode
-        # classes and the White_Space translation, so the native engine owns it.
         return False
     if isinstance(backend, WordPieceProcessor):
         return True
@@ -494,7 +527,10 @@ def _bpe_requires_serialized(
     decoder = graph.get("decoder") or {}
     combined: str | None = None
     if pre.get("type") == "Sequence":
-        combined = _combined_split_pattern(_pre_tokenizer_stages(pre))
+        stages = _pre_tokenizer_stages(pre)
+        if _qwen_bytelevel_split(stages) is not None:
+            return True
+        combined = _combined_split_pattern(stages)
         if combined is None:
             stages = pre.get("pretokenizers", [])
             if (

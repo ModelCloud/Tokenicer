@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Use Unicode White_Space for saved regex escapes and run exact Qwen splits natively on Unicode text.
+- Preserve saved split boundaries in DeepSeek V4-style BPE and keep native encoding available on older system PCRE2 builds, including macOS PCRE2 10.42.
 - Run native BPE per piece for eligible saved byte-level BPE graphs.
 - Decode saved ByteLevel graphs using the native byte reconstruction table.
 - Restore standalone loading of the original Salesforce CTRL vocabulary and pair-ranked BPE merges.
