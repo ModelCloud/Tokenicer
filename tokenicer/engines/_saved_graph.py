@@ -17,6 +17,7 @@ import pcre
 from ._saved_text import (
     BYTE_DECODER,
     SPACE,
+    _host_has_saved_categories,
     _saved_regex_pattern,
     decoder,
     normalizer,
@@ -263,19 +264,19 @@ def _native_bytelevel_bpe(graph, model, bpe):
     from .tiktoken import _pack_vocabulary
 
     if bpe.unk is not None or any((bpe.byte_fallback, bpe.dropout, bpe.prefix, bpe.suffix)):
-        return None, False
+        return None, None
     stages = _pre_tokenizer_stages(graph.get("pre_tokenizer"))
     if (
         not stages
         or stages[-1].get("type") != "ByteLevel"
     ):
-        return None, False
+        return None, None
     backend = native(EngineConfig())
     if backend is None:
-        return None, False
+        return None, None
     tables = _flatten_bpe_vocabulary(bpe.vocab, model.get("merges", ()))
     if tables is None:
-        return None, False
+        return None, None
 
     # These Qwen splits cover the subject and need no Python gap handling.
     # Use the same Unicode category tables as saved pre-tokenization.
@@ -296,11 +297,23 @@ def _native_bytelevel_bpe(graph, model, bpe):
         and not bpe.ignore_merges
         and BYTE_DECODER.keys() <= bpe.vocab.keys()
     )
-    pattern = _saved_regex_pattern(split_pattern) if native_scan else r"(?!)"
+    pattern = r"(?!)"
+    scan = None
+    if native_scan:
+        if _host_has_saved_categories():
+            pattern = _saved_regex_pattern(split_pattern)
+            scan = "unicode"
+        else:
+            # Expanded Unicode ranges would hide the exact pattern from the
+            # native ASCII scanner. Leave non-ASCII spans to the saved split.
+            pattern = _QWEN_PRETOKENIZE.replace(r"\s", r"\p{White_Space}").replace(
+                r"\S", r"\P{White_Space}"
+            )
+            scan = "ascii"
     try:
-        return backend.Encoder(pattern, *_pack_vocabulary(*tables)), native_scan
+        return backend.Encoder(pattern, *_pack_vocabulary(*tables)), scan
     except (ValueError, OverflowError):
-        return None, False
+        return None, None
 
 
 def _native_bytelevel_decoder(pieces):
@@ -497,7 +510,7 @@ class SavedGraph:
         if kind not in ("BPE", "WordPiece", "WordLevel", "Unigram"):
             raise ValueError(f"Tokenicer: unsupported saved model type {kind!r}")
         self._native_bpe = None
-        self._native_scan = False
+        self._native_scan = None
         self._bpe_ignore_merges = False
         if kind == "Unigram":
             self.vocab = {entry[0]: index for index, entry in enumerate(model["vocab"])}
@@ -680,7 +693,9 @@ class SavedGraph:
             for part, token_id in self.normalized_tokens.split(self.normalize(raw)):
                 if token_id is not None:
                     ids.append(token_id)
-                elif self._native_scan:
+                elif self._native_scan == "unicode" or (
+                    self._native_scan == "ascii" and part.isascii()
+                ):
                     ids.extend(self._native_bpe.encode_ordinary(part))
                 else:
                     for piece in self.pre_tokenize(part, first):

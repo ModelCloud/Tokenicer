@@ -144,7 +144,14 @@ def test_saved_qwen_graph_runs_native_bpe_with_normalization_and_added_tokens(tm
             )
 
 
-def test_saved_qwen_graph_uses_unicode_white_space(tmp_path):
+@pytest.mark.parametrize("saved_categories", [True, False])
+def test_saved_qwen_graph_uses_unicode_white_space(
+    tmp_path, monkeypatch, saved_categories
+):
+    monkeypatch.setattr(
+        "tokenicer.engines._saved_graph._host_has_saved_categories",
+        lambda: saved_categories,
+    )
     alphabet = _bytes_to_unicode()
     vocab = {char: byte for byte, char in alphabet.items()}
     space = alphabet[0x20]
@@ -173,8 +180,8 @@ def test_saved_qwen_graph_uses_unicode_white_space(tmp_path):
 
     graph = actual._backend._backend
     if native(EngineConfig()) is not None:
-        assert graph._native_scan
-        graph._native_scan = False
+        assert graph._native_scan == ("unicode" if saved_categories else "ascii")
+        graph._native_scan = None
         assert actual.encode(text) == expected
 
 
