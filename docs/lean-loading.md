@@ -130,7 +130,9 @@ current messages, configuration, and keyword arguments.
   normalization follow the saved graph. ASCII spans use the native scanner.
   Other spans use saved pre-tokenization with native BPE per piece. The
   ByteLevel decoder uses the native table for representable ID lists and
-  tuples.
+  tuples. Qwen4 checkpoints can load their published graph from
+  `tokenizer-compat/`. The saved graph handles exact vocabulary matches
+  for `ignore_merges` models before invoking native BPE.
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
   DeepSeek, GPT-2, and compatible checkpoints). A standalone ByteLevel
   pre-tokenizer honors its saved `add_prefix_space` setting. Lean byte-level

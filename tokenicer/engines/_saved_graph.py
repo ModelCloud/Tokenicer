@@ -254,17 +254,21 @@ def _native_qwen_bpe(graph, model, bpe):
     from .config import EngineConfig
     from .tiktoken import _pack_vocabulary
 
-    if bpe.unk is not None or any(
-        (bpe.ignore_merges, bpe.byte_fallback, bpe.dropout, bpe.prefix, bpe.suffix)
-    ):
+    if bpe.unk is not None or any((bpe.byte_fallback, bpe.dropout, bpe.prefix, bpe.suffix)):
         return None
     stages = _pre_tokenizer_stages(graph.get("pre_tokenizer"))
     if len(stages) != 2:
         return None
     split, bytelevel = stages
+    # Qwen4 includes combining marks in letter spans. Saved pre-tokenization
+    # handles those spans and ignore_merges before the native BPE step.
+    qwen4_pattern = _QWEN_PRETOKENIZE.replace(
+        r"\p{L}+", r"[\p{L}\p{M}]+"
+    ).replace(r"[^\s\p{L}\p{N}]", r"[^\s\p{L}\p{M}\p{N}]")
+    split_pattern = (split.get("pattern") or {}).get("Regex")
     if (
         split.get("type") != "Split"
-        or split.get("pattern") != {"Regex": _QWEN_PRETOKENIZE}
+        or split_pattern not in (_QWEN_PRETOKENIZE, qwen4_pattern)
         or split.get("behavior") != "Isolated"
         or split.get("invert", False)
         or bytelevel.get("type") != "ByteLevel"
@@ -458,6 +462,7 @@ class SavedGraph:
         if kind not in ("BPE", "WordPiece", "WordLevel", "Unigram"):
             raise ValueError(f"Tokenicer: unsupported saved model type {kind!r}")
         self._native_bpe = None
+        self._bpe_ignore_merges = False
         if kind == "Unigram":
             self.vocab = {entry[0]: index for index, entry in enumerate(model["vocab"])}
             self.encode_piece = _SavedUnigram(model, self.vocab)
@@ -467,6 +472,7 @@ class SavedGraph:
             }
             if kind == "BPE":
                 bpe = _BPE(model, self.vocab)
+                self._bpe_ignore_merges = bpe.ignore_merges
                 self._native_bpe = _native_qwen_bpe(graph, model, bpe)
                 self.encode_piece = (
                     bpe if self._native_bpe is None else self._encode_native_byte_piece
@@ -598,6 +604,8 @@ class SavedGraph:
         )
 
     def _encode_native_byte_piece(self, piece):
+        if self._bpe_ignore_merges and (token_id := self.vocab.get(piece)) is not None:
+            return [token_id]
         raw = bytes(BYTE_DECODER[char] for char in piece)
         return self._native_bpe.encode_single_piece(raw)
 
@@ -619,7 +627,11 @@ class SavedGraph:
             for part, token_id in self.normalized_tokens.split(self.normalize(raw)):
                 if token_id is not None:
                     ids.append(token_id)
-                elif self._native_bpe is not None and part.isascii():
+                elif (
+                    self._native_bpe is not None
+                    and not self._bpe_ignore_merges
+                    and part.isascii()
+                ):
                     ids.extend(self._native_bpe.encode_ordinary(part))
                 else:
                     for piece in self.pre_tokenize(part, first):

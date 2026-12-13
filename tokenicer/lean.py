@@ -1718,6 +1718,15 @@ def load(
     config = {}
     if config_path.is_file():
         config = _parse_json_object(config_path.read_bytes(), config_path)
+    # Qwen4 publishes an equivalent graph under tokenizer-compat rather
+    # than beside its rank file. Use the graph's own tokenizer metadata.
+    if (
+        is_directory
+        and not graph_path.is_file()
+        and config.get("tokenizer_class") == "Qwen4Tokenizer"
+        and (checkpoint / "tokenizer-compat" / "tokenizer.json").is_file()
+    ):
+        return load(checkpoint / "tokenizer-compat", name=name or root.name, runtime=runtime)
     graph_exists = graph_path.is_file()
     if is_directory and not graph_exists:
         versioned = _declared_versioned_graph(

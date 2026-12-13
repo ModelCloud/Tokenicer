@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
 import pytest
 from tokenizers import (
     AddedToken,
@@ -135,3 +137,35 @@ def test_saved_qwen_graph_runs_native_bpe_with_normalization_and_added_tokens(tm
             assert actual.decode(ids, skip_special_tokens=skip) == reference.decode(
                 ids, skip_special_tokens=skip
             )
+
+
+def test_qwen4_checkpoint_uses_compatibility_graph(tmp_path):
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab["ab"] = 256
+    reference = Tokenizer(models.BPE(vocab, [], ignore_merges=True))
+    pattern = _QWEN_PRETOKENIZE.replace(r"\p{L}+", r"[\p{L}\p{M}]+").replace(
+        r"[^\s\p{L}\p{N}]", r"[^\s\p{L}\p{M}\p{N}]"
+    )
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(pattern), behavior="isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"tokenizer_class": "Qwen4Tokenizer"}), encoding="utf-8"
+    )
+    directory = tmp_path / "tokenizer-compat"
+    directory.mkdir()
+    reference.save(str(directory / "tokenizer.json"))
+
+    actual = load(tmp_path)
+    if native(EngineConfig()) is not None:
+        assert actual._backend._backend._native_bpe is not None
+    assert actual.encode("ab") == [256]
+    for text in ("ab ab", "e\u0301 你好 😀"):
+        ids = reference.encode(text, add_special_tokens=False).ids
+        assert actual.encode(text, special_tokens=False) == ids
+        assert actual.decode(ids) == reference.decode(ids, skip_special_tokens=False)
+    assert actual.decode([256]) == "ab"
