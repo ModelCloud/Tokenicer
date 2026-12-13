@@ -286,6 +286,24 @@ def test_native_small_decode_batches_match_scalar_and_preserve_fallbacks():
     assert encoding.decode_batch([[0]], threads=1) == ["overridden"]
 
 
+def test_native_decode_replaces_malformed_utf8_after_a_valid_prefix():
+    spellings = [b"abc", b"\xf0\x9f", b"\x98\x80", b"\xff", b"\xe2\x82"]
+    encoding = Encoding(
+        "utf8-decode",
+        pat_str=".",
+        mergeable_ranks={piece: i for i, piece in enumerate(spellings)},
+        special_tokens={},
+    )
+    assert encoding._native_encoder is not None
+    rows = [[0, 1, 2], [0, 1, 3, 0, 4], [0] * 8192 + [4]]
+    expected = [
+        b"".join(spellings[i] for i in row).decode("utf-8", "replace") for row in rows
+    ]
+    assert [encoding.decode(row) for row in rows] == expected
+    assert encoding.decode_batch(rows[:2], threads=1) == expected[:2]
+    assert encoding.decode_batch(rows, threads=1) == expected
+
+
 @pytest.mark.parametrize("long_token", [False, True], ids=["inline", "wide-table"])
 def test_native_decode_handles_reserved_inline_token_tags(long_token):
     spellings = [

@@ -1009,6 +1009,22 @@ static PyObject *TcEncoder_decode_bytes(TcEncoderObject *self, PyObject *args) {
     return output;
 }
 
+static PyObject *tc_decode_utf8(const char *bytes, Py_ssize_t length,
+                               const char *errors) {
+    if (strcmp(errors, "replace") != 0) {
+        return PyUnicode_DecodeUTF8(bytes, length, errors);
+    }
+
+    /* CPython can pre-size the Unicode output when using its default strict
+     * handler. Retry malformed output with the requested replacement policy. */
+    PyObject *text = PyUnicode_DecodeUTF8(bytes, length, NULL);
+    if (text == NULL && PyErr_ExceptionMatches(PyExc_UnicodeDecodeError)) {
+        PyErr_Clear();
+        return PyUnicode_DecodeUTF8(bytes, length, errors);
+    }
+    return text;
+}
+
 static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
     PyObject *tokens_obj;
     const char *errors = "replace";
@@ -1029,8 +1045,7 @@ static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
     capacity = scratch->capacity;
     scratch->bytes = NULL;
     scratch->capacity = 0;
-    output = PyUnicode_DecodeUTF8((const char *)bytes, (Py_ssize_t)length,
-                                  errors);
+    output = tc_decode_utf8((const char *)bytes, (Py_ssize_t)length, errors);
     if (scratch->bytes == NULL) {
         scratch->bytes = bytes;
         scratch->capacity = capacity;
@@ -1194,7 +1209,7 @@ make_result:
         goto done;
     }
     for (i = 0; i < count; i++) {
-        PyObject *text = PyUnicode_DecodeUTF8(
+        PyObject *text = tc_decode_utf8(
             (const char *)bytes + output_offsets[i],
             (Py_ssize_t)(output_offsets[i + 1] - output_offsets[i]), "replace");
         if (text == NULL) {
