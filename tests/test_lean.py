@@ -19,7 +19,18 @@ from tokenizers import (
     processors,
 )
 
-from tokenicer.lean import load
+from tokenicer.lean import _BYTE_ENCODER, _token_bytes, load
+
+
+def test_bytelevel_vocabulary_packing_preserves_literal_pieces():
+    alphabet = "".join(_BYTE_ENCODER[value] for value in range(256))
+    assert _token_bytes(alphabet) == bytes(range(256))
+    assert _token_bytes("") == b""
+    assert _token_bytes("A\x00 b\t") == b"A\x00 b\t"
+    assert _token_bytes("Ġword") == b" word"
+    # ByteLevel converts the entire piece literally if any scalar is unmapped.
+    for piece in ("Ġ\xad", "Ġ\x80", "Ġ😀", "Ġ中文", "Ġ ", "Ġ\u0144"):
+        assert _token_bytes(piece) == piece.encode("utf-8")
 
 
 def _write_checkpoint(root):

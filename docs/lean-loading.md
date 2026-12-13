@@ -198,6 +198,9 @@ current messages, configuration, and keyword arguments.
 - Saved graphs with a standalone `ByteLevel` decoder can reconstruct bytes
   with the native decode engine. The table uses the effective spellings after
   added-token overrides and keeps distinct IDs that decode to the same bytes.
+  Table construction converts each spelling through the ByteLevel character
+  map. If a spelling contains an unmapped character, the whole spelling is
+  stored as literal UTF-8, including any ByteLevel characters around it.
   Skip-special behavior and omission of absent IDs follow the saved graph.
   When reusing a model-only native BPE table, the graph decodes contiguous
   model ID spans to bytes and joins them with added pieces before UTF-8 decoding.
