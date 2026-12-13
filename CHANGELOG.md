@@ -6,6 +6,7 @@
 - Decode saved ByteLevel graphs using the native byte reconstruction table.
 - Use the native BPE encoder and decoder for eligible saved Qwen graphs. Preserve saved normalization and added-token rules.
 - Load Qwen4 checkpoints from their published tokenizer-compat graph.
+- Use native SentencePiece decode for sequences of known piece spellings.
 - Reduce memory pressure during concurrent BPE string decode by using CPython’s strict UTF-8 conversion for valid output and retrying malformed output with replacement.
 - Reject non-UTF-8 subjects before the pre-tokenizer runs. PCRE2's JIT match
   does not validate UTF-8, so a C-ABI `encode` of truncated or overlong bytes

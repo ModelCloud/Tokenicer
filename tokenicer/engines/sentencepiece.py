@@ -334,9 +334,15 @@ class SentencePieceProcessor:
             piece.decode("utf-8", "replace") if isinstance(piece, bytes) else piece
             for piece in pieces
         ]
+        vocab = model.vocab
+        ids = [vocab.piece_to_id.get(piece) for piece in pieces]
+        if None not in ids and all(type(piece) is str for piece in pieces):
+            # A vocabulary piece already carries its canonical spelling.
+            # The native ID decoder can reconstruct those pieces directly.
+            return self._decode_ids(model, ids)
         return self._decode_ids(
             model,
-            [model.vocab.piece_to_id.get(p, model.vocab.unk_id) for p in pieces],
+            [vocab.unk_id if piece_id is None else piece_id for piece_id in ids],
             pieces,
         )
 
