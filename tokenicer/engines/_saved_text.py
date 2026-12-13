@@ -6,7 +6,7 @@
 import base64
 import unicodedata
 from bisect import bisect_right
-from functools import cache, partial
+from functools import cache, lru_cache, partial
 from itertools import groupby, pairwise
 from string import hexdigits
 
@@ -325,6 +325,66 @@ def _bert(node, text):
     return text
 
 
+def _saved_precompiled(blob):
+    from ._saved_grapheme import graphemes
+
+    spec = NormalizerSpec()
+    spec.precompiled_charsmap = blob
+    compiled = _Normalizer(spec, TrainerSpec())
+    trie, normalized = compiled.trie, compiled.normalized
+    if trie is None or not trie.units:
+        return str
+
+    # Only scalar and short-cluster lookups enter this cache. Keys are at
+    # most five bytes and values are offsets into the original charsmap.
+    @lru_cache(maxsize=256)
+    def replacement_offsets(raw):
+        end = raw.find(b"\0")
+        match = next(
+            trie.common_prefix_search(raw, 0, len(raw) if end < 0 else end), None
+        )
+        if match is None:
+            return None
+        start, _ = match
+        end = normalized.find(b"\0", start)
+        return start, None if end < 0 else end
+
+    def replacement(raw):
+        offsets = replacement_offsets(raw)
+        return None if offsets is None else normalized[slice(*offsets)].decode()
+
+    ascii_replacements = {
+        codepoint: result
+        for codepoint in range(128)
+        if (result := replacement(bytes((codepoint,)))) is not None
+    }
+
+    def scalar(char):
+        if char.isascii():
+            return ascii_replacements.get(ord(char), char)
+        result = replacement(char.encode())
+        return char if result is None else result
+
+    def normalize(text):
+        if text.isascii() and "\r\n" not in text:
+            return text.translate(ascii_replacements)
+        output = []
+        for grapheme in graphemes(text):
+            if len(grapheme) == 1:
+                output.append(scalar(grapheme))
+                continue
+            raw = grapheme.encode()
+            # Saved graphs look up a short cluster's shortest trie prefix.
+            # Long clusters and unmatched short clusters use scalar lookups.
+            if len(raw) < 6 and (result := replacement(raw)) is not None:
+                output.append(result)
+            else:
+                output.extend(map(scalar, grapheme))
+        return "".join(output)
+
+    return normalize
+
+
 def normalizer(node):
     if node is None:
         return str
@@ -371,14 +431,9 @@ def normalizer(node):
             )
         return partial(_replace, _spans(node["pattern"]), node["content"])
     if kind == "Precompiled":
-        blob = base64.b64decode(node["precompiled_charsmap"], validate=True)
-        spec = NormalizerSpec()
-        spec.precompiled_charsmap = blob
-        spec.add_dummy_prefix = spec.remove_extra_whitespaces = (
-            spec.escape_whitespaces
-        ) = False
-        compiled = _Normalizer(spec, TrainerSpec())
-        return lambda text: compiled.normalize(text).decode()
+        return _saved_precompiled(
+            base64.b64decode(node["precompiled_charsmap"], validate=True)
+        )
     raise ValueError(f"Tokenicer: unsupported saved normalizer {kind!r}")
 
 
