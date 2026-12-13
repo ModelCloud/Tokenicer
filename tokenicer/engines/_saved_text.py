@@ -280,7 +280,15 @@ def _byte_split_pattern():
 
 @cache
 def _whitespace_pattern():
-    word = r"\p{L}\p{M}\p{Nl}\p{Nd}\p{Pc}\x{200C}\x{200D}"
+    from ._saved_unicode16 import ADDITIONAL_WORD_RANGES
+
+    extra = "".join(
+        rf"\x{{{first:x}}}-\x{{{stop - 1:x}}}"
+        for first, stop in zip(
+            ADDITIONAL_WORD_RANGES[::2], ADDITIONAL_WORD_RANGES[1::2], strict=True
+        )
+    )
+    word = r"\p{L}\p{M}\p{Nl}\p{Nd}\p{Pc}" + extra
     return _saved_regex(f"[{word}]+|[^{word}\\s]+")
 
 
@@ -698,7 +706,8 @@ def pretokenizer(node):
         regex = _whitespace_pattern()
         return lambda text, _first: regex.findall(text)
     if kind == "WhitespaceSplit":
-        return lambda text, _first: pcre.findall(r"\S+", text)
+        regex = pcre.compile(r"\P{White_Space}+")
+        return lambda text, _first: regex.findall(text)
     if kind == "BertPreTokenizer":
         return _bert_pretokenize
     if kind == "Digits":

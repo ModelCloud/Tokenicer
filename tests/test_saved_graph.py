@@ -42,6 +42,27 @@ def test_saved_graph_preserves_word_boundaries(tmp_path, pre_tokenizer):
         assert actual.encode(text) == reference.encode(text).ids
 
 
+@pytest.mark.parametrize(
+    "pre_tokenizer, texts",
+    [
+        (pre_tokenizers.WhitespaceSplit(), ("a\u180eb", "\u180e", "a\x85b")),
+        (pre_tokenizers.Whitespace(), ("aⒶ", "Ⓐ²", "🄰a", "a\u200db")),
+    ],
+)
+def test_saved_whitespace_pre_tokenizers_match_unicode_properties(
+    tmp_path, pre_tokenizer, texts
+):
+    pieces = ("[UNK]", "a", "b", "a\u180eb", "\u180e", "aⒶ", "Ⓐ", "²", "🄰a", "a\u200db")
+    vocab = {piece: index for index, piece in enumerate(pieces)}
+    reference = Tokenizer(models.WordLevel(vocab, "[UNK]"))
+    reference.pre_tokenizer = pre_tokenizer
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load_serialized(path)
+    for text in texts:
+        assert actual.encode(text) == reference.encode(text).ids
+
+
 def test_saved_precompiled_normalizer_matches_grapheme_prefix_rules(tmp_path):
     from test_sentencepiece_native import darts
 
