@@ -371,9 +371,11 @@ its marker while earlier markers produce spaces.
 A saved decoder that replaces `▁` with an ASCII space, applies ByteFallback,
 and fuses the results uses a native token table for valid UTF-8. The native
 path also supports a final stage that removes one leading ASCII space.
-Malformed byte runs use the saved decoder's per-byte replacement rule. A
-graph with empty token spellings keeps its original decoder because empty
-tokens can separate two byte runs.
+Metaspace with `prepend_scheme: never` followed by ByteFallback uses the same
+native table, including for the legacy XVERSE decoder with
+`add_prefix_space: false`. Malformed byte runs use the saved decoder's per-byte
+replacement rule. A graph with empty token spellings keeps its original decoder
+because empty tokens can separate two byte runs.
 
 Standalone and checkpoint-local serialized BPE, WordPiece, Unigram, and
 WordLevel graphs use TokeNicer's local graph engine and share the same
