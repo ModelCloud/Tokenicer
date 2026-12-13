@@ -13,6 +13,15 @@ _CONTINUATION_BYTES = bytes(range(0x80, 0xC0))
 _TRIM_CHARS = SPACE + "Ġ"
 _TRIM_EDGES = frozenset(_TRIM_CHARS)
 _UNAVAILABLE = "Tokenicer: offsets are unavailable for this saved graph"
+_IDENTITY_TEMPLATE = {
+    "type": "TemplateProcessing",
+    "single": [{"Sequence": {"id": "A", "type_id": 0}}],
+    "pair": [
+        {"Sequence": {"id": "A", "type_id": 0}},
+        {"Sequence": {"id": "B", "type_id": 1}},
+    ],
+    "special_tokens": {},
+}
 
 
 @dataclass
@@ -141,6 +150,14 @@ def _sequence(backend, align, raw_offsets, value, is_pretokenized):
             yield token_id, token, start, end, word_id
 
 
+def _identity_template(processor):
+    return processor == _IDENTITY_TEMPLATE and all(
+        type(slot["Sequence"]["type_id"]) is int
+        for key in ("single", "pair")
+        for slot in processor[key]
+    )
+
+
 def encode_saved_bytelevel(backend, text, pair, *, special_tokens, is_pretokenized):
     align = getattr(backend._native_bpe, "encode_aligned_chars", None)
     raw_offsets = not callable(align)
@@ -160,7 +177,10 @@ def encode_saved_bytelevel(backend, text, pair, *, special_tokens, is_pretokeniz
         )
         or backend.padding is not None
         or backend.truncation is not None
-        or kind not in (None, "ByteLevel", "RobertaProcessing")
+        or (
+            kind not in (None, "ByteLevel", "RobertaProcessing")
+            and not _identity_template(processor)
+        )
     ):
         raise NotImplementedError(_UNAVAILABLE)
     roberta = kind == "RobertaProcessing"

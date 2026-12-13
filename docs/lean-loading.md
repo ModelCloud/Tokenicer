@@ -151,6 +151,9 @@ current messages, configuration, and keyword arguments.
   origin. Saved ByteLevel and RoBERTa processors apply their offset trimming
   and special-token rules. A graph or input outside this profile raises
   `NotImplementedError` from the alignment method.
+- The saved metadata API also accepts the Qwen3-Omni pass-through template.
+  Its single input emits sequence A with type ID 0. Its pair emits A followed
+  by B with type IDs 0 and 1. The template has no special-token slots.
 - The same metadata API supports exact saved Qwen2, Qwen3, and Qwen4
   Split-and-ByteLevel graphs. For Qwen graphs with NFC normalization,
   each ordinary source fragment must already be unchanged by NFC. The
