@@ -106,15 +106,15 @@ class _SerializedTokenizer:
         special_tokens: bool = True,
         is_pretokenized: bool = False,
     ):
-        """Encode a qualified saved ByteLevel graph with character offsets.
+        """Encode a qualified saved graph with character offsets.
 
         For pre-tokenized input each offset is relative to its source word.
         Raise NotImplementedError if the graph or input needs a different
         alignment pipeline.
         """
-        from .engines._saved_offsets import encode_saved_bytelevel
+        from .engines._saved_offsets import encode_saved
 
-        return encode_saved_bytelevel(
+        return encode_saved(
             self._backend,
             text,
             pair,

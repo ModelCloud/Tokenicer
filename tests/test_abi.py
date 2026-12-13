@@ -799,7 +799,9 @@ _PROBE = textwrap.dedent(
         const uint8_t vocabulary[] = "<unk>abab";
         const uint32_t offsets[] = {0, 5, 6, 7, 9};
         const double scores[] = {-12, -1, -1, -2.00000001};
+        int32_t byte_ids[256];
         tokenicer_buffer ids = {0};
+        tokenicer_alignment aligned = {0};
         tokenicer_saved_unigram *model;
         int result, valid;
 
@@ -807,8 +809,14 @@ _PROBE = textwrap.dedent(
         if (api == NULL) {
             return NULL;
         }
+        for (size_t i = 0; i < 256; i++) {
+            byte_ids[i] = -1;
+        }
+        byte_ids[0xc3] = 2;
+        byte_ids[0xce] = 2;
+        byte_ids[0xa9] = 1;
         model = api->saved_unigram_create(
-            vocabulary, sizeof(vocabulary) - 1, offsets, 4, scores, 0, NULL);
+            vocabulary, sizeof(vocabulary) - 1, offsets, 4, scores, 0, byte_ids);
         if (model == NULL) {
             PyErr_SetString(PyExc_RuntimeError, "saved Unigram model creation failed");
             return NULL;
@@ -830,6 +838,26 @@ _PROBE = textwrap.dedent(
             model, (const uint8_t *)"ab", 2, 128, &ids) == -1 &&
             api->saved_unigram_encode_merged_next(model, NULL, 0, ' ', &ids) == 0 &&
             ids.length == 8;
+        const uint8_t input[] = {'a', 0xc3, 0xa9, 0xce, 0xa9, 'b'};
+        const uint32_t aligned_ids[] = {1, 2, 1, 2, 1, 2};
+        result = api->saved_unigram_encode_aligned(model, input, sizeof(input), &aligned);
+        valid = valid && result == 0 && aligned.count == 6;
+        for (size_t i = 0; valid && i < aligned.count; i++) {
+            const tokenicer_aligned_token *item = &aligned.tokens[i];
+            valid = item->id == aligned_ids[i] && item->piece_index == 0 &&
+                item->start == (i == 0 ? 0u : i == 5 ? 3u : 1u) &&
+                item->end == (i == 0 ? 1u : i == 5 ? 4u : 3u);
+        }
+        api->alignment_free(&aligned);
+        valid = valid &&
+            api->saved_unigram_encode_aligned(model, NULL, 0, &aligned) == 0 &&
+            aligned.tokens == NULL && aligned.count == 0 &&
+            api->saved_unigram_encode_aligned(NULL, input, sizeof(input), &aligned) == -1 &&
+            api->saved_unigram_encode_aligned(model, input, sizeof(input), NULL) == -1 &&
+            api->saved_unigram_encode_aligned(model, (const uint8_t *)"a\xff", 2,
+                                              &aligned) == -2 &&
+            aligned.tokens == NULL && aligned.count == 0;
+        api->alignment_free(&aligned);
         api->buffer_free(&ids);
         api->saved_unigram_destroy(model);
         return PyBool_FromLong(valid);
@@ -1009,7 +1037,7 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
@@ -1026,7 +1054,8 @@ _PROBE = textwrap.dedent(
             api->alignment_free != NULL, api->encode_aligned_chars != NULL,
             api->decode_filtered != NULL, api->create_guarded != NULL,
             api->saved_unigram_encode_merged_next != NULL,
-            api->validate_bpe_splits != NULL);
+            api->validate_bpe_splits != NULL,
+            api->saved_unigram_encode_aligned != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -1675,8 +1704,8 @@ def test_abi_saved_unigram_preserves_score_precision(probe):
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 13
-    assert len(present) == 32
+    assert version == native(EngineConfig()).abi_version() == 14
+    assert len(present) == 33
     assert all(present), present
 
 

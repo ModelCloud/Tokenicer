@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Character alignment for the qualified saved ByteLevel pipelines."""
+"""Character alignment for qualified saved tokenizer pipelines."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -13,6 +13,13 @@ _CONTINUATION_BYTES = bytes(range(0x80, 0xC0))
 _TRIM_CHARS = SPACE + "Ġ"
 _TRIM_EDGES = frozenset(_TRIM_CHARS)
 _UNAVAILABLE = "Tokenicer: offsets are unavailable for this saved graph"
+_UNIGRAM_METASPACE_PREFIX = {
+    "type": "Sequence",
+    "normalizers": [
+        {"type": "Prepend", "prepend": "▁"},
+        {"type": "Replace", "pattern": {"String": " "}, "content": "▁"},
+    ],
+}
 
 
 @dataclass
@@ -295,3 +302,101 @@ def encode_saved_bytelevel(backend, text, pair, *, special_tokens, is_pretokeniz
             result.append_boundary(token_id, token)
     result.attention_mask = [1] * len(result.ids)
     return result
+
+
+def _encode_saved_unigram(backend, text, pair, *, special_tokens, is_pretokenized):
+    model = backend.encode_piece
+    align = getattr(model._native, "encode_aligned", None)
+    graph = backend.graph
+    normalizer = graph.get("normalizer")
+    padding = backend.padding
+    if (
+        align is None
+        or pair is not None
+        or is_pretokenized
+        or graph.get("pre_tokenizer") is not None
+        or normalizer not in (None, _UNIGRAM_METASPACE_PREFIX)
+        or (
+            padding is not None
+            and (
+                not isinstance(padding, dict)
+                or padding.get("strategy") != "BatchLongest"
+                or padding.get("pad_to_multiple_of") is not None
+            )
+        )
+        or backend.truncation is not None
+        or any(
+            entry.get(flag)
+            for entry in backend.entries
+            for flag in ("normalized", "single_word", "lstrip", "rstrip")
+        )
+    ):
+        raise NotImplementedError(_UNAVAILABLE)
+    processor = graph.get("post_processor")
+    slots = (0,)
+    if processor is not None:
+        if processor.get("type") != "TemplateProcessing":
+            raise NotImplementedError(_UNAVAILABLE)
+        slots = _template_slots(processor, False)
+        if slots is None:
+            raise NotImplementedError(_UNAVAILABLE)
+    if not isinstance(text, str):
+        raise TypeError("Tokenicer: expected text as a string")
+    result = _AlignedEncoding()
+    for slot in slots:
+        if isinstance(slot, tuple):
+            if special_tokens:
+                result.append_boundary(*slot)
+            continue
+        before = len(result.ids)
+        for word, (raw, added, origin) in enumerate(backend.raw_tokens.split(text)):
+            if added is not None:
+                result.ids.append(added)
+                result.tokens.append(raw)
+                result.offsets.append((origin, origin + len(raw)))
+                result.word_ids.append(word)
+                continue
+            normalized = backend.normalize(raw)
+            try:
+                aligned = align(normalized)
+            except IndexError as error:
+                raise ValueError(
+                    "Tokenicer: Unigram unknown token missing from the vocabulary"
+                ) from error
+            for token_id, start, end in aligned:
+                token = (
+                    normalized[start:end]
+                    if token_id == model.unknown
+                    else model._rows[token_id][0]
+                )
+                if normalizer is not None:
+                    # The saved prepended marker inherits the first scalar's
+                    # range, even when a token consists solely of that marker.
+                    start, end = max(0, start - 1), max(1, end - 1)
+                result.ids.append(token_id)
+                result.tokens.append(token)
+                result.offsets.append((origin + start, origin + end))
+                result.word_ids.append(word)
+        count = len(result.ids) - before
+        result.sequence_ids.extend(repeat(0, count))
+        result.type_ids.extend(repeat(0, count))
+        result.special_tokens_mask.extend(repeat(0, count))
+    result.attention_mask = [1] * len(result.ids)
+    return result
+
+
+def encode_saved(backend, text, pair, *, special_tokens, is_pretokenized):
+    from ._saved_graph import _SavedUnigram
+
+    encode = (
+        _encode_saved_unigram
+        if isinstance(backend.encode_piece, _SavedUnigram)
+        else encode_saved_bytelevel
+    )
+    return encode(
+        backend,
+        text,
+        pair,
+        special_tokens=special_tokens,
+        is_pretokenized=is_pretokenized,
+    )

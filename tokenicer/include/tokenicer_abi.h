@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 13
+#define TOKENICER_ABI_VERSION 14
 #define TOKENICER_UNICODE_GUARD_BYTES (0x110000u / 8u)
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
@@ -444,6 +444,17 @@ typedef struct {
      */
     int (*validate_bpe_splits)(const tokenicer_encoder *encoder,
                                const uint8_t *splits, size_t count);
+    /*
+     * ABI v14: encode one normalized UTF-8 SavedUnigram piece. Each output
+     * token holds half-open Unicode scalar offsets in that piece and
+     * piece_index 0. Every byte-fallback ID has the same range as its
+     * complete unknown run. Free the result with alignment_free.
+     * Returns 0 on success, -2 for malformed UTF-8 or an unencodable piece,
+     * or -1 for invalid arguments or allocation failure. Clears *out on entry.
+     */
+    int (*saved_unigram_encode_aligned)(
+        const tokenicer_saved_unigram *model, const uint8_t *text, size_t length,
+        tokenicer_alignment *out);
 } TokenicerApi;
 
 #ifdef __cplusplus
