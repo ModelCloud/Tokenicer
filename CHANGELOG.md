@@ -12,6 +12,7 @@
 - Decode compact saved ByteLevel token lists without a separate Python validation pass when no special-token filtering is needed.
 - Use Unicode White_Space for saved regex escapes and run exact Qwen splits natively on Unicode text.
 - Run saved Qwen2.5 and Qwen3 spans through the native scanner on older system PCRE2 when their characters have the same letter and number categories as the saved graph.
+- Use the native scanner for the marks-aware Qwen3.5 split. On older system PCRE2, qualify Unicode spans and structured offsets against the saved letter, mark, and number categories.
 - Preserve saved split boundaries in DeepSeek V4-style BPE and keep native encoding available on older system PCRE2 builds, including macOS PCRE2 10.42.
 - Run native BPE per piece for eligible saved byte-level BPE graphs.
 - Run native pre-tokenization and BPE for eligible saved ByteLevel and

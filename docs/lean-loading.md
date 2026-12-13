@@ -158,8 +158,9 @@ current messages, configuration, and keyword arguments.
   Split-and-ByteLevel graphs. For Qwen graphs with NFC normalization,
   each ordinary source fragment must already be unchanged by NFC. The
   adapter accepts ordinary Qwen2 and Qwen3 fragments on older PCRE2 when
-  their letter and number categories agree with the saved graph. This
-  keeps offsets relative to the original input.
+  their letter and number categories agree with the saved graph. The
+  marks-aware Qwen3.5 split also checks the mark category. This keeps
+  offsets relative to the original input.
 - Saved graphs with the Qwen split and ByteLevel stages can use the native
   BPE engine when the vocabulary has all byte symbols and the merge table
   can be flattened without changing merge order. Added-token matching and
@@ -167,8 +168,10 @@ current messages, configuration, and keyword arguments.
   scanner for ASCII and for Unicode text when PCRE2 matches the saved graph's
   Unicode categories. On older system PCRE2, the Qwen2/Qwen3 scanner lazily
   checks a shared list of characters whose letter or number categories
-  differ between the host and the saved graph. Spans that contain any of
-  those characters use saved pre-tokenization with native BPE per piece.
+  differ between the host and the saved graph. The Qwen3.5 variant uses
+  a separate check that also includes differences in the mark category.
+  Spans that contain any of those characters use saved pre-tokenization
+  with native BPE per piece.
   Both paths use the Unicode White_Space property. The
   ByteLevel decoder uses the native table for representable ID lists and
   tuples. Qwen4 checkpoints can load their published graph from

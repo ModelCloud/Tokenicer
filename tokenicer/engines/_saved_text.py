@@ -81,7 +81,7 @@ def _host_has_saved_categories():
 
 
 _QWEN_UNICODE_UNBUILT = object()
-_qwen_unicode_guard = _QWEN_UNICODE_UNBUILT
+_qwen_unicode_guards = {}
 _qwen_unicode_lock = Lock()
 
 
@@ -94,11 +94,12 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_qwen_unicode_lock)
 
 
-def _build_qwen_unicode_guard():
+def _build_qwen_unicode_guard(*, include_marks=False):
     from ._saved_unicode16 import CATEGORY_RANGES
 
-    # A span is eligible only when both versions agree on every L and N
-    # membership. Match host ranges in bounded chunks of Unicode scalars.
+    # A span is eligible only when both versions agree on membership in
+    # each category used by the splitter. Match host ranges in bounded
+    # chunks of Unicode scalars.
     endpoints = {
         category: Counter(
             point
@@ -106,7 +107,7 @@ def _build_qwen_unicode_guard():
             if label.startswith(category)
             for point in ranges
         )
-        for category in ("L", "N")
+        for category in (("L", "M", "N") if include_marks else ("L", "N"))
     }
     patterns = {category: pcre.compile(rf"\p{{{category}}}+") for category in endpoints}
     # The scanner also classifies letters matched by contraction case folds
@@ -147,17 +148,18 @@ def _build_qwen_unicode_guard():
     return pcre.compile(f"[{contents}]" if contents else r"(?!)")
 
 
-def _qwen_unicode_span_qualifies(text):
-    global _qwen_unicode_guard
-    guard = _qwen_unicode_guard
+def _qwen_unicode_span_qualifies(text, *, include_marks=False):
+    guard = _qwen_unicode_guards.get(include_marks, _QWEN_UNICODE_UNBUILT)
     if guard is _QWEN_UNICODE_UNBUILT:
         with _qwen_unicode_lock:
-            if _qwen_unicode_guard is _QWEN_UNICODE_UNBUILT:
+            if include_marks not in _qwen_unicode_guards:
                 try:
-                    _qwen_unicode_guard = _build_qwen_unicode_guard()
+                    _qwen_unicode_guards[include_marks] = _build_qwen_unicode_guard(
+                        include_marks=include_marks
+                    )
                 except pcre.error:
-                    _qwen_unicode_guard = None
-            guard = _qwen_unicode_guard
+                    _qwen_unicode_guards[include_marks] = None
+            guard = _qwen_unicode_guards[include_marks]
     try:
         return guard is not None and guard.search(text) is None
     except pcre.error:
