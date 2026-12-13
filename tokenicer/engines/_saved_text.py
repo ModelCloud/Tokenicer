@@ -679,12 +679,17 @@ def normalizer(node):
     if kind == "Prepend":
         return lambda text: node["prepend"] + text if text else text
     if kind == "Replace":
-        if node["pattern"].get("String") == "":
-            replacement = node["content"]
+        pattern = node["pattern"]
+        literal = pattern.get("String")
+        replacement = node["content"]
+        if literal == "":
             return lambda text: (
                 replacement * 2 + replacement.join(text) + replacement if text else text
             )
-        return partial(_replace, _spans(node["pattern"]), node["content"])
+        if isinstance(literal, str) and isinstance(replacement, str):
+            literal.encode("utf-8")
+            return lambda text: str.replace(text, literal, replacement)
+        return partial(_replace, _spans(pattern), replacement)
     if kind == "Precompiled":
         return _saved_precompiled(
             base64.b64decode(node["precompiled_charsmap"], validate=True)
