@@ -280,7 +280,8 @@ def test_saved_bytelevel_offsets_reject_unqualified_graph(tmp_path, unsupported)
         reference.normalizer = normalizers.NFC()
     elif unsupported == "template":
         reference.post_processor = processors.TemplateProcessing(
-            single="<s> $A", special_tokens=[("<s>", reference.token_to_id("<s>"))]
+            single="<s> $A:2",
+            special_tokens=[("<s>", reference.token_to_id("<s>"))],
         )
     path = tmp_path / "tokenizer.json"
     reference.save(str(path))
@@ -338,7 +339,7 @@ def test_saved_qwen_offsets_accept_identity_template(tmp_path):
         ("$A:0", "$A:0 $B:1", True),
     ],
 )
-def test_saved_offsets_reject_nonidentity_template(
+def test_saved_offsets_reject_reordered_or_custom_type_template(
     tmp_path, single, pair, invalid_type
 ):
     if native(EngineConfig()) is None:
@@ -351,6 +352,59 @@ def test_saved_offsets_reject_nonidentity_template(
         graph = loads(path.read_bytes())
         graph["post_processor"]["pair"][1]["Sequence"]["type_id"] = True
         path.write_text(dumps(graph), encoding="utf-8")
+    actual = load_serialized(path)
+    with pytest.raises(NotImplementedError, match="offsets are unavailable"):
+        actual.encode_with_offsets(" a", " b")
+
+
+def _special_template_graph(path):
+    reference = _bytelevel_graph()
+    reference.post_processor = processors.TemplateProcessing(
+        single="<s>:0 $A:0 </s>:0",
+        pair="<s>:0 $A:0 </s>:0 $B:1 </s>:1",
+        special_tokens=[
+            (token, reference.token_to_id(token)) for token in ("<s>", "</s>")
+        ],
+    )
+    reference.save(str(path))
+    return reference
+
+
+def test_saved_offsets_match_ordered_template_specials(tmp_path):
+    if native(EngineConfig()) is None:
+        pytest.skip("requires native BPE")
+    path = tmp_path / "tokenizer.json"
+    reference = _special_template_graph(path)
+    actual = load_serialized(path)
+    for text, pair, words in (
+        ("Aé😀", None, False),
+        (" a<mask>  😀", " é", False),
+        ("", "test", False),
+        ("hi", "", False),
+        ("", "", False),
+        (["é", "", "中 <ordinary> "], [" ", "😀"], True),
+    ):
+        for specials in (True, False):
+            expected = reference.encode(
+                text, pair, add_special_tokens=specials, is_pretokenized=words
+            )
+            row = actual.encode_with_offsets(
+                text, pair, special_tokens=specials, is_pretokenized=words
+            )
+            for field in _METADATA_FIELDS:
+                assert getattr(row, field) == getattr(expected, field), field
+
+
+def test_saved_offsets_reject_composite_template_special(tmp_path):
+    if native(EngineConfig()) is None:
+        pytest.skip("requires native BPE")
+    path = tmp_path / "tokenizer.json"
+    reference = _special_template_graph(path)
+    graph = loads(path.read_bytes())
+    declaration = graph["post_processor"]["special_tokens"]["<s>"]
+    declaration["ids"].append(reference.token_to_id("</s>"))
+    declaration["tokens"].append("</s>")
+    path.write_text(dumps(graph), encoding="utf-8")
     actual = load_serialized(path)
     with pytest.raises(NotImplementedError, match="offsets are unavailable"):
         actual.encode_with_offsets(" a", " b")

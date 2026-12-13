@@ -23,6 +23,8 @@
   when normalization preserves the source text.
 - Accept pass-through templates in saved ByteLevel alignment, including the
   effective Qwen3-Omni tokenizer graph.
+- Return saved ByteLevel offsets and masks for ordered templates with
+  single-token special slots, including Whisper.
 - Decode saved ByteLevel graphs using the native byte reconstruction table.
 - Decode eligible saved end-of-word BPE pieces with native reconstruction, preserving the final marker rule.
 - Restore standalone loading of the original Salesforce CTRL vocabulary and pair-ranked BPE merges.
