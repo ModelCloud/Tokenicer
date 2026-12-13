@@ -133,6 +133,10 @@ current messages, configuration, and keyword arguments.
   tuples. Qwen4 checkpoints can load their published graph from
   `tokenizer-compat/`. The saved graph handles exact vocabulary matches
   for `ignore_merges` models before invoking native BPE.
+- Saved graphs with a standalone `ByteLevel` decoder can reconstruct bytes
+  with the native decode engine. The table uses the effective spellings after
+  added-token overrides and keeps distinct IDs that decode to the same bytes.
+  Skip-special behavior and omission of absent IDs follow the saved graph.
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
   DeepSeek, GPT-2, and compatible checkpoints). A standalone ByteLevel
   pre-tokenizer honors its saved `add_prefix_space` setting. Lean byte-level

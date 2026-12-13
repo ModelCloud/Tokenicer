@@ -169,3 +169,28 @@ def test_qwen4_checkpoint_uses_compatibility_graph(tmp_path):
         assert actual.encode(text, special_tokens=False) == ids
         assert actual.decode(ids) == reference.decode(ids, skip_special_tokens=False)
     assert actual.decode([256]) == "ab"
+
+
+def test_saved_bytelevel_decoder_runs_native_for_distinct_ids_and_added_tokens():
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    # IDs 1 and 4 both spell NUL after byte decoding. IDs 2 and 3
+    # reconstruct one UTF-8 scalar across the token boundary.
+    alphabet = _bytes_to_unicode()
+    graph = {
+        "model": {
+            "type": "BPE",
+            "vocab": {alphabet[0]: 1, alphabet[195]: 2, alphabet[169]: 3, "\x00": 4},
+            "merges": [],
+        },
+        "decoder": {"type": "ByteLevel"},
+        "added_tokens": [{"id": 10, "content": "世界", "special": True}],
+    }
+    tokenizer = SavedGraph(graph, apply_batch_defaults=False)
+    if native(EngineConfig()) is not None:
+        assert tokenizer._bytelevel_decoder is not None
+    ids = [1, 2, 8, 3, 10, 4]
+    assert tokenizer.decode(iter(ids), skip_special_tokens=False) == "\x00é世界\x00"
+    assert tokenizer.decode(ids, skip_special_tokens=True) == "\x00é\x00"
+    assert tokenizer.decode([2], skip_special_tokens=False) == "\ufffd"
+    assert tokenizer.decode([], skip_special_tokens=False) == ""

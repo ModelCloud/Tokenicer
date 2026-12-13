@@ -7,6 +7,7 @@ import json
 import operator
 import random
 import unicodedata
+from array import array
 from collections.abc import Iterable
 from dataclasses import dataclass
 from heapq import heappop, heappush
@@ -293,6 +294,31 @@ def _native_qwen_bpe(graph, model, bpe):
         return None
 
 
+def _native_bytelevel_decoder(pieces):
+    """Build a native decode table from the effective saved token spellings."""
+    from ..lean import _token_bytes
+    from ._jit import native
+    from .config import EngineConfig
+
+    backend = native(EngineConfig())
+    if backend is None or not pieces:
+        return None
+
+    # The encoder's decode table stores distinct IDs even when two pieces
+    # decode to identical bytes. Only the reverse encode table deduplicates.
+    blob = bytearray()
+    offsets = array("I", [0])
+    token_ids = array("I")
+    try:
+        for token_id, piece in pieces.items():
+            token_ids.append(token_id)
+            blob.extend(_token_bytes(piece))
+            offsets.append(len(blob))
+        return backend.Encoder(r"(?!)", blob, offsets, token_ids)
+    except (OverflowError, UnicodeEncodeError, ValueError):
+        return None
+
+
 class _PieceTrie:
     def __init__(self, entries):
         self.root = {}
@@ -566,6 +592,12 @@ class SavedGraph:
         )
         self.id_to_piece = model_pieces
         self.id_to_piece.update(added_pieces)
+        self._bytelevel_decoder = None
+        if (
+            not self._native_decode
+            and (self.graph.get("decoder") or {}).get("type") == "ByteLevel"
+        ):
+            self._bytelevel_decoder = _native_bytelevel_decoder(self.id_to_piece)
         special = {
             entry["content"] for entry in self.entries if entry.get("special", False)
         }
@@ -685,6 +717,14 @@ class SavedGraph:
         return EncodingRow(ids)
 
     def decode(self, ids: Iterable[int], *, skip_special_tokens):
+        if self._bytelevel_decoder is not None:
+            selected = [
+                number
+                for number in map(_id, ids)
+                if number in self.id_to_piece
+                and (not skip_special_tokens or number not in self.special_ids)
+            ]
+            return self._bytelevel_decoder.decode_str(selected)
         if self._native_decode and type(ids) in (list, tuple):
             # Validate and skip specials exactly once before attempting the
             # native decode. Added and absent IDs still use saved graph rules.
