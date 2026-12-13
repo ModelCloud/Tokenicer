@@ -18,7 +18,7 @@ from tokenicer import load
 from tokenicer.engines import EngineConfig
 from tokenicer.engines._jit import native
 from tokenicer.lean import _bytes_to_unicode
-from tokenicer.local_asset import _QWEN_PRETOKENIZE
+from tokenicer.local_asset import _QWEN_PRETOKENIZE, load_serialized
 
 
 @pytest.mark.parametrize(
@@ -125,6 +125,11 @@ def test_saved_qwen_graph_runs_native_bpe_with_normalization_and_added_tokens(tm
     if native(EngineConfig()) is not None:
         assert actual._backend._backend._native_bpe is not None
         assert actual._backend._backend._native_decode
+        serialized = load_serialized(
+            tmp_path / "tokenizer.json", require_native_bpe=True
+        )
+        assert serialized.encode("abc") == [257]
+        assert serialized.decode([257]) == "abc"
     for text in (
         "abc abc",
         "  abc isn't 1!",
@@ -169,3 +174,75 @@ def test_qwen4_checkpoint_uses_compatibility_graph(tmp_path):
         assert actual.encode(text, special_tokens=False) == ids
         assert actual.decode(ids) == reference.decode(ids, skip_special_tokens=False)
     assert actual.decode([256]) == "ab"
+
+
+def test_saved_bytelevel_decoder_runs_native_for_distinct_ids_and_added_tokens():
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    # IDs 1 and 4 both spell NUL after byte decoding. IDs 2 and 3
+    # reconstruct one UTF-8 scalar across the token boundary.
+    alphabet = _bytes_to_unicode()
+    graph = {
+        "model": {
+            "type": "BPE",
+            "vocab": {alphabet[0]: 1, alphabet[195]: 2, alphabet[169]: 3, "\x00": 4},
+            "merges": [],
+        },
+        "decoder": {"type": "ByteLevel"},
+        "added_tokens": [{"id": 10, "content": "世界", "special": True}],
+    }
+    tokenizer = SavedGraph(graph, apply_batch_defaults=False)
+    if native(EngineConfig()) is not None:
+        assert tokenizer._bytelevel_decoder is not None
+    ids = [1, 2, 8, 3, 10, 4]
+    assert tokenizer.decode(iter(ids), skip_special_tokens=False) == "\x00é世界\x00"
+    assert tokenizer.decode(ids, skip_special_tokens=True) == "\x00é\x00"
+    assert tokenizer.decode([2], skip_special_tokens=False) == "\ufffd"
+    assert tokenizer.decode([], skip_special_tokens=False) == ""
+
+
+def test_saved_bytelevel_bpe_runs_native_after_digits_split(tmp_path):
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab.update({"ab": 256, "12": 257})
+    reference = Tokenizer(models.BPE(vocab, [("a", "b"), ("1", "2")]))
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Digits(individual_digits=True),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=True),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    actual = load(tmp_path)
+    if native(EngineConfig()) is not None:
+        assert actual._backend._backend._native_bpe is not None
+    for text in ("ab12", "ab\t中文😀12", "12 ab12 123\n"):
+        ids = reference.encode(text, add_special_tokens=False).ids
+        assert 257 not in ids
+        assert actual.encode(text, special_tokens=False) == ids
+        assert actual.decode(ids) == reference.decode(ids, skip_special_tokens=False)
+
+
+def test_saved_bytelevel_bpe_merges_across_dropped_symbols(tmp_path):
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1, "ab": 2}, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    actual = load(tmp_path)
+    if native(EngineConfig()) is not None:
+        assert actual._backend._backend._native_bpe is not None
+    for text in ("axb", "a😀b", "x"):
+        assert actual.encode(text) == reference.encode(text).ids
+
+
+def test_serialized_native_bpe_requirement_rejects_wordlevel(tmp_path):
+    reference = Tokenizer(models.WordLevel({"hello": 0}))
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    assert load_serialized(path).encode("hello") == [0]
+    with pytest.raises(NotImplementedError, match="native BPE is unavailable"):
+        load_serialized(path, require_native_bpe=True)

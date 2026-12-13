@@ -374,8 +374,14 @@ def _load_fast_llama_model(proto, config, *, add_prefix_space, legacy_added=None
     return tokenizer
 
 
-def load_serialized(tokenizer_file):
-    """Load the exact tokenizer.json graph. Only its serialized pipeline is applied."""
+def load_serialized(tokenizer_file, *, require_native_bpe=False):
+    """Load the exact tokenizer.json graph using only its serialized pipeline.
+
+    Set require_native_bpe to check that the graph has native BPE encoding
+    and ByteLevel decoding paths. Graph stages such as normalization and
+    added-token matching still follow the saved pipeline. This raises
+    NotImplementedError when those native BPE paths are unavailable.
+    """
     path = Path(tokenizer_file)
     if path.name != "tokenizer.json" or not path.is_file():
         raise ValueError("Tokenicer: expected an explicit local tokenizer.json file")
@@ -383,7 +389,14 @@ def load_serialized(tokenizer_file):
     graph = json.loads(content)
     if not isinstance(graph, dict):
         raise ValueError("Tokenicer: serialized tokenizer must be an object")  # noqa: TRY004
-    return _load_serialized_graph(graph, content)
+    tokenizer = _load_serialized_graph(graph, content)
+    backend = tokenizer._backend
+    if require_native_bpe and (
+        backend._native_bpe is None
+        or (not backend._native_decode and backend._bytelevel_decoder is None)
+    ):
+        raise NotImplementedError("Tokenicer: native BPE is unavailable for this graph")
+    return tokenizer
 
 
 def _local_file(filename):
