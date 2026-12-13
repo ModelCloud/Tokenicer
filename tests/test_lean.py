@@ -381,6 +381,56 @@ def test_saved_split_advances_after_empty_match(tmp_path, behavior, pattern):
     ]
 
 
+def test_saved_sequence_splits_fold_into_native_pattern(tmp_path):
+    """DeepSeek V4 style: digit/CJK/GPT splits plus ByteLevel, non-special added token."""
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab["ab"] = len(vocab)
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    reference.normalizer = normalizers.Sequence([])
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(r"\p{N}{1,3}"), behavior="isolated"),
+            pre_tokenizers.Split(
+                Regex(r"[一-龥぀-ゟ゠-ヿ]+"), behavior="isolated"
+            ),
+            pre_tokenizers.Split(
+                Regex(
+                    r"""[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
+                ),
+                behavior="isolated",
+            ),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.add_tokens([AddedToken(" thinking", special=False)])
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    reference = Tokenizer.from_file(str(path))
+    tokenizer = load(path)
+
+    assert type(tokenizer._backend).__name__ == "Encoding"
+    texts = [
+        "",
+        "abc中文def",
+        "12345",
+        "  -",
+        "\t\t-",
+        "a\u200bb",
+        "a 中",
+        " thinkingx",
+        "x\u200b].\n",
+        "中文测试 123 abc",
+    ]
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    assert [tokenizer.encode(text, special_tokens=False) for text in texts] == expected
+    assert [tokenizer.decode(ids) for ids in expected] == [
+        reference.decode(ids) for ids in expected
+    ]
+
+
 @pytest.mark.parametrize("versioned", [False, True])
 @pytest.mark.parametrize(
     ("pattern", "text"),
