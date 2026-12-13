@@ -282,6 +282,48 @@ const uint64_t *tc_encoder_inline_decode_table(const tc_encoder *encoder,
     return encoder->dec_inline;
 }
 
+/*
+ * Cold path: sum the byte length of ids[index..count) so a caller that
+ * outgrew its buffer can grow exactly once instead of doubling.  It only runs
+ * when ``tc_encoder_decode_into`` reports -3.
+ */
+static int tc_decode_remaining(const tc_encoder *encoder, const uint32_t *ids,
+                               size_t count, size_t index, size_t *total,
+                               uint32_t *unknown_id) {
+    size_t sum = 0;
+
+    for (; index < count; index++) {
+        uint32_t token_id = ids[index];
+        if (token_id > encoder->max_id) {
+            if (unknown_id != NULL) {
+                *unknown_id = token_id;
+            }
+            return -2;
+        }
+        if (encoder->dec_inline != NULL) {
+            uint64_t entry = encoder->dec_inline[token_id];
+            if (entry == UINT64_MAX) {
+                if (unknown_id != NULL) {
+                    *unknown_id = token_id;
+                }
+                return -2;
+            }
+            sum += tc_decode_inline_size(entry);
+        } else {
+            uint64_t entry = encoder->dec64[token_id];
+            if (entry == UINT64_MAX) {
+                if (unknown_id != NULL) {
+                    *unknown_id = token_id;
+                }
+                return -2;
+            }
+            sum += (uint32_t)entry;
+        }
+    }
+    *total = sum;
+    return 0;
+}
+
 int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
                            size_t count, uint8_t *buffer, size_t capacity,
                            size_t *out_len, uint32_t *unknown_id) {
@@ -300,14 +342,26 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
     if (encoder->dec_inline != NULL) {
         for (index = 0; index < count; index++) {
             uint32_t token_id = ids[index];
+            uint64_t entry;
             if (token_id > encoder->max_id) {
                 goto unknown;
             }
-            int size = tc_decode_inline_entry(encoder->dec_inline[token_id],
-                                               encoder->dec_blob, buffer + position,
-                                               capacity - position);
+            entry = encoder->dec_inline[token_id];
+            int size = tc_decode_inline_entry(entry, encoder->dec_blob,
+                                              buffer + position,
+                                              capacity - position);
             if (size == -2) {
                 goto unknown;
+            }
+            if (size == -3) {
+                size_t rest;
+                if (tc_decode_remaining(encoder, ids, count, index + 1, &rest,
+                                        unknown_id) != 0) {
+                    return -2;
+                }
+                /* Exact total so the caller can grow once, not twice. */
+                *out_len = position + tc_decode_inline_size(entry) + rest;
+                return -3;
             }
             if (size < 0) {
                 return size;
@@ -337,6 +391,13 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
                 continue;
             }
             if (length > capacity - position) {
+                size_t rest;
+                if (tc_decode_remaining(encoder, ids, count, index + 1, &rest,
+                                        unknown_id) != 0) {
+                    return -2;
+                }
+                /* Exact total so the caller can grow once, not twice. */
+                *out_len = position + length + rest;
                 return -3;
             }
             memcpy(buffer + position, encoder->dec_blob + offset, length);
@@ -367,13 +428,13 @@ int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
     *out = NULL;
     *out_len = 0;
     /*
-     * Most byte-level BPE tokens are 1-4 bytes.  Start from a 4-bytes-per-token
-     * estimate and grow only when a token is longer.
+     * Byte-level BPE averages under three bytes per token, so start there and
+     * grow to the exact length reported by ``tc_encoder_decode_into``.
      */
-    if (count > (SIZE_MAX - 16) / 4) {
+    if (count > (SIZE_MAX - 16) / TC_DECODE_BYTES_PER_TOKEN) {
         return -1;
     }
-    capacity = count * 4 + 16;
+    capacity = count * TC_DECODE_BYTES_PER_TOKEN + 16;
     buffer = (uint8_t *)malloc(capacity);
     if (buffer == NULL) {
         return -1;
@@ -384,18 +445,19 @@ int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
         if (result != -3) {
             break;
         }
-        if (capacity > (SIZE_MAX - 16) / 2) {
+        /* ``length`` is the exact total on -3, so one grow suffices. */
+        if (length <= capacity || length == SIZE_MAX) {
             free(buffer);
             return -1;
         }
         {
-            uint8_t *grown = (uint8_t *)realloc(buffer, capacity * 2);
+            uint8_t *grown = (uint8_t *)realloc(buffer, length);
             if (grown == NULL) {
                 free(buffer);
                 return -1;
             }
             buffer = grown;
-            capacity *= 2;
+            capacity = length;
         }
     }
     if (result != 0) {

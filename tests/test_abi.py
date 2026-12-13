@@ -215,15 +215,19 @@ _PROBE = textwrap.dedent(
                 if (rc != -3) {
                     break;
                 }
+                /* The ABI reports the exact byte length on -3, so grow once. */
+                if (length <= decode_capacity) {
+                    rc = -1;
+                    break;
+                }
                 {
-                    size_t next = decode_capacity ? decode_capacity * 2 : 64;
-                    uint8_t *grown = (uint8_t *)realloc(decode_buffer, next);
+                    uint8_t *grown = (uint8_t *)realloc(decode_buffer, length);
                     if (grown == NULL) {
                         rc = -1;
                         break;
                     }
                     decode_buffer = grown;
-                    decode_capacity = next;
+                    decode_capacity = length;
                 }
             }
             if (rc != 0) {
@@ -1247,7 +1251,7 @@ def test_abi_header_and_module_versions_match():
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 3
+    assert version == native(EngineConfig()).abi_version() == 4
     assert len(present) == 16
     assert all(present), present
 

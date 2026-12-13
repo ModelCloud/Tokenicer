@@ -1697,6 +1697,103 @@ def test_native_decode_falls_back_for_special_tokens():
     assert encoding.decode([ord("a"), 1000, ord("b")]) == "a<|end|>b"
 
 
+def _decode_ranks() -> dict[bytes, int]:
+    ranks = {bytes([value]): value for value in range(256)}
+    ranks[b"ab"] = 256
+    ranks[b"abc"] = 257
+    # Longer than four bytes exercises the exact-size grow path.
+    ranks[b"abcdefgh"] = 258
+    return ranks
+
+
+def test_native_decode_spans_chunk_boundaries():
+    """Ids are parsed in bounded chunks, so counts around 64k must still join."""
+    encoding = Encoding(
+        "chunked",
+        pat_str=r"(?s).+",
+        mergeable_ranks=_decode_ranks(),
+        special_tokens={},
+    )
+    mixed = [0, 256, 257, 258, ord("z")]
+    for count in (0, 1, 2, 65_535, 65_536, 65_537, 131_073):
+        ids = [mixed[index % len(mixed)] for index in range(count)]
+        expected = b"".join(
+            encoding.decode_single_token_bytes(token) for token in ids
+        )
+        assert encoding.decode_bytes(ids) == expected
+    # A vocabulary of long tokens grows to the exact length, not four times it.
+    ids = [258] * 100_000
+    assert encoding.decode_bytes(ids) == b"abcdefgh" * 100_000
+
+
+def test_native_decode_peak_memory_is_bounded():
+    """Decode scratch starts at three bytes per token, below the old five."""
+    import ctypes
+    import gc
+    import threading
+
+    class MallInfo2(ctypes.Structure):
+        _fields_ = [
+            (name, ctypes.c_size_t)
+            for name in (
+                "arena",
+                "ordblks",
+                "smblks",
+                "hblks",
+                "hblkhd",
+                "usmblks",
+                "fsmblks",
+                "uordblks",
+                "fordblks",
+                "keepcost",
+            )
+        ]
+
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        libc.mallinfo2.restype = MallInfo2
+    except (OSError, AttributeError):
+        pytest.skip("mallinfo2 is not available on this platform")
+
+    def heap() -> int:
+        info = libc.mallinfo2()
+        return info.uordblks + info.hblkhd
+
+    encoding = Encoding(
+        "bounded",
+        pat_str=r"(?s).+",
+        mergeable_ranks=_decode_ranks(),
+        special_tokens={},
+    )
+    encoding.decode_bytes([0])  # warm the thread-local scratch
+    count = 1_000_000
+    ids = [0] * count
+    before = heap()
+    peak = before
+    stop = threading.Event()
+
+    def sample() -> None:
+        nonlocal peak
+        while not stop.is_set():
+            peak = max(peak, heap())
+
+    sampler = threading.Thread(target=sample, daemon=True)
+    sampler.start()
+    output = encoding.decode_bytes(ids)
+    stop.set()
+    sampler.join()
+    del output
+    gc.collect()
+    retained = heap() - before
+    # CPython 3.13 and 3.14 decode compact lists without materializing ids, so
+    # the peak is the three-byte scratch. Older builds also copy four bytes of
+    # ids per token before decoding.
+    inline = (3, 13) <= sys.version_info[:2] < (3, 15)
+    bound = count * (4 if inline else 8)
+    assert peak - before <= bound, peak - before
+    assert retained <= (1 << 20), retained
+
+
 QWEN_PATTERN = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
     r" ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"

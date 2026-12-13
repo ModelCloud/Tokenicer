@@ -2,6 +2,13 @@
 
 ## 0.1.4
 
+- Cut peak native decode scratch from five bytes per token to three, resuming
+  from the token that did not fit instead of restarting the row, and grow to
+  the exact length reported by the decoder. Peak decode memory drops by about
+  40% on one-byte tokens and 26% on natural-language text, with unchanged
+  single-pass throughput. `decode` now reports the exact required `*out_len`
+  on a `-3` short buffer (ABI version 4).
+
 - Fuse ordinary BPE token ID reads with byte reconstruction for compact integer lists and tuples on little-endian CPython 3.13 and 3.14.
 
 - Speed up native BPE decode with fixed-width copies for tokens up to eight bytes.

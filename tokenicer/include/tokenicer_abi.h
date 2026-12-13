@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 3
+#define TOKENICER_ABI_VERSION 4
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
 #ifdef __cplusplus
@@ -166,7 +166,8 @@ typedef struct {
      *
      * Returns 0 and sets ``*out_len``; -1 on invalid arguments; -2 when an id
      * is not in the mergeable vocabulary; -3 when ``capacity`` is too small,
-     * in which case the caller grows the buffer and retries.
+     * in which case ``*out_len`` is the exact required size and the caller
+     * grows the buffer once and retries.
      */
     int (*decode)(const tokenicer_encoder *encoder, const uint32_t *ids,
                   size_t count, uint8_t *buffer, size_t capacity,
