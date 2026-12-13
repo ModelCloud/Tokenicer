@@ -390,8 +390,10 @@ def load_serialized(tokenizer_file, *, require_native_bpe=False):
     if not isinstance(graph, dict):
         raise ValueError("Tokenicer: serialized tokenizer must be an object")  # noqa: TRY004
     tokenizer = _load_serialized_graph(graph, content)
+    backend = tokenizer._backend
     if require_native_bpe and (
-        tokenizer._backend._native_bpe is None or not tokenizer._backend._native_decode
+        backend._native_bpe is None
+        or (not backend._native_decode and backend._bytelevel_decoder is None)
     ):
         raise NotImplementedError("Tokenicer: native BPE is unavailable for this graph")
     return tokenizer
