@@ -3,6 +3,7 @@
 
 import json
 import pickle
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -61,3 +62,20 @@ def test_ctrl_only_loads_the_declared_tokenizer(tmp_path, config):
     _checkpoint(tmp_path, config)
     with pytest.raises(ValueError, match="not a checkpoint"):
         load(tmp_path)
+
+
+def test_native_ctrl_is_shareable_across_threads(tmp_path):
+    _checkpoint(tmp_path, {})
+    tokenizer = load(tmp_path)
+    if tokenizer._backend._native is None:
+        pytest.skip("native engine unavailable")
+    text = "xabc abc ab é a\n<unk> 🦊"
+    reference_ids = [8, 10, 4, 1, 7, 5, 1, 9, 0, 0]
+
+    def round_trip(_index):
+        return tokenizer.decode(tokenizer.encode(text))
+
+    reference = tokenizer.decode(reference_ids)
+    assert tokenizer.encode(text) == reference_ids
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert list(pool.map(round_trip, range(64))) == [reference] * 64

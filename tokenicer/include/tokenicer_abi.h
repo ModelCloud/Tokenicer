@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 5
+#define TOKENICER_ABI_VERSION 6
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
 #ifdef __cplusplus
@@ -33,6 +33,26 @@ extern "C" {
 #endif
 
 typedef struct tokenicer_encoder tokenicer_encoder;
+
+typedef struct tokenicer_pair_bpe tokenicer_pair_bpe;
+
+/*
+ * ABI v6 UTF-8 pair BPE configuration.
+ * character_symbols contains character_count ascending triples of Unicode
+ * scalar, interior symbol, and final symbol. A missing character takes symbol
+ * 0. output_ids has symbol_count pairs of interior and final token IDs, indexed
+ * by symbol. Symbol 0's two token IDs are the unknown token.
+ */
+typedef struct {
+    size_t struct_size;
+    const char *pattern;
+    size_t pattern_length;
+    const uint32_t *character_symbols;
+    uint32_t character_count;
+    const uint32_t *output_ids;
+    uint32_t symbol_count;
+} tokenicer_pair_bpe_text_spec;
+
 
 /* Caller-owned growable id buffer.  Free with ``buffer_free``. */
 typedef struct {
@@ -302,6 +322,37 @@ typedef struct {
     int (*saved_unigram_encode)(const tokenicer_saved_unigram *model,
                                const uint8_t *piece, size_t length,
                                tokenicer_buffer *out);
+
+    /*
+     * ABI v6: build an immutable pair-ranked BPE table. The rank-order array
+     * has count triples of left, right, and result symbol IDs. Duplicate
+     * pairs are invalid. The input is copied. Returns NULL if invalid or
+     * allocation fails. Supply text_spec to also support UTF-8 encoding. The
+     * table copies the spec buffers and compiles its pre-tokenization pattern.
+     */
+    tokenicer_pair_bpe *(*pair_bpe_create)(
+        const uint32_t *merges, uint32_t count,
+        const tokenicer_pair_bpe_text_spec *text_spec);
+    void (*pair_bpe_destroy)(tokenicer_pair_bpe *table);
+
+    /*
+     * ABI v6: segment one pre-tokenized symbol sequence in place. The best
+     * pair merges at all non-overlapping locations from left to right before
+     * selecting the next pair. Returns 0 and sets *out_count, or -1 for
+     * invalid arguments or allocation failure, leaving the output unchanged.
+     */
+    int (*pair_bpe_segment)(const tokenicer_pair_bpe *table, uint32_t *symbols,
+                            size_t count, size_t *out_count);
+
+    /*
+     * ABI v6: split UTF-8 text into words, segment the corresponding symbols,
+     * and append final/interior token IDs to out. Returns 0, -1 for invalid
+     * arguments or allocation failure, and -2 for invalid UTF-8. On failure
+     * out is unchanged.
+     */
+    int (*pair_bpe_encode)(
+        const tokenicer_pair_bpe *table, const uint8_t *text, size_t length,
+        tokenicer_buffer *out);
 } TokenicerApi;
 
 #ifdef __cplusplus

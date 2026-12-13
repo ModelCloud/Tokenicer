@@ -32,6 +32,7 @@
 #include "tc_regex.h"
 #include "tc_abi.h"
 #include "tc_sp_python.h"
+#include "tc_pair_python.h"
 #include "pypcre_abi.h"
 
 /* The module and the published C ABI share one version number. */
@@ -1502,7 +1503,7 @@ static int module_exec(PyObject *module) {
         Py_DECREF(&TcEncoderType);
         return -1;
    }
-    if (tc_sp_register(module) < 0) {
+    if (tc_sp_register(module) < 0 || tc_pair_register(module) < 0) {
         return -1;
     }
     {

@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "tokenicer_abi.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -71,6 +73,15 @@ size_t tc_bpe_max_span(const tc_bpe *table);
 
 /* Immutable token-byte storage; valid for the lifetime of the table. */
 const uint8_t *tc_bpe_blob(const tc_bpe *table);
+
+tokenicer_pair_bpe *tc_pair_bpe_create(
+    const uint32_t *merges, uint32_t count,
+    const tokenicer_pair_bpe_text_spec *text_spec);
+void tc_pair_bpe_destroy(tokenicer_pair_bpe *table);
+int tc_pair_bpe_segment(const tokenicer_pair_bpe *table, uint32_t *symbols,
+                        size_t count, size_t *out_count);
+int tc_pair_bpe_encode(const tokenicer_pair_bpe *table, const uint8_t *text,
+                       size_t length, tokenicer_buffer *out);
 
 #ifdef __cplusplus
 }

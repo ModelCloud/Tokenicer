@@ -213,6 +213,15 @@ double-precision scores in token ID order to `saved_unigram_create` and
 segment normalized UTF-8 pieces with `saved_unigram_encode`.
 Free the immutable model with `saved_unigram_destroy`.
 
+ABI v6 adds `pair_bpe_create`, `pair_bpe_destroy`, `pair_bpe_segment`, and
+`pair_bpe_encode`. The table copies rank-ordered triples of left, right, and
+result symbol IDs. The lowest-ranked pair merges at every non-overlapping
+position before the next pair is selected. With
+`tokenicer_pair_bpe_text_spec`, the same handle also splits UTF-8 input and
+maps each interior or final symbol to its configured output ID. The handle
+is immutable and supports concurrent encoding. Free appended output with
+`buffer_free`.
+
 ## Fuzzing
 
 `tests/fuzz/fuzz_encoder.c` is a libFuzzer harness over the same table. See

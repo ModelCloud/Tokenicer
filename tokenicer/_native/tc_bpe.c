@@ -10,6 +10,9 @@
  */
 
 #include "tc_bpe.h"
+#include "tc_encoder.h"
+#include "tc_regex.h"
+#include "tc_unicode.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -635,4 +638,359 @@ int tc_bpe_encode_trivial(const tc_bpe *table, const uint8_t *piece,
         return 1;
     }
     return 0;
+}
+
+struct tokenicer_pair_bpe {
+    uint32_t *merges;
+    uint32_t *slots;
+    size_t mask;
+    tc_regex *regex;
+    uint32_t ascii[128][2];
+    uint32_t *character_symbols;
+    uint32_t character_count;
+    uint32_t *output_ids;
+};
+
+static size_t tc_pair_slot(const tokenicer_pair_bpe *table, uint32_t left,
+                           uint32_t right) {
+    uint64_t key = ((uint64_t)left << 32) | right;
+    size_t slot;
+    key ^= key >> 33;
+    key *= UINT64_C(0xff51afd7ed558ccd);
+    key ^= key >> 33;
+    key *= UINT64_C(0xc4ceb9fe1a85ec53);
+    key ^= key >> 33;
+    slot = (size_t)key & table->mask;
+    while (table->slots[slot]) {
+        const uint32_t *pair = &table->merges[3 * (size_t)(table->slots[slot] - 1)];
+        if (pair[0] == left && pair[1] == right) {
+            break;
+        }
+        slot = (slot + 1) & table->mask;
+    }
+    return slot;
+}
+
+void tc_pair_bpe_destroy(tokenicer_pair_bpe *table) {
+    if (table != NULL) {
+        free(table->merges);
+        free(table->slots);
+        tc_regex_free(table->regex);
+        free(table->character_symbols);
+        free(table->output_ids);
+        free(table);
+    }
+}
+
+static int tc_pair_bpe_text_init(tokenicer_pair_bpe *table,
+                                 const tokenicer_pair_bpe_text_spec *spec) {
+    uint32_t i;
+    uint32_t previous = 0;
+    if (spec->struct_size < sizeof(*spec) || spec->pattern == NULL ||
+        spec->symbol_count == 0 || spec->output_ids == NULL ||
+        (spec->character_count && spec->character_symbols == NULL) ||
+        spec->character_count > 0x110000 ||
+        (size_t)spec->symbol_count > SIZE_MAX / (2 * sizeof(uint32_t))) {
+        return -1;
+    }
+    for (i = 0; i < spec->character_count; i++) {
+        const uint32_t *entry = &spec->character_symbols[3 * (size_t)i];
+        if ((i && entry[0] <= previous) || entry[0] > 0x10ffff ||
+            (entry[0] >= 0xd800 && entry[0] <= 0xdfff) ||
+            entry[1] >= spec->symbol_count || entry[2] >= spec->symbol_count) {
+            return -1;
+        }
+        if (entry[0] < 128) {
+            table->ascii[entry[0]][0] = entry[1];
+            table->ascii[entry[0]][1] = entry[2];
+        }
+        previous = entry[0];
+    }
+    table->character_count = spec->character_count;
+    if (spec->character_count) {
+        size_t size = 3 * (size_t)spec->character_count * sizeof(uint32_t);
+        table->character_symbols = malloc(size);
+        if (table->character_symbols == NULL) {
+            return -1;
+        }
+        memcpy(table->character_symbols, spec->character_symbols, size);
+    }
+    {
+        size_t size = 2 * (size_t)spec->symbol_count * sizeof(uint32_t);
+        table->output_ids = malloc(size);
+        if (table->output_ids == NULL) {
+            return -1;
+        }
+        memcpy(table->output_ids, spec->output_ids, size);
+    }
+    table->regex = tc_regex_create(spec->pattern, spec->pattern_length, NULL, 0);
+    return table->regex == NULL ? -1 : 0;
+}
+
+tokenicer_pair_bpe *tc_pair_bpe_create(
+    const uint32_t *merges, uint32_t count,
+    const tokenicer_pair_bpe_text_spec *text_spec) {
+    tokenicer_pair_bpe *table;
+    size_t capacity = 1;
+    uint32_t rank;
+
+    if (count && (merges == NULL || (size_t)count > SIZE_MAX / (3 * sizeof(uint32_t)))) {
+        return NULL;
+    }
+    while (capacity / 2 < count) {
+        capacity *= 2;
+    }
+    table = calloc(1, sizeof(*table));
+    if (table == NULL) {
+        return NULL;
+    }
+    table->slots = calloc(capacity, sizeof(*table->slots));
+    table->mask = capacity - 1;
+    if (count) {
+        table->merges = malloc(3 * (size_t)count * sizeof(*table->merges));
+    }
+    if (table->slots == NULL || (count && table->merges == NULL)) {
+        tc_pair_bpe_destroy(table);
+        return NULL;
+    }
+    if (count) {
+        memcpy(table->merges, merges, 3 * (size_t)count * sizeof(*merges));
+    }
+    for (rank = 0; rank < count; rank++) {
+        const uint32_t *pair = &table->merges[3 * (size_t)rank];
+        size_t slot = tc_pair_slot(table, pair[0], pair[1]);
+        if (table->slots[slot] != 0 ||
+            (text_spec != NULL && (text_spec->struct_size < sizeof(*text_spec) ||
+             pair[0] >= text_spec->symbol_count || pair[1] >= text_spec->symbol_count ||
+             pair[2] >= text_spec->symbol_count))) {
+            tc_pair_bpe_destroy(table);
+            return NULL;
+        }
+        table->slots[slot] = rank + 1;
+    }
+    if (text_spec != NULL && tc_pair_bpe_text_init(table, text_spec) != 0) {
+        tc_pair_bpe_destroy(table);
+        return NULL;
+    }
+    return table;
+}
+
+static void tc_pair_schedule(const tokenicer_pair_bpe *table, tc_heap *heap,
+                             tc_node *nodes, int32_t index) {
+    tc_node *left;
+    size_t slot;
+    if (index == TC_NO_NODE) {
+        return;
+    }
+    left = &nodes[index];
+    if (left->next == TC_NO_NODE) {
+        return;
+    }
+    slot = tc_pair_slot(table, left->index, nodes[left->next].index);
+    if (table->slots[slot] != 0) {
+        tc_heap_push(heap, table->slots[slot] - 1, index, left->version);
+    }
+}
+
+int tc_pair_bpe_segment(const tokenicer_pair_bpe *table, uint32_t *symbols,
+                        size_t count, size_t *out_count) {
+    tc_node stack_nodes[64];
+    int32_t stack_changed[64];
+    tc_heap_entry stack_entries[3 * 64];
+    tc_node *nodes = stack_nodes;
+    int32_t *changed = stack_changed;
+    tc_heap_entry *entries = stack_entries;
+    tc_heap heap;
+    size_t i;
+    size_t written = 0;
+    int32_t cursor;
+
+    if (table == NULL || out_count == NULL || (count && symbols == NULL) ||
+        count > INT32_MAX || count > SIZE_MAX / (3 * sizeof(*entries)) ||
+        count > SIZE_MAX / sizeof(*nodes)) {
+        return -1;
+    }
+    if (count < 2 || table->merges == NULL) {
+        *out_count = count;
+        return 0;
+    }
+    if (count > 64) {
+        nodes = malloc(count * sizeof(*nodes));
+        changed = malloc(count * sizeof(*changed));
+        entries = malloc(3 * count * sizeof(*entries));
+        if (nodes == NULL || changed == NULL || entries == NULL) {
+            free(nodes);
+            free(changed);
+            free(entries);
+            return -1;
+        }
+    }
+    for (i = 0; i < count; i++) {
+        nodes[i].prev = i ? (int32_t)(i - 1) : TC_NO_NODE;
+        nodes[i].next = i + 1 < count ? (int32_t)(i + 1) : TC_NO_NODE;
+        nodes[i].index = symbols[i];
+        nodes[i].version = 0;
+    }
+    heap = (tc_heap){entries, 0, 3 * count};
+    for (i = 0; i + 1 < count; i++) {
+        tc_pair_schedule(table, &heap, nodes, (int32_t)i);
+    }
+    while (heap.size) {
+        const uint32_t rank = heap.items[0].rank;
+        const uint32_t *pair = &table->merges[3 * (size_t)rank];
+        size_t changed_count = 0;
+        /*
+         * Merge every existing occurrence of this pair left-to-right before
+         * scheduling any new pairs, even if a new pair has a better rank.
+         */
+        do {
+            tc_heap_entry entry = tc_heap_pop(&heap);
+            tc_node *left = &nodes[entry.node];
+            tc_node *right;
+            if (entry.version != left->version || left->next == TC_NO_NODE ||
+                left->index != pair[0] || nodes[left->next].index != pair[1]) {
+                continue;
+            }
+            right = &nodes[left->next];
+            left->index = pair[2];
+            left->version++;
+            right->version++;
+            left->next = right->next;
+            if (left->next != TC_NO_NODE) {
+                nodes[left->next].prev = entry.node;
+            }
+            right->next = TC_NO_NODE;
+            if (left->prev != TC_NO_NODE) {
+                nodes[left->prev].version++;
+            }
+            changed[changed_count++] = entry.node;
+        } while (heap.size && heap.items[0].rank == rank);
+        for (i = 0; i < changed_count; i++) {
+            cursor = changed[i];
+            if (i == 0 || nodes[changed[i - 1]].next != cursor) {
+                tc_pair_schedule(table, &heap, nodes, nodes[cursor].prev);
+            }
+            tc_pair_schedule(table, &heap, nodes, cursor);
+        }
+    }
+    for (cursor = 0; cursor != TC_NO_NODE; cursor = nodes[cursor].next) {
+        symbols[written++] = nodes[cursor].index;
+    }
+    if (nodes != stack_nodes) {
+        free(nodes);
+        free(changed);
+        free(entries);
+    }
+    *out_count = written;
+    return 0;
+}
+
+static uint32_t tc_pair_character(const tokenicer_pair_bpe *table,
+                                 uint32_t scalar, int final) {
+    uint32_t left = 0;
+    uint32_t right = table->character_count;
+    if (scalar < 128) {
+        return table->ascii[scalar][final];
+    }
+    while (left < right) {
+        uint32_t center = left + (right - left) / 2;
+        const uint32_t *entry = table->character_symbols + (size_t)center * 3;
+        if (entry[0] == scalar) {
+            return entry[1 + final];
+        }
+        if (entry[0] < scalar) {
+            left = center + 1;
+        } else {
+            right = center;
+        }
+    }
+    return 0;
+}
+
+typedef struct {
+    const tokenicer_pair_bpe *table;
+    const uint8_t *text;
+    tc_buffer pending;
+    int status;
+} tc_pair_encode_context;
+
+static int tc_pair_encode_match(void *opaque, size_t start, size_t end) {
+    tc_pair_encode_context *context = opaque;
+    const tokenicer_pair_bpe *table = context->table;
+    tc_buffer *pending = &context->pending;
+    size_t bound = end - start;
+    size_t count = 0;
+    size_t pos = start;
+    size_t i;
+    uint32_t *symbols;
+
+    if (bound > SIZE_MAX - pending->length ||
+        tc_buffer_reserve(pending, pending->length + bound) != 0) {
+        return context->status = -1;
+    }
+    symbols = pending->ids + pending->length;
+    while (pos < end) {
+        uint32_t scalar;
+        size_t next;
+        if (tc_unicode_read_utf8(context->text, end, pos, &scalar, &next) != 0) {
+            return context->status = -2;
+        }
+        symbols[count++] = tc_pair_character(table, scalar, next == end);
+        pos = next;
+    }
+    if (tc_pair_bpe_segment(table, symbols, count, &count) != 0) {
+        return context->status = -1;
+    }
+    for (i = 0; i < count; i++) {
+        symbols[i] = table->output_ids[2 * (size_t)symbols[i] + (i + 1 == count)];
+    }
+    pending->length += count;
+    return 0;
+}
+
+int tc_pair_bpe_encode(const tokenicer_pair_bpe *table, const uint8_t *text,
+                       size_t length, tokenicer_buffer *out) {
+    int status;
+    tc_pair_encode_context context = {table, text, {0}, 0};
+    tc_buffer destination;
+
+    if (table == NULL || table->regex == NULL || out == NULL ||
+        (length && text == NULL) || out->length > out->capacity ||
+        (out->capacity != 0 && out->ids == NULL) ||
+        out->capacity > SIZE_MAX / sizeof(*out->ids) ||
+        length > SIZE_MAX - out->length) {
+        return -1;
+    }
+    if (length == 0) {
+        return 0;
+    }
+    if (tc_regex_abi_version() < 3 && tc_utf8_invalid_index(text, length) != SIZE_MAX) {
+        return -2;
+    }
+    status = tc_regex_for_each(table->regex, text, length, tc_pair_encode_match,
+                               &context);
+    if (status != 0 || context.status != 0) {
+        tc_buffer_free(&context.pending);
+        if (context.status != 0) {
+            return context.status;
+        }
+        return tc_utf8_invalid_index(text, length) != SIZE_MAX ? -2 : -1;
+    }
+    if (out->length == 0 && out->capacity == 0 && out->ids == NULL) {
+        out->ids = context.pending.ids;
+        out->length = context.pending.length;
+        out->capacity = context.pending.capacity;
+        return 0;
+    }
+    destination = (tc_buffer){out->ids, out->length, out->capacity};
+    status = tc_buffer_reserve(&destination, out->length + context.pending.length);
+    if (status == 0 && context.pending.length) {
+        memcpy(destination.ids + out->length, context.pending.ids,
+               context.pending.length * sizeof(*out->ids));
+        out->ids = destination.ids;
+        out->capacity = destination.capacity;
+        out->length += context.pending.length;
+    }
+    tc_buffer_free(&context.pending);
+    return status;
 }

@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "tc_abi.h"
+#include "tc_bpe.h"
 #include "tc_encoder.h"
 #include "tc_parallel.h"
 #include "tc_sentencepiece.h"
@@ -658,6 +659,10 @@ static const TokenicerApi tc_abi = {
     tc_abi_saved_unigram_create,
     tc_abi_saved_unigram_destroy,
     tc_abi_saved_unigram_encode,
+    tc_pair_bpe_create,
+    tc_pair_bpe_destroy,
+    tc_pair_bpe_segment,
+    tc_pair_bpe_encode,
 };
 
 const TokenicerApi *tc_abi_table(void) {

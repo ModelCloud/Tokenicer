@@ -204,6 +204,16 @@ static inline int tc_utf8(const uint8_t *text, size_t length, size_t index,
     return -1;
 }
 
+int tc_unicode_read_utf8(const uint8_t *text, size_t length, size_t index,
+                         uint32_t *cp, size_t *next) {
+    if (text[index] < 0x80) {
+        *cp = text[index];
+        *next = index + 1;
+        return 0;
+    }
+    return tc_utf8(text, length, index, cp, next);
+}
+
 int tc_unicode_classify_utf8(tc_unicode_classifier *classifier, const uint8_t *text,
                              size_t length, size_t index, uint32_t *cp, size_t *next) {
     if (tc_utf8(text, length, index, cp, next) != 0) {

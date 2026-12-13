@@ -102,7 +102,9 @@ ID iterators, including on model-only SentencePiece checkpoints.
 - `vocab.json` and `merges.txt`: legacy Salesforce CTRL checkpoints declared
   by `model_type: "ctrl"` or `tokenizer_class: "CTRLTokenizer"`. The loader
   preserves ranked symbol pairs, word-final merge markers, continuation
-  markers, and the original newline and unknown-token handling.
+  markers, and the original newline and unknown-token handling. The native
+  engine matches, segments, and maps ordinary words in one call and decodes
+  through the native byte reconstruction table when available.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /
   `add_eos_token`.
 

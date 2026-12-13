@@ -31,6 +31,7 @@ _SOURCES = (
     "tc_encoder.c",
     "tc_sentencepiece.c",
     "tc_sp_python.c",
+    "tc_pair_python.c",
     "tokenicer_native.c",
 )
 
