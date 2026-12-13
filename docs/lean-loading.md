@@ -241,6 +241,9 @@ current messages, configuration, and keyword arguments.
   leaves empty segments empty, and regex replacement text is literal.
   When a saved ByteLevel graph qualifies for native BPE, the loader validates
   and builds the native table before constructing any Python merge table.
+  The validation replays each ranked token spelling and checks that its final
+  pair agrees with the saved graph, using the same left-to-right ordering as
+  the Python encoder for equally ranked merges.
   Graphs that need pair-specific or unsupported merge rules use the saved
   interpreter.
   Versioned regex Replace and empty-literal Replace normalizers use the

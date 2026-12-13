@@ -629,35 +629,25 @@ def _byte_pair_merge_small(piece: bytes, ranks: dict[bytes, int], minimum_parts=
     size = len(piece)
     missing = _MAX_RANK
     offsets = list(range(size + 1))
-    priorities = [missing] * size
-    for i in range(size - 1):
-        priorities[i] = ranks.get(piece[i:i + 2], missing)
-    priorities[size - 1] = missing
+    priorities = [ranks.get(piece[i:i + 2], missing) for i in range(size - 1)]
+    priorities.append(missing)
 
-    count = size
-    while count > minimum_parts:
-        lowest = missing
-        best = -1
-        for i in range(count - 1):
-            priority = priorities[i]
-            if priority < lowest:
-                lowest = priority
-                best = i
-        if best < 0:
+    while len(priorities) > minimum_parts:
+        lowest = min(priorities)
+        if lowest == missing:
             break
+        best = priorities.index(lowest)  # Ties go to the leftmost pair.
+        count = len(priorities)
         # Only the pairs immediately beside the removed boundary change.
         for neighbor in range(max(0, best - 1), best + 1):
             if neighbor + 3 <= count:
                 priorities[neighbor] = ranks.get(piece[offsets[neighbor]:offsets[neighbor + 3]], missing)
             else:
                 priorities[neighbor] = missing
-        for i in range(best + 1, count - 1):
-            priorities[i] = priorities[i + 1]
-        for i in range(best + 1, count):
-            offsets[i] = offsets[i + 1]
-        count -= 1
+        priorities.pop(best + 1)
+        offsets.pop(best + 1)
     emitted = ranks if output_ids is None else output_ids
-    return [emitted[piece[offsets[i]:offsets[i + 1]]] for i in range(count)]
+    return [emitted[piece[offsets[i]:offsets[i + 1]]] for i in range(len(priorities))]
 
 
 def _byte_pair_merge_large(piece: bytes, ranks: dict[bytes, int], output_ids=None) -> list[int]:
