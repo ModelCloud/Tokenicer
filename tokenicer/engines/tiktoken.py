@@ -645,6 +645,15 @@ class Encoding:
             self._encode_ordinary_range(text, 0, len(text), output)
             return output
 
+    def encode_ordinary_aligned(self, text: str) -> list[tuple[int, int, int, int]]:
+        """Encode to (ID, byte start, byte end, piece index) rows."""
+        encode = getattr(self._native_encoder, "encode_aligned", None)
+        if self._split_gaps or encode is None:
+            raise NotImplementedError(
+                "Tokenicer: aligned encoding requires native regex pre-tokenization"
+            )
+        return encode(text)
+
     def _encode_ordinary_chunked(
         self, text: str, threads: int
     ) -> list[int] | None:

@@ -409,6 +409,49 @@ static PyObject *TcEncoder_encode_ordinary(TcEncoderObject *self,
     return list;
 }
 
+static PyObject *TcEncoder_encode_aligned(TcEncoderObject *self, PyObject *row) {
+    Py_ssize_t length;
+    if (!PyUnicode_Check(row)) {
+        PyErr_SetString(PyExc_TypeError, "text must be str");
+        return NULL;
+    }
+    if (self->encoder == NULL) {
+        PyErr_SetString(PyExc_RuntimeError, "encoder is not initialized");
+        return NULL;
+    }
+    const char *text = PyUnicode_AsUTF8AndSize(row, &length);
+    if (text == NULL) {
+        return NULL;
+    }
+    tokenicer_alignment alignment;
+    int result;
+    Py_BEGIN_ALLOW_THREADS
+    result = tc_encode_aligned(self->encoder, (const uint8_t *)text,
+                                (size_t)length, &alignment);
+    Py_END_ALLOW_THREADS
+    if (result != 0) {
+        return tc_error_from_code(result);
+    }
+    /* At most one token is emitted per input byte. */
+    PyObject *list = PyList_New((Py_ssize_t)alignment.count);
+    if (list != NULL) {
+        for (size_t index = 0; index < alignment.count; index++) {
+            tokenicer_aligned_token token = alignment.tokens[index];
+            PyObject *item = Py_BuildValue("(Innn)", (unsigned int)token.id,
+                                            (Py_ssize_t)token.start,
+                                            (Py_ssize_t)token.end,
+                                            (Py_ssize_t)token.piece_index);
+            if (item == NULL) {
+                Py_CLEAR(list);
+                break;
+            }
+            PyList_SET_ITEM(list, (Py_ssize_t)index, item);
+        }
+    }
+    tc_alignment_free(&alignment);
+    return list;
+}
+
 static PyObject *TcEncoder_encode_single_piece(TcEncoderObject *self,
                                                PyObject *args) {
     Py_buffer piece_view;
@@ -1453,6 +1496,8 @@ static PyMethodDef TcEncoder_methods[] = {
      "Encode ordinary text, treating special-token spellings as text."},
     {"encode_wordpieces", (PyCFunction)TcEncoder_encode_wordpieces, METH_VARARGS,
      "Greedily segment pre-tokenized WordPiece words."},
+    {"encode_aligned", (PyCFunction)TcEncoder_encode_aligned, METH_O,
+     "Encode ordinary text as (id, byte start, byte end, piece index) rows."},
     {"encode_single_piece", (PyCFunction)TcEncoder_encode_single_piece,
      METH_VARARGS, "Merge one already-split UTF-8 piece."},
     {"encode_batch", (PyCFunction)TcEncoder_encode_batch, METH_VARARGS,

@@ -645,6 +645,12 @@ static int tc_abi_saved_unigram_encode(const tokenicer_saved_unigram *model,
     return result;
 }
 
+static int tc_abi_encode_aligned(const tokenicer_encoder *encoder,
+                                 const uint8_t *text, size_t length,
+                                 tokenicer_alignment *out) {
+    return tc_encode_aligned((const tc_encoder *)encoder, text, length, out);
+}
+
 /*
  * The table is immutable and lives for the lifetime of the shared object.
  * Keeping it out of the module state means a consumer can cache the pointer
@@ -677,6 +683,8 @@ static const TokenicerApi tc_abi = {
     tc_pair_bpe_segment,
     tc_pair_bpe_encode,
     tc_abi_create_exact,
+    tc_abi_encode_aligned,
+    tc_alignment_free,
 };
 
 const TokenicerApi *tc_abi_table(void) {

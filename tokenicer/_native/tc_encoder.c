@@ -795,6 +795,129 @@ int tc_encode_ordinary_growing(const tc_encoder *encoder, const uint8_t *text,
     return tc_encode_ordinary_impl(encoder, text, length, out, 1);
 }
 
+typedef struct {
+    tc_encode_context encode;
+    tokenicer_alignment alignment;
+    size_t capacity;
+    size_t piece_index;
+    size_t length;
+} tc_alignment_context;
+
+static int tc_record_aligned_piece(void *raw, size_t start, size_t end) {
+    tc_alignment_context *context = raw;
+    tc_encode_context *encode = &context->encode;
+    const tc_encoder *encoder = encode->encoder;
+    tc_buffer *ids = encode->out;
+    if (end <= start) {
+        return 0;
+    }
+    if (end > context->length) {
+        encode->error = -1;
+        return 1;
+    }
+    ids->length = 0;
+    if (encoder->has_exact_only
+            ? tc_encode_exact_piece(encode, start, end)
+            : tc_encode_piece(encode, start, end)) {
+        return 1;
+    }
+
+    const size_t maximum = SIZE_MAX / sizeof(*context->alignment.tokens);
+    if (ids->length > maximum - context->alignment.count) {
+        encode->error = -1;
+        return 1;
+    }
+    size_t required = context->alignment.count + ids->length;
+    if (required > context->capacity) {
+        size_t capacity = context->capacity <= maximum / 2
+                              ? context->capacity * 2 : maximum;
+        if (capacity < 16) {
+            capacity = 16;
+        }
+        if (capacity < required) {
+            capacity = required;
+        }
+        tokenicer_aligned_token *tokens =
+            realloc(context->alignment.tokens, capacity * sizeof(*tokens));
+        if (tokens == NULL) {
+            encode->error = -1;
+            return 1;
+        }
+        context->alignment.tokens = tokens;
+        context->capacity = capacity;
+    }
+    for (size_t index = 0; index < ids->length; index++) {
+        uint32_t id = ids->ids[index];
+        if (id > encoder->max_id) {
+            encode->error = -1;
+            return 1;
+        }
+        uint64_t entry = encoder->dec_inline != NULL
+                             ? encoder->dec_inline[id] : encoder->dec64[id];
+        if (entry == UINT64_MAX) {
+            encode->error = -1;
+            return 1;
+        }
+        size_t width = encoder->dec_inline != NULL
+                           ? tc_decode_inline_size(entry) : (uint32_t)entry;
+        if (width == 0 || width > end - start) {
+            encode->error = -1;
+            return 1;
+        }
+        context->alignment.tokens[context->alignment.count++] =
+            (tokenicer_aligned_token){start, start + width, context->piece_index, id};
+        start += width;
+    }
+    if (start != end) {
+        encode->error = -1;
+        return 1;
+    }
+    context->piece_index++;
+    return 0;
+}
+
+int tc_encode_aligned(const tc_encoder *encoder, const uint8_t *text,
+                       size_t length, tokenicer_alignment *out) {
+    if (out == NULL) {
+        return -1;
+    }
+    *out = (tokenicer_alignment){0};
+    if (encoder == NULL || (length != 0 && text == NULL)) {
+        return -1;
+    }
+    if (length == 0) {
+        return 0;
+    }
+    if (tc_reject_invalid_utf8(text, length) != 0) {
+        return -2;
+    }
+    tc_buffer scratch = {0};
+    tc_alignment_context context = {
+        .encode = {.encoder = encoder, .text = text, .out = &scratch,
+                   .cache_hint = length, .grow_output = 1},
+        .length = length,
+    };
+    /* Use the same regex stages as ordinary encode. The fast scanner is an
+     * optional acceleration for those stages, so offsets stay independent of
+     * the host's scanner eligibility. */
+    int result = tc_regex_for_each(encoder->regex, text, length,
+                                    tc_record_aligned_piece, &context);
+    tc_buffer_free(&scratch);
+    if (result != 0 || context.encode.error != 0) {
+        tc_alignment_free(&context.alignment);
+        return context.encode.error != 0 ? context.encode.error : -1;
+    }
+    *out = context.alignment;
+    return 0;
+}
+
+void tc_alignment_free(tokenicer_alignment *out) {
+    if (out != NULL) {
+        free(out->tokens);
+        *out = (tokenicer_alignment){0};
+    }
+}
+
 int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
                            size_t length, tc_buffer *out) {
     size_t produced = 0;

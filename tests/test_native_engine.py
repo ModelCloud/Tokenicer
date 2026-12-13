@@ -55,6 +55,66 @@ def _reference_encode(text: str, pattern: str, ranks: dict[bytes, int]) -> list[
     return output
 
 
+@pytest.mark.parametrize("long_width", [8, 32, 256])
+def test_native_aligned_encode_shares_token_ids_across_threads(long_width):
+    from tokenicer.engines.tiktoken import _pack_vocabulary
+
+    long = "x" * long_width
+    ranks = {b"a": 10, b"b": 11, b"\xc3": 12, b"\xa9": 13, long.encode(): 14}
+    encoder = native(EngineConfig()).Encoder(r"\p{L}+", *_pack_vocabulary(ranks))
+    text = f"a!éb {long}"
+    expected = [
+        (10, 0, 1, 0),
+        (12, 2, 3, 1),
+        (13, 3, 4, 1),
+        (11, 4, 5, 1),
+        (14, 6, 6 + long_width, 2),
+    ]
+    with ThreadPoolExecutor(8) as pool:
+        rows = list(pool.map(encoder.encode_aligned, [text] * 64))
+    assert rows == [expected] * 64
+    assert [row[0] for row in expected] == encoder.encode_ordinary(text)
+    assert encoder.encode_aligned("!?") == []
+    with pytest.raises(KeyError):
+        encoder.encode_aligned("a!q")
+    assert encoder.encode_aligned(text) == expected
+
+
+def test_encoding_exposes_ordinary_byte_alignments():
+    ranks = {b"a": 0, b"b": 1}
+    encoding = Encoding(
+        "alignment", pat_str=r"\p{L}+", mergeable_ranks=ranks, special_tokens={}
+    )
+    assert encoding.encode_ordinary_aligned("a!b") == [(0, 0, 1, 0), (1, 2, 3, 1)]
+    with pytest.raises(UnicodeEncodeError):
+        encoding.encode_ordinary_aligned("\ud800")
+    removed = Encoding(
+        "removed",
+        pat_str=r"!",
+        mergeable_ranks=ranks,
+        special_tokens={},
+        split_mode="removed",
+    )
+    assert removed.encode_ordinary("a!b") == [0, 1]
+    with pytest.raises(NotImplementedError, match="aligned encoding"):
+        removed.encode_ordinary_aligned("a!b")
+
+
+def test_aligned_encoding_does_not_bypass_the_bytelevel_prefix():
+    from tokenicer.lean import _ByteLevelPrefixEncoding
+
+    encoding = _ByteLevelPrefixEncoding(
+        "prefixed-alignment",
+        pat_str=r" ?a",
+        mergeable_ranks={b"a": 0, b" ": 1, b" a": 2},
+        special_tokens={},
+    )
+    assert encoding.encode_ordinary("a") == [2]
+    with pytest.raises(NotImplementedError, match="synthetic prefix"):
+        encoding.encode_ordinary_aligned("a")
+    assert encoding.encode_ordinary_aligned(" a") == [(2, 0, 2, 0)]
+
+
 def test_native_rejects_uint32_max_token_id():
     """A vocabulary id of UINT32_MAX must not wrap the decode-table size."""
     from array import array
