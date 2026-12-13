@@ -145,7 +145,8 @@ current messages, configuration, and keyword arguments.
   spellings, half-open Unicode character offsets, word and sequence IDs,
   type IDs, and special-token and attention masks. A token may share a
   character offset with another token when BPE splits that character's
-  UTF-8 bytes. Pre-tokenized offsets are
+  UTF-8 bytes. Added-token offsets can also overlap when `rstrip` consumes
+  whitespace at the start of the next literal match. Pre-tokenized offsets are
   relative to each input word and both sides of pair inputs have their own
   origin. Saved ByteLevel and RoBERTa processors apply their offset trimming
   and special-token rules. A graph or input outside this profile raises
