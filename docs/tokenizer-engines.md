@@ -56,8 +56,8 @@ Each row is `(token_id, byte_start, byte_end, piece_index)`. Offsets are
 half-open and may fall within a multibyte character. The piece index counts
 nonempty regex matches. Like ordinary encoding, this treats special-token
 spellings as plain text. Aligned encoding requires the native engine and a
-pattern that emits its regex matches directly. It raises `UnicodeEncodeError`
-for lone surrogates.
+pattern that emits its regex matches directly without adding a synthetic prefix.
+It raises `UnicodeEncodeError` for lone surrogates.
 
 Ordinary batch encoding handles surrogate code points the same way as scalar
 encoding. It combines valid surrogate pairs and replaces isolated surrogates

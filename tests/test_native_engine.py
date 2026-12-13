@@ -100,6 +100,21 @@ def test_encoding_exposes_ordinary_byte_alignments():
         removed.encode_ordinary_aligned("a!b")
 
 
+def test_aligned_encoding_does_not_bypass_the_bytelevel_prefix():
+    from tokenicer.lean import _ByteLevelPrefixEncoding
+
+    encoding = _ByteLevelPrefixEncoding(
+        "prefixed-alignment",
+        pat_str=r" ?a",
+        mergeable_ranks={b"a": 0, b" ": 1, b" a": 2},
+        special_tokens={},
+    )
+    assert encoding.encode_ordinary("a") == [2]
+    with pytest.raises(NotImplementedError, match="synthetic prefix"):
+        encoding.encode_ordinary_aligned("a")
+    assert encoding.encode_ordinary_aligned(" a") == [(2, 0, 2, 0)]
+
+
 def test_native_rejects_uint32_max_token_id():
     """A vocabulary id of UINT32_MAX must not wrap the decode-table size."""
     from array import array

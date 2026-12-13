@@ -378,6 +378,13 @@ class _ByteLevelPrefixEncoding(Encoding):
         else:
             super()._encode_ordinary_range(text, start, end, output)
 
+    def encode_ordinary_aligned(self, text: str) -> list[tuple[int, int, int, int]]:
+        if isinstance(text, str) and text and text[0] != " ":
+            raise NotImplementedError(
+                "Tokenicer: aligned encoding does not insert a synthetic prefix space"
+            )
+        return super().encode_ordinary_aligned(text)
+
     def encode_ordinary_batch(
         self, text: list[str], *, threads: int | None = None
     ) -> list[list[int]]:
