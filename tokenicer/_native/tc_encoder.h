@@ -36,6 +36,10 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
                               const uint32_t *ranks,
                               const uint32_t *token_ids, uint32_t ranked_count,
                               char *errbuf, size_t errcap);
+/* Configure an encoder before publishing it to any caller. */
+int tc_encoder_add_regex_guard(tc_encoder *encoder, const char *pattern,
+                               size_t length, const uint8_t *bits,
+                               size_t byte_count, char *error, size_t errcap);
 void tc_encoder_free(tc_encoder *encoder);
 
 /* Largest token id the vocabulary can emit (0 when the table is empty). */

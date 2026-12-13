@@ -247,21 +247,24 @@ static int TcEncoder_init(TcEncoderObject *self, PyObject *args,
     PyObject *ranks_obj;
     PyObject *token_ids_obj = NULL;
     PyObject *ranked_count_obj = NULL;
+    PyObject *alternate_obj = NULL;
+    PyObject *guard_obj = NULL;
     Py_buffer blob_view;
     Py_buffer offsets_view;
     Py_buffer ranks_view;
     Py_buffer token_ids_view;
     int has_token_ids = 0;
     const char *pattern;
-    Py_ssize_t pattern_length;
+    const char *alternate = NULL;
+    Py_ssize_t pattern_length, alternate_length = 0;
     uint32_t count, ranked_count;
     char error[256];
     tc_encoder *encoder;
 
     (void)keywords;
-    if (!PyArg_ParseTuple(args, "OOOO|OO", &pattern_obj, &blob_obj,
+    if (!PyArg_ParseTuple(args, "OOOO|OOOO", &pattern_obj, &blob_obj,
                           &offsets_obj, &ranks_obj, &token_ids_obj,
-                          &ranked_count_obj)) {
+                          &ranked_count_obj, &alternate_obj, &guard_obj)) {
         return -1;
     }
     if (!PyUnicode_Check(pattern_obj)) {
@@ -271,6 +274,18 @@ static int TcEncoder_init(TcEncoderObject *self, PyObject *args,
     pattern = PyUnicode_AsUTF8AndSize(pattern_obj, &pattern_length);
     if (pattern == NULL) {
         return -1;
+    }
+    if (alternate_obj != NULL) {
+        if (!PyUnicode_Check(alternate_obj) || guard_obj == NULL ||
+            !PyBytes_Check(guard_obj)) {
+            PyErr_SetString(PyExc_TypeError,
+                            "alternate pattern and Unicode guard must be str and bytes");
+            return -1;
+        }
+        alternate = PyUnicode_AsUTF8AndSize(alternate_obj, &alternate_length);
+        if (alternate == NULL) {
+            return -1;
+        }
     }
     if (PyObject_GetBuffer(blob_obj, &blob_view, PyBUF_SIMPLE) != 0) {
         return -1;
@@ -337,6 +352,15 @@ static int TcEncoder_init(TcEncoderObject *self, PyObject *args,
     if (encoder == NULL) {
         PyErr_SetString(PyExc_ValueError,
                         error[0] ? error : "invalid tokenizer vocabulary");
+        return -1;
+    }
+    if (alternate != NULL && tc_encoder_add_regex_guard(
+            encoder, alternate, (size_t)alternate_length,
+            (const uint8_t *)PyBytes_AS_STRING(guard_obj),
+            (size_t)PyBytes_GET_SIZE(guard_obj), error, sizeof(error)) != 0) {
+        tc_encoder_free(encoder);
+        PyErr_SetString(PyExc_ValueError,
+                        error[0] ? error : "invalid alternate tokenizer pattern");
         return -1;
     }
     tc_encoder_free(self->encoder);

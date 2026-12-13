@@ -25,7 +25,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 10
+#define TOKENICER_ABI_VERSION 11
+#define TOKENICER_UNICODE_GUARD_BYTES (0x110000u / 8u)
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
 #ifdef __cplusplus
@@ -409,6 +410,20 @@ typedef struct {
                            const uint32_t *ids, size_t count,
                            const uint8_t *skip_bits, size_t skip_bytes,
                            uint8_t *buffer, size_t capacity, size_t *out_len);
+    /*
+     * ABI v11: create one exact BPE table with two UTF-8 pre-tokenizers.
+     * Use alternate when any input scalar has its bit set in guard_bits.
+     * guard_bytes must equal TOKENICER_UNICODE_GUARD_BYTES. The first 16
+     * bytes must be zero (ASCII always uses pattern). The immutable encoder
+     * owns copies of all inputs. Error handling matches create_exact.
+     */
+    tokenicer_encoder *(*create_guarded)(
+        const char *pattern, size_t pattern_length,
+        const uint8_t *blob, size_t blob_length,
+        const uint32_t *offsets, uint32_t count, const uint32_t *ranks,
+        const uint32_t *token_ids, uint32_t ranked_count,
+        const char *alternate, size_t alternate_length,
+        const uint8_t *guard_bits, size_t guard_bytes, char *errbuf, size_t errcap);
 } TokenicerApi;
 
 #ifdef __cplusplus

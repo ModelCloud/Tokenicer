@@ -82,16 +82,16 @@ def _host_has_saved_categories():
 
 _QWEN_UNICODE_UNBUILT = object()
 _qwen_unicode_guards = {}
-_qwen_unicode_lock = Lock()
+_unicode_guard_lock = Lock()
 
 
-def _reset_qwen_unicode_lock():
-    global _qwen_unicode_lock
-    _qwen_unicode_lock = Lock()
+def _reset_unicode_guard_lock():
+    global _unicode_guard_lock
+    _unicode_guard_lock = Lock()
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_reset_qwen_unicode_lock)
+    os.register_at_fork(after_in_child=_reset_unicode_guard_lock)
 
 
 def _build_qwen_unicode_guard(*, include_marks=False):
@@ -114,12 +114,21 @@ def _build_qwen_unicode_guard(*, include_marks=False):
     # as L. If any fold reached a non-letter, its classification and the
     # scanner's fallback regex would need different guards.
     unexpected_fold = pcre.compile(r"(?!\p{L})(?i:[delmrstv])")
+    merged = _unicode_disagreement_ranges(endpoints, patterns, unexpected_fold)
+    if merged is None:
+        return None
+    contents = _unicode_class_contents(merged)
+    return pcre.compile(f"[{contents}]" if contents else r"(?!)")
+
+
+def _unicode_disagreement_ranges(endpoints, patterns, unexpected_fold=None):
+    """Union of scalar ranges where any host property differs from its table."""
     utf32 = "utf-32-le" if sys.byteorder == "little" else "utf-32-be"
     for start, stop in ((0, 0xD800), (0xE000, 0x110000)):
         for first in range(start, stop, 0x10000):
             points = array("I", range(first, min(first + 0x10000, stop)))
             text = points.tobytes().decode(utf32)
-            if unexpected_fold.search(text) is not None:
+            if unexpected_fold is not None and unexpected_fold.search(text) is not None:
                 return None
             for category, pattern in patterns.items():
                 counts = endpoints[category]
@@ -139,19 +148,90 @@ def _build_qwen_unicode_guard(*, include_marks=False):
             merged[-1] = first, max(previous_stop, stop)
         else:
             merged.append((first, stop))
-    contents = "".join(
+    return merged
+
+
+def _unicode_class_contents(ranges):
+    return "".join(
         rf"\x{{{first:x}}}"
         if stop == first + 1
         else rf"\x{{{first:x}}}-\x{{{stop - 1:x}}}"
-        for first, stop in merged
+        for first, stop in ranges
     )
-    return pcre.compile(f"[{contents}]" if contents else r"(?!)")
+
+
+def _kimi_unicode_compatibility():
+    if _host_has_saved_categories():
+        return None
+    with _unicode_guard_lock:
+        return _build_kimi_unicode_compatibility()
+
+
+@cache
+def _build_kimi_unicode_compatibility():
+    from ._saved_unicode16 import CATEGORY_RANGES, HAN_SCRIPT_RANGES
+
+    categories = {
+        "letters_numbers": ("L", "N"),
+        "upper": ("Lu", "Lt", "Lm", "Lo", "M"),
+        "lower": ("Ll", "Lm", "Lo", "M"),
+        "number": ("N",),
+    }
+    endpoints = {
+        name: Counter(
+            point
+            for label, ranges in CATEGORY_RANGES.items()
+            if label.startswith(members)
+            for point in ranges
+        )
+        for name, members in categories.items()
+    }
+    endpoints["han"] = Counter(HAN_SCRIPT_RANGES)
+    patterns = {
+        name: pcre.compile(
+            "[" + "".join(rf"\p{{{member}}}" for member in members) + "]+"
+        )
+        for name, members in categories.items()
+    }
+    patterns["han"] = pcre.compile(r"\p{sc:Han}+")
+    differing = _unicode_disagreement_ranges(endpoints, patterns)
+    if not differing:
+        return None
+
+    han = _unicode_class_contents(zip(HAN_SCRIPT_RANGES[::2], HAN_SCRIPT_RANGES[1::2]))
+    classes = {
+        "han": f"[{han}]",
+        "prefix": r"[^\r\n\p{L}\p{N}]",
+        "upper": r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]",
+        "lower": r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]",
+        "number": r"\p{N}",
+        "punctuation": r"[^\p{White_Space}\p{L}\p{N}]",
+    }
+    # Define each large Unicode range once to stay within PCRE2's code limit.
+    definitions = "".join(
+        f"(?<{name}>{_saved_categories(pattern)})" for name, pattern in classes.items()
+    )
+    upper = r"(?:(?!(?&han))(?&upper))"
+    lower = r"(?:(?!(?&han))(?&lower))"
+    contractions = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    pattern = (
+        f"(?(DEFINE){definitions})"
+        rf"(?:(?&han)+|(?&prefix)?{upper}*{lower}+{contractions}"
+        rf"|(?&prefix)?{upper}+{lower}*{contractions}"
+        r"|(?&number){1,3}| ?(?&punctuation)+[\r\n]*"
+        r"|\p{White_Space}*[\r\n]+|\p{White_Space}+(?!\P{White_Space})|\p{White_Space}+)"
+    )
+    guard = bytearray(0x110000 // 8)
+    for start, stop in differing:
+        for point in range(start, stop):
+            guard[point >> 3] |= 1 << (point & 7)
+    return pattern, bytes(guard)
 
 
 def _qwen_unicode_span_qualifies(text, *, include_marks=False):
     guard = _qwen_unicode_guards.get(include_marks, _QWEN_UNICODE_UNBUILT)
     if guard is _QWEN_UNICODE_UNBUILT:
-        with _qwen_unicode_lock:
+        with _unicode_guard_lock:
             if include_marks not in _qwen_unicode_guards:
                 try:
                     _qwen_unicode_guards[include_marks] = _build_qwen_unicode_guard(
