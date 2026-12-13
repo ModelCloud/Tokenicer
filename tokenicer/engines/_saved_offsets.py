@@ -13,15 +13,6 @@ _CONTINUATION_BYTES = bytes(range(0x80, 0xC0))
 _TRIM_CHARS = SPACE + "Ġ"
 _TRIM_EDGES = frozenset(_TRIM_CHARS)
 _UNAVAILABLE = "Tokenicer: offsets are unavailable for this saved graph"
-_IDENTITY_TEMPLATE = {
-    "type": "TemplateProcessing",
-    "single": [{"Sequence": {"id": "A", "type_id": 0}}],
-    "pair": [
-        {"Sequence": {"id": "A", "type_id": 0}},
-        {"Sequence": {"id": "B", "type_id": 1}},
-    ],
-    "special_tokens": {},
-}
 
 
 @dataclass
@@ -35,13 +26,13 @@ class _AlignedEncoding:
     special_tokens_mask: list[int] = field(default_factory=list)
     attention_mask: list[int] = field(default_factory=list)
 
-    def append_boundary(self, token_id, token):
+    def append_boundary(self, token_id, token, type_id=0):
         self.ids.append(token_id)
         self.tokens.append(token)
         self.offsets.append((0, 0))
         self.word_ids.append(None)
         self.sequence_ids.append(None)
-        self.type_ids.append(0)
+        self.type_ids.append(type_id)
         self.special_tokens_mask.append(1)
 
 
@@ -154,12 +145,62 @@ def _sequence(backend, align, raw_offsets, value, is_pretokenized):
             yield token_id, token, start, end, word_id
 
 
-def _identity_template(processor):
-    return processor == _IDENTITY_TEMPLATE and all(
-        type(slot["Sequence"]["type_id"]) is int
-        for key in ("single", "pair")
-        for slot in processor[key]
-    )
+def _template_slots(processor, paired):
+    if processor.keys() != {"type", "single", "pair", "special_tokens"}:
+        return None
+    specials = processor["special_tokens"]
+    if not isinstance(specials, dict):
+        return None
+    plans = []
+    for key, sequences in (("single", "A"), ("pair", "AB")):
+        steps = processor[key]
+        if not isinstance(steps, list):
+            return None
+        plan = []
+        sequence = 0
+        for step in steps:
+            if not isinstance(step, dict) or len(step) != 1:
+                return None
+            ((kind, slot),) = step.items()
+            if not isinstance(slot, dict) or slot.keys() != {"id", "type_id"}:
+                return None
+            name, type_id = slot["id"], slot["type_id"]
+            if not isinstance(name, str) or type(type_id) is not int:
+                return None
+            if kind == "Sequence":
+                if sequence >= len(sequences) or (name, type_id) != (
+                    sequences[sequence],
+                    sequence,
+                ):
+                    return None
+                plan.append(sequence)
+                sequence += 1
+                continue
+            descriptor = specials.get(name)
+            if (
+                kind != "SpecialToken"
+                or not 0 <= type_id <= 0xFFFFFFFF
+                or not isinstance(descriptor, dict)
+                or descriptor.keys() != {"id", "ids", "tokens"}
+                or descriptor["id"] != name
+            ):
+                return None
+            ids, tokens = descriptor["ids"], descriptor["tokens"]
+            if (
+                not isinstance(ids, list)
+                or len(ids) != 1
+                or type(ids[0]) is not int
+                or not 0 <= ids[0] <= 0xFFFFFFFF
+                or not isinstance(tokens, list)
+                or len(tokens) != 1
+                or not isinstance(tokens[0], str)
+            ):
+                return None
+            plan.append((ids[0], tokens[0], type_id))
+        if sequence != len(sequences):
+            return None
+        plans.append(plan)
+    return plans[paired]
 
 
 def encode_saved_bytelevel(backend, text, pair, *, special_tokens, is_pretokenized):
@@ -182,18 +223,28 @@ def encode_saved_bytelevel(backend, text, pair, *, special_tokens, is_pretokeniz
         )
         or backend.padding is not None
         or backend.truncation is not None
-        or (
-            kind not in (None, "ByteLevel", "RobertaProcessing")
-            and not _identity_template(processor)
-        )
+        or kind not in (None, "ByteLevel", "RobertaProcessing", "TemplateProcessing")
     ):
         raise NotImplementedError(_UNAVAILABLE)
     roberta = kind == "RobertaProcessing"
     add_boundaries = roberta and special_tokens
     trim_offsets = processor.get("trim_offsets", False)
     add_prefix_space = processor.get("add_prefix_space", False)
+    values = (text,) if pair is None else (text, pair)
+    slots = (
+        _template_slots(processor, pair is not None)
+        if kind == "TemplateProcessing"
+        else range(len(values))
+    )
+    if slots is None:
+        raise NotImplementedError(_UNAVAILABLE)
     result = _AlignedEncoding()
-    for sequence_id, value in enumerate((text,) if pair is None else (text, pair)):
+    for slot in slots:
+        if isinstance(slot, tuple):
+            if special_tokens:
+                result.append_boundary(*slot)
+            continue
+        sequence_id, value = slot, values[slot]
         if add_boundaries:
             token, token_id = processor["cls" if sequence_id == 0 else "sep"]
             result.append_boundary(token_id, token)
