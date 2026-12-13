@@ -47,6 +47,10 @@ int tc_bpe_lookup(const tc_bpe *table, const uint8_t *key, size_t length,
 int tc_bpe_lookup_id(const tc_bpe *table, const uint8_t *key, size_t length,
                      uint32_t *id);
 
+/* Lookup for a validated whole piece, excluding spellings with a rank. */
+int tc_bpe_lookup_exact_only_id(const tc_bpe *table, const uint8_t *key,
+                               size_t length, uint32_t *id);
+
 /*
  * Encode one pre-tokenized piece, using its exact vocabulary entry if present.
  *

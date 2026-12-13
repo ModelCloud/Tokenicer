@@ -27,6 +27,7 @@ struct tc_encoder {
     const uint8_t *dec_blob;
     uint64_t id;
     int fast_digits; /* 0 = PCRE2 only, else \p{N}{1,fast_digits} */
+    int has_exact_only;
 };
 
 static _Atomic uint64_t tc_encoder_counter = 1;
@@ -137,8 +138,11 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
         free(encoder);
         return NULL;
     }
-    encoder->fast_digits =
-        tc_fast_pattern_digits(pattern, pattern_length, &unicode_white_space);
+    encoder->has_exact_only = ranked_count < count;
+    if (!encoder->has_exact_only) {
+        encoder->fast_digits =
+            tc_fast_pattern_digits(pattern, pattern_length, &unicode_white_space);
+    }
     encoder->bpe =
         tc_bpe_create(blob, blob_length, offsets, count, ranks, token_ids,
                       ranked_count);
@@ -693,6 +697,32 @@ static inline int tc_encode_piece(void *raw, size_t start, size_t end) {
     return 0;
 }
 
+static int tc_append_exact_only(const tc_encoder *encoder, const uint8_t *piece,
+                                size_t length, tc_buffer *out) {
+    uint32_t id;
+    if (!tc_bpe_lookup_exact_only_id(encoder->bpe, piece, length, &id)) {
+        return 0;
+    }
+    if (tc_buffer_reserve(out, out->length + 1) != 0) {
+        return -1;
+    }
+    out->ids[out->length++] = id;
+    return 1;
+}
+
+static int tc_encode_exact_piece(void *raw, size_t start, size_t end) {
+    tc_encode_context *context = raw;
+    if (end > start) {
+        int exact = tc_append_exact_only(context->encoder, context->text + start,
+                                         end - start, context->out);
+        if (exact != 0) {
+            context->error = exact < 0 ? exact : 0;
+            return exact < 0;
+        }
+    }
+    return tc_encode_piece(raw, start, end);
+}
+
 static int tc_encode_ordinary_impl(const tc_encoder *encoder, const uint8_t *text,
                                    size_t length, tc_buffer *out, int grow_output) {
     tc_encode_context context = {0};
@@ -739,8 +769,9 @@ static int tc_encode_ordinary_impl(const tc_encoder *encoder, const uint8_t *tex
             return result;
         }
     }
-    result = tc_regex_for_each(encoder->regex, text, length, tc_encode_piece,
-                               &context);
+    tc_regex_match_fn encode = encoder->has_exact_only
+                                   ? tc_encode_exact_piece : tc_encode_piece;
+    result = tc_regex_for_each(encoder->regex, text, length, encode, &context);
     if (result != 0 && tc_regex_validates_utf8()) {
         /* Map an invalid subject to -2 instead of a generic match failure. */
         int invalid = tc_reject_invalid_utf8(text, length);
@@ -775,6 +806,12 @@ int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
     }
     if (length == 0) {
         return 0;
+    }
+    if (encoder->has_exact_only) {
+        int exact = tc_append_exact_only(encoder, piece, length, out);
+        if (exact != 0) {
+            return exact < 0 ? exact : 0;
+        }
     }
     if (length > TC_CACHE_MAX_KEY && length > out->capacity - out->length) {
         int exact = tc_append_exact_token(encoder, piece, length, out);
@@ -1039,7 +1076,7 @@ static void tc_plan_document(void *raw, size_t slot) {
     context->out->counts[doc] = plan.count;
 }
 
-static void tc_run_worker(void *raw, size_t index) {
+static inline void tc_run_worker_impl(void *raw, size_t index, int use_exact) {
     tc_segmented_batch *context = (tc_segmented_batch *)raw;
     tc_run *run = &context->runs[index];
     size_t offset = context->out->offsets[run->doc];
@@ -1070,13 +1107,23 @@ static void tc_run_worker(void *raw, size_t index) {
         }
         /* At most one ID is emitted per input byte, so this write cannot
          * extend past the current piece into an unread plan entry. */
-        if (tc_encode_piece(&encode, position, position + length) != 0) {
+        int result = use_exact ? tc_encode_exact_piece(&encode, position, position + length)
+                               : tc_encode_piece(&encode, position, position + length);
+        if (result != 0) {
             tc_batch_record_error(&context->error, index, encode.error);
             return;
         }
         position += length;
     }
     run->written = buffer.length;
+}
+
+static void tc_run_worker(void *raw, size_t index) {
+    tc_run_worker_impl(raw, index, 0);
+}
+
+static void tc_exact_run_worker(void *raw, size_t index) {
+    tc_run_worker_impl(raw, index, 1);
 }
 
 /*
@@ -1146,7 +1193,9 @@ static int tc_encode_batch_segmented(const tc_encoder *encoder,
     }
 
     atomic_init(&context.error.index, total_runs);
-    (void)tc_parallel_for(total_runs, threads, tc_run_worker, &context,
+    (void)tc_parallel_for(total_runs, threads,
+                          encoder->has_exact_only ? tc_exact_run_worker : tc_run_worker,
+                          &context,
                           &context.status);
     status = tc_batch_result(&context.error);
     if (status != 0) {

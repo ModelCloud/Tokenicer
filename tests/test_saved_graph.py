@@ -262,6 +262,9 @@ def test_qwen4_checkpoint_uses_compatibility_graph(tmp_path):
         assert graph._native_scan == "unicode"
         assert graph._native_bpe.encode_ordinary("ab") == [256]
         assert graph._native_bpe.encode_ordinary("abc") == [97, 98, 99]
+        block = "ab\nabc\n"
+        expected = reference.encode(block).ids * 12_000
+        assert graph._native_bpe.encode_batch([block * 12_000], 4) == [expected]
     assert actual.encode("ab") == [256]
     assert actual.encode("abc") == [ord("a"), ord("b"), ord("c")]
     for text in ("ab ab", "e\u0301 你好 😀", "中"):
