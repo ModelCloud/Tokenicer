@@ -620,9 +620,9 @@ _WORDPIECE_CLEANUP = (
 )
 
 
-def _wordpiece_decode(prefix, cleanup, tokens):
+def _wordpiece_decode(prefix, cleanup, tokens, *, first=True):
     output = []
-    for index, token in enumerate(tokens):
+    for index, token in enumerate(tokens, 0 if first else 1):
         if index:
             token = token[len(prefix) :] if token.startswith(prefix) else " " + token
         if cleanup:

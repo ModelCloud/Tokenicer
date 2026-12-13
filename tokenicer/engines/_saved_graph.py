@@ -24,6 +24,7 @@ from ._saved_text import (
     _byte_fallback_value,
     _host_has_saved_categories,
     _saved_regex_pattern,
+    _wordpiece_decode,
     decoder,
     normalizer,
     pretokenizer,
@@ -359,7 +360,7 @@ def _native_bytelevel_bpe(graph, model, bpe):
 def _native_bytelevel_decoder(pieces):
     from ..lean import _token_bytes
 
-    return _native_piece_decoder(pieces, _token_bytes)
+    return _native_piece_decoder(pieces.items(), _token_bytes)
 
 
 def _native_piece_decoder(pieces, piece_bytes):
@@ -377,7 +378,7 @@ def _native_piece_decoder(pieces, piece_bytes):
     offsets = array("I", [0])
     token_ids = array("I")
     try:
-        for token_id, piece in pieces.items():
+        for token_id, piece in pieces:
             token_ids.append(token_id)
             blob.extend(piece_bytes(piece))
             offsets.append(len(blob))
@@ -407,7 +408,28 @@ def _native_byte_fallback_decoder(pieces, node):
         fallback = _byte_fallback_value(piece)
         return piece.encode() if fallback is None else bytes((fallback,))
 
-    return _native_piece_decoder(pieces, piece_bytes), len(stages) == 4
+    return _native_piece_decoder(pieces.items(), piece_bytes), len(stages) == 4
+
+
+def _native_wordpiece_decoder(pieces, node):
+    prefix = node.get("prefix", "##")
+    cleanup = node.get("cleanup", True)
+    if not pieces or not isinstance(prefix, str):
+        return None, 0
+    # Each real ID has a private first-piece ID beyond the original range.
+    # This avoids rebuilding or slicing the decoded string to fix its start.
+    first_offset = max(pieces) + 1
+    if first_offset >= 0x80000000:
+        return None, 0
+    surfaces = (
+        (
+            token_id + (first_offset if first else 0),
+            _wordpiece_decode(prefix, cleanup, (piece,), first=first)[0],
+        )
+        for token_id, piece in pieces.items()
+        for first in (False, True)
+    )
+    return _native_piece_decoder(surfaces, str.encode), first_offset
 
 
 def _native_metaspace_decoder(pieces, node):
@@ -782,6 +804,7 @@ class SavedGraph:
         self._fused_unigram_decoder = None
         self._metaspace_unigram_decoder = None
         self._byte_fallback_decoder = None, False
+        self._wordpiece_decoder = None, 0
         decoder_node = self.graph.get("decoder") or {}
         decoder_kind = decoder_node.get("type")
         if not self._native_decode and decoder_kind == "ByteLevel":
@@ -790,10 +813,14 @@ class SavedGraph:
             self._byte_fallback_decoder = _native_byte_fallback_decoder(
                 self.id_to_piece, decoder_node
             )
+        elif decoder_kind == "WordPiece":
+            self._wordpiece_decoder = _native_wordpiece_decoder(
+                self.id_to_piece, decoder_node
+            )
         elif isinstance(self.encode_piece, _SavedUnigram):
             if decoder_kind == "Fuse":
                 self._fused_unigram_decoder = _native_piece_decoder(
-                    self.id_to_piece, str.encode
+                    self.id_to_piece.items(), str.encode
                 )
             elif decoder_kind == "Metaspace":
                 self._metaspace_unigram_decoder = _native_metaspace_decoder(
@@ -978,7 +1005,10 @@ class SavedGraph:
         return decoded.removeprefix(" ") if strip else decoded
 
     def decode(self, ids: Iterable[int], *, skip_special_tokens):
-        piece_decoder = self._bytelevel_decoder or self._fused_unigram_decoder
+        wordpiece_decoder, first_offset = self._wordpiece_decoder
+        piece_decoder = (
+            self._bytelevel_decoder or self._fused_unigram_decoder or wordpiece_decoder
+        )
         metaspace_decoder = self._metaspace_unigram_decoder
         unfiltered = skip_special_tokens is False or (
             skip_special_tokens is True and not self.special_ids
@@ -988,7 +1018,7 @@ class SavedGraph:
             return self._decode_byte_fallback(
                 byte_fallback, strip, ids, skip_special_tokens, unfiltered
             )
-        if unfiltered and type(ids) in (list, tuple):
+        if unfiltered and wordpiece_decoder is None and type(ids) in (list, tuple):
             if metaspace_decoder is not None and type(ids) is list:
                 decoded = metaspace_decoder.decode(ids, None)
                 if decoded is not None:
@@ -1008,6 +1038,8 @@ class SavedGraph:
                 and (not skip_special_tokens or number not in self.special_ids)
             ]
             if piece_decoder is not None:
+                if wordpiece_decoder is not None and selected:
+                    selected[0] += first_offset
                 return piece_decoder.decode_str(selected)
             decoded = metaspace_decoder.decode(selected, None)
             if decoded is not None:

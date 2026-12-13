@@ -578,6 +578,61 @@ def test_saved_wordpiece_uses_native_segmentation(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("prefix, cleanup", [("##", True), ("µ", False), ("", True)])
+def test_saved_wordpiece_decodes_native_surfaces(tmp_path, prefix, cleanup):
+    pieces = [
+        "[UNK]",
+        "word",
+        prefix + "continuation",
+        prefix + " !",
+        "!",
+        "do not",
+        "'m",
+        "",
+        "🦊",
+    ]
+    reference = Tokenizer(
+        models.WordPiece(
+            {piece: index for index, piece in enumerate(pieces)},
+            continuing_subword_prefix=prefix,
+        )
+    )
+    reference.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    reference.decoder = decoders.WordPiece(prefix=prefix, cleanup=cleanup)
+    reference.add_special_tokens([AddedToken("<special>", special=True)])
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+    if native(EngineConfig()) is not None:
+        assert actual._backend._backend._wordpiece_decoder[0] is not None
+
+    rows = ([2, 1, 3, 4], [1, 2, 5, 6], [1000, 2, 8], [9, 2, 5], [7, 2], [0], [])
+    for skip in (False, True):
+        expected = [reference.decode(ids, skip_special_tokens=skip) for ids in rows]
+        decode = partial(actual.decode, skip_special_tokens=skip)
+        with ThreadPoolExecutor(4) as pool:
+            assert list(pool.map(decode, rows)) == expected
+        assert [decode(iter(ids)) for ids in rows] == expected
+    with pytest.raises(OverflowError):
+        actual.decode([0x100000000])
+
+
+def test_saved_wordpiece_decodes_sparse_ids_without_remapping():
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    graph = {
+        "model": {
+            "type": "WordPiece",
+            "vocab": {"[UNK]": 0, "##a": 0x80000000, "word": 0xFFFFFFFE},
+        },
+        "decoder": {"type": "WordPiece", "prefix": "##", "cleanup": True},
+    }
+    saved = SavedGraph(graph, apply_batch_defaults=False)
+    assert saved._wordpiece_decoder[0] is None
+    assert (
+        saved.decode([0x80000000, 0xFFFFFFFE], skip_special_tokens=False) == "##a word"
+    )
+
+
 def test_public_wordpiece_vocabulary_mutation_updates_encode():
     from tokenicer.engines.wordpiece import WordPieceProcessor
 
