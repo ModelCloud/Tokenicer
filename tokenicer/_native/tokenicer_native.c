@@ -1052,7 +1052,8 @@ static int tc_inline_decode_row(PyObject *row, const uint64_t *table,
 #endif
 
 static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
-                              size_t *length, tc_decode_scratch **scratch_out) {
+                              size_t *length, tc_decode_scratch **scratch_out,
+                              int compact_only) {
     uint32_t *ids = NULL;
     uint32_t unknown_id;
     Py_ssize_t count = 0;
@@ -1081,6 +1082,7 @@ static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
             tc_decode_scratch_reserve(
                 scratch, hint * TC_DECODE_BYTES_PER_TOKEN + 16) == 0) {
             size_t resume_index = 0, resume_position = 0;
+            int grew = 0;
             for (;;) {
                 int row = tc_inline_decode_row(tokens_obj, table, blob, max_id,
                                                scratch->bytes,
@@ -1097,16 +1099,31 @@ static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
                 }
                 /*
                  * -3 carries the exact row length, so grow once. The prefix
-                 * survives realloc, so resume at the token that did not fit.
+                 * survives realloc, so immutable rows can resume where they
+                 * stopped. Compact-only callers allow just one retry.
                  */
-                if (row != -3 || *length <= scratch->capacity ||
+                if (row != -3 || (compact_only && grew) ||
+                    *length <= scratch->capacity ||
                     tc_decode_scratch_reserve(scratch, *length) != 0) {
                     break;
                 }
+                grew = 1;
+                if (compact_only && exact_list) {
+                    /* The caller owns this list. Read a fresh snapshot after
+                     * growing rather than combining two lock acquisitions. */
+                    resume_index = 0;
+                    resume_position = 0;
+                }
             }
+        }
+        if (compact_only && scratch != NULL) {
+            tc_scratch_trim(scratch);
         }
     }
 #endif
+    if (compact_only) {
+        return NULL;
+    }
     if (tc_parse_ids(tokens_obj, &ids, &count) != 0) {
         return NULL;
     }
@@ -1169,7 +1186,7 @@ static PyObject *TcEncoder_decode_bytes(TcEncoderObject *self, PyObject *args) {
     if (!PyArg_ParseTuple(args, "O", &tokens_obj)) {
         return NULL;
     }
-    bytes = tc_decode_ids(self, tokens_obj, &length, &scratch);
+    bytes = tc_decode_ids(self, tokens_obj, &length, &scratch, 0);
     if (bytes == NULL) {
         return NULL;
     }
@@ -1194,20 +1211,19 @@ static PyObject *tc_decode_utf8(const char *bytes, Py_ssize_t length,
     return text;
 }
 
-static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
-    PyObject *tokens_obj;
-    const char *errors = "replace";
+static PyObject *tc_decode_str(TcEncoderObject *self, PyObject *tokens_obj,
+                              const char *errors, int compact_only) {
     uint8_t *bytes;
     size_t length = 0;
     size_t capacity;
     PyObject *output;
     tc_decode_scratch *scratch;
 
-    if (!PyArg_ParseTuple(args, "O|s", &tokens_obj, &errors)) {
-        return NULL;
-    }
-    bytes = tc_decode_ids(self, tokens_obj, &length, &scratch);
+    bytes = tc_decode_ids(self, tokens_obj, &length, &scratch, compact_only);
     if (bytes == NULL) {
+        if (compact_only && !PyErr_Occurred()) {
+            Py_RETURN_NONE;
+        }
         return NULL;
     }
     /* A registered error handler can invoke this decoder again. */
@@ -1224,6 +1240,22 @@ static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
     tc_scratch_trim(scratch);
     return output;
 }
+
+static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
+    PyObject *tokens_obj;
+    const char *errors = "replace";
+    if (!PyArg_ParseTuple(args, "O|s", &tokens_obj, &errors)) {
+        return NULL;
+    }
+    return tc_decode_str(self, tokens_obj, errors, 0);
+}
+
+#ifdef TC_PY_INLINE_DECODE
+static PyObject *TcEncoder_try_decode_compact(TcEncoderObject *self,
+                                              PyObject *tokens_obj) {
+    return tc_decode_str(self, tokens_obj, "replace", 1);
+}
+#endif
 
 #if PY_VERSION_HEX >= 0x030D0000 && !defined(Py_LIMITED_API)
 #define TC_SMALL_DECODE_ROWS 16u
@@ -1413,6 +1445,10 @@ static PyMethodDef TcEncoder_methods[] = {
      "Concatenate the byte strings for a sequence of token ids."},
     {"decode_str", (PyCFunction)TcEncoder_decode_str, METH_VARARGS,
      "Decode token ids straight to str, avoiding an intermediate bytes copy."},
+#ifdef TC_PY_INLINE_DECODE
+    {"_try_decode_compact", (PyCFunction)TcEncoder_try_decode_compact, METH_O,
+     "Decode known compact IDs or return None without coercing token IDs."},
+#endif
 #if PY_VERSION_HEX >= 0x030D0000 && !defined(Py_LIMITED_API)
     {"decode_small_batch", (PyCFunction)TcEncoder_decode_small_batch, METH_O,
      "Decode a small batch of ordinary token IDs to strings."},
