@@ -22,6 +22,8 @@
 - Harden the SentencePiece normalizer, heap growth, and resegment stack against
   oversized counts, and check thread-local key creation instead of using an
   uninitialized `pthread_key_t`.
+- Run legacy Salesforce CTRL split, pair-ranked segmentation, and byte reconstruction in native code.
+- Add ABI v6 pair-ranked BPE creation, destruction, segmentation, and UTF-8 encoding. The existing ABI prefix is unchanged.
 
 ## 0.1.6
 

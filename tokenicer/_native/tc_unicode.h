@@ -26,6 +26,10 @@ typedef struct tc_unicode_classifier tc_unicode_classifier;
 tc_unicode_classifier *tc_unicode_create(int unicode_white_space);
 void tc_unicode_free(tc_unicode_classifier *classifier);
 
+/* Read the next UTF-8 scalar. The caller ensures index < length. */
+int tc_unicode_read_utf8(const uint8_t *text, size_t length, size_t index,
+                         uint32_t *cp, size_t *next);
+
 /* Validate and classify a non-ASCII UTF-8 scalar, or return -1 on failure. */
 int tc_unicode_classify_utf8(tc_unicode_classifier *classifier, const uint8_t *text,
                              size_t length, size_t index, uint32_t *cp, size_t *next);

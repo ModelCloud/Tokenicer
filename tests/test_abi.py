@@ -822,6 +822,58 @@ _PROBE = textwrap.dedent(
         return PyBool_FromLong(valid);
     }
 
+    static PyObject *probe_pair_bpe(PyObject *self, PyObject *capsule) {
+        const TokenicerApi *api = get_api(capsule);
+        uint32_t merges[] = {3, 1, 4, 1, 2, 3, 1, 1, 5};
+        uint32_t symbols[] = {1, 2, 1, 2};
+        uint32_t overlapping[] = {1, 1, 1};
+        uint32_t characters[] = {'a', 1, 1, 'b', 2, 2};
+        uint32_t byte_ids[] = {0, 0, 10, 11, 20, 21, 30, 31, 40, 41, 50, 51};
+        const char pattern[] = "\\S+";
+        const uint8_t invalid_utf8[] = {0xc0};
+        const tokenicer_pair_bpe_text_spec spec = {
+            sizeof(spec), pattern, sizeof(pattern) - 1, characters, 2,
+            byte_ids, 6
+        };
+        tokenicer_buffer encoded = {0};
+        size_t count = 0, overlap_count = 0, unchanged = 1234;
+        tokenicer_pair_bpe *table;
+        tokenicer_pair_bpe *invalid;
+        int result, overlap_result, invalid_result, encode_result, utf_status;
+
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        Py_BEGIN_ALLOW_THREADS
+        table = api->pair_bpe_create(merges, 3, &spec);
+        invalid = api->pair_bpe_create(NULL, 1, NULL);
+        result = api->pair_bpe_segment(table, symbols, 4, &count);
+        overlap_result = api->pair_bpe_segment(table, overlapping, 3, &overlap_count);
+        invalid_result = api->pair_bpe_segment(table, NULL, 4, &unchanged);
+        encode_result = api->pair_bpe_encode(table, (const uint8_t *)"ab a", 4, &encoded);
+        if (encode_result == 0) {
+            encode_result = api->pair_bpe_encode(table, (const uint8_t *)"a", 1, &encoded);
+        }
+        utf_status = api->pair_bpe_encode(table, invalid_utf8, sizeof(invalid_utf8),
+                                         &encoded);
+        api->pair_bpe_destroy(table);
+        api->pair_bpe_destroy(invalid);
+        Py_END_ALLOW_THREADS
+        if (invalid != NULL || result != 0 || overlap_result != 0 ||
+            invalid_result != -1 || unchanged != 1234 || count != 2 ||
+            overlap_count != 2 || encode_result != 0 || utf_status != -2 ||
+            encoded.length != 3 || encoded.ids[0] != 31 || encoded.ids[1] != 11 ||
+            encoded.ids[2] != 11) {
+            api->buffer_free(&encoded);
+            PyErr_SetString(PyExc_AssertionError, "Unexpected pair BPE result");
+            return NULL;
+        }
+        api->buffer_free(&encoded);
+        return Py_BuildValue("((II)(II))", symbols[0], symbols[1],
+                             overlapping[0], overlapping[1]);
+    }
+
     static PyObject *probe_table(PyObject *self, PyObject *ignored) {
         PyObject *module = PyImport_ImportModule("tokenicer");
         PyObject *capsule;
@@ -845,7 +897,7 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
@@ -855,7 +907,9 @@ _PROBE = textwrap.dedent(
             api->sp_encode != NULL, api->sp_segment != NULL,
             api->sp_decode != NULL, api->encode_wordpiece != NULL,
             api->saved_unigram_create != NULL,
-            api->saved_unigram_destroy != NULL, api->saved_unigram_encode != NULL);
+            api->saved_unigram_destroy != NULL, api->saved_unigram_encode != NULL,
+            api->pair_bpe_create != NULL, api->pair_bpe_destroy != NULL,
+            api->pair_bpe_segment != NULL, api->pair_bpe_encode != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -956,6 +1010,7 @@ _PROBE = textwrap.dedent(
         {"create_errors", probe_create_errors, METH_O, "encoder diagnostics"},
         {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
         {"encode_rollback", probe_encode_rollback, METH_VARARGS, "buffer ownership on error"},
+        {"pair_bpe", probe_pair_bpe, METH_O, "segment pair-ranked symbols"},
         {"table", probe_table, METH_NOARGS, "table completeness"},
         {"saved_unigram", probe_saved_unigram, METH_O, "encode saved Unigram with doubles"},
         {"batch_storage", probe_batch_storage, METH_VARARGS, "batch output ownership"},
@@ -1385,9 +1440,15 @@ def test_abi_saved_unigram_preserves_score_precision(probe):
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 5
-    assert len(present) == 20
+    assert version == native(EngineConfig()).abi_version() == 6
+    assert len(present) == 24
     assert all(present), present
+
+
+def test_abi_pair_bpe_preserves_simultaneous_merges(probe):
+    from tokenicer import abi
+
+    assert probe.pair_bpe(abi()) == ((3, 3), (5, 1))
 
 
 @pytest.mark.skipif(
