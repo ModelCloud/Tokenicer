@@ -149,7 +149,8 @@ current messages, configuration, and keyword arguments.
   ByteLevel decoder uses the native table for representable ID lists and
   tuples. Qwen4 checkpoints can load their published graph from
   `tokenizer-compat/`. The saved graph handles exact vocabulary matches
-  for `ignore_merges` models before invoking native BPE.
+  for `ignore_merges` models before invoking native BPE. A span that contains
+  no vocabulary-only spelling can use native scanning and merges in one call.
 - Saved graphs with a standalone `ByteLevel` decoder can reconstruct bytes
   with the native decode engine. The table uses the effective spellings after
   added-token overrides and keeps distinct IDs that decode to the same bytes.
