@@ -673,9 +673,7 @@ def _decoder_stage(node):
         replacement = node.get("replacement", "▁")
         prepend = node.get("prepend_scheme", "always") != "never"
         return lambda tokens: [
-            (
-                token.removeprefix(replacement) if prepend and index == 0 else token
-            ).replace(replacement, " ")
+            token.replace(replacement, "" if prepend and index == 0 else " ")
             for index, token in enumerate(tokens)
         ]
     if kind == "BPEDecoder":

@@ -366,8 +366,13 @@ def _native_bytelevel_bpe(graph, model, bpe):
 
 
 def _native_bytelevel_decoder(pieces):
-    """Build a native decode table from the effective saved token spellings."""
     from ..lean import _token_bytes
+
+    return _native_piece_decoder(pieces, _token_bytes)
+
+
+def _native_piece_decoder(pieces, piece_bytes):
+    """Build a native decode table from the effective saved token spellings."""
     from ._jit import native
     from .config import EngineConfig
 
@@ -383,10 +388,52 @@ def _native_bytelevel_decoder(pieces):
     try:
         for token_id, piece in pieces.items():
             token_ids.append(token_id)
-            blob.extend(_token_bytes(piece))
+            blob.extend(piece_bytes(piece))
             offsets.append(len(blob))
         return backend.Encoder(r"(?!)", blob, offsets, token_ids)
     except (OverflowError, UnicodeEncodeError, ValueError):
+        return None
+
+
+def _native_metaspace_decoder(pieces, node):
+    from ._jit import native
+    from ._native_kernels import _DECODE_ADD_DUMMY_PREFIX, _pack
+    from .config import EngineConfig
+    from .sentencepiece_model_pb2 import NORMAL
+
+    marker = "▁"
+    if node.get("replacement", marker) != marker or not pieces:
+        return None
+    count = len(pieces)
+    if max(pieces) != count - 1:
+        return None
+
+    prepend = node.get("prepend_scheme", "always") != "never"
+    # Saved Metaspace drops every marker in the first retained piece. The
+    # SentencePiece kernel strips only a leading marker, so verify equality
+    # for any piece that may appear first.
+    if prepend and any(
+        marker in piece.removeprefix(marker) for piece in pieces.values()
+    ):
+        return None
+
+    backend = native(EngineConfig())
+    model_type = getattr(backend, "SentencePieceModel", None)
+    if model_type is None:
+        return None
+    try:
+        blob, offsets = _pack([pieces[index].encode() for index in range(count)])
+        return model_type(
+            blob,
+            offsets,
+            bytes((NORMAL,)) * count,
+            array("f", [0.0]) * count,
+            model_type=0,
+            trainer_unk_id=-1,
+            flags=_DECODE_ADD_DUMMY_PREFIX if prepend else 0,
+            unk_surface=b"",
+        )
+    except (OverflowError, ValueError):
         return None
 
 
@@ -718,11 +765,21 @@ class SavedGraph:
         self.id_to_piece = model_pieces
         self.id_to_piece.update(added_pieces)
         self._bytelevel_decoder = None
-        if (
-            not self._native_decode
-            and (self.graph.get("decoder") or {}).get("type") == "ByteLevel"
-        ):
+        self._fused_unigram_decoder = None
+        self._metaspace_unigram_decoder = None
+        decoder_node = self.graph.get("decoder") or {}
+        decoder_kind = decoder_node.get("type")
+        if not self._native_decode and decoder_kind == "ByteLevel":
             self._bytelevel_decoder = _native_bytelevel_decoder(self.id_to_piece)
+        elif isinstance(self.encode_piece, _SavedUnigram):
+            if decoder_kind == "Fuse":
+                self._fused_unigram_decoder = _native_piece_decoder(
+                    self.id_to_piece, str.encode
+                )
+            elif decoder_kind == "Metaspace":
+                self._metaspace_unigram_decoder = _native_metaspace_decoder(
+                    self.id_to_piece, decoder_node
+                )
         special = {
             entry["content"] for entry in self.entries if entry.get("special", False)
         }
@@ -877,25 +934,37 @@ class SavedGraph:
         return output.decode(errors="replace")
 
     def decode(self, ids: Iterable[int], *, skip_special_tokens):
-        if type(ids) in (list, tuple) and (
-            skip_special_tokens is False
-            or (skip_special_tokens is True and not self.special_ids)
-        ):
-            decoder = self._bytelevel_decoder
+        piece_decoder = self._bytelevel_decoder or self._fused_unigram_decoder
+        metaspace_decoder = self._metaspace_unigram_decoder
+        unfiltered = skip_special_tokens is False or (
+            skip_special_tokens is True and not self.special_ids
+        )
+        if unfiltered and type(ids) in (list, tuple):
+            if metaspace_decoder is not None and type(ids) is list:
+                decoded = metaspace_decoder.decode(ids, None)
+                if decoded is not None:
+                    return decoded
+            decoder = piece_decoder
             if decoder is None and self._native_decode:
                 decoder = self._native_bpe
             if try_decode := getattr(decoder, "_try_decode_compact", None):
                 decoded = try_decode(ids)
                 if decoded is not None:
                     return decoded
-        if self._bytelevel_decoder is not None:
+        if piece_decoder is not None or metaspace_decoder is not None:
             selected = [
                 number
                 for number in map(_id, ids)
                 if number in self.id_to_piece
                 and (not skip_special_tokens or number not in self.special_ids)
             ]
-            return self._bytelevel_decoder.decode_str(selected)
+            if piece_decoder is not None:
+                return piece_decoder.decode_str(selected)
+            decoded = metaspace_decoder.decode(selected, None)
+            if decoded is not None:
+                return decoded
+            ids = selected
+            skip_special_tokens = False
         if self._native_decode and type(ids) in (list, tuple):
             # Validate and skip specials exactly once before attempting the
             # native decode. Added and absent IDs still use saved graph rules.
