@@ -15,6 +15,7 @@ import unicodedata
 from collections.abc import Iterable, Sequence
 from functools import cache
 from operator import index as integer_index
+from threading import Lock
 
 import pcre
 
@@ -310,16 +311,23 @@ class _CheckpointWordPieceProcessor(WordPieceProcessor):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._init_native_tables()
+
+    def _init_native_tables(self):
         self._native_wordpiece = self._build_native_wordpiece()
+        self._native_decode = None
+        self._native_decode_lock = Lock()
 
     def __getstate__(self):
         state = self.__dict__.copy()
         state.pop("_native_wordpiece", None)
+        state.pop("_native_decode", None)
+        state.pop("_native_decode_lock", None)
         return state
 
     def __setstate__(self, state):
         self.__dict__.update(state)
-        self._native_wordpiece = self._build_native_wordpiece()
+        self._init_native_tables()
 
     def encode_ordinary(self, text: str) -> list[int]:
         if type(text) is str and text.isascii():
@@ -332,6 +340,30 @@ class _CheckpointWordPieceProcessor(WordPieceProcessor):
         else:
             words = self._pre_tokenize(self._normalize(text))
         return self._wordpieces_ids(words, self._native_wordpiece)
+
+    def decode(self, ids: Sequence[int]) -> str:
+        if type(ids) in (list, tuple) and not ids:
+            return ""
+        tables = self._native_decode
+        if tables is None:
+            from ._saved_graph import _native_wordpiece_decoder
+
+            with self._native_decode_lock:
+                if self._native_decode is None:
+                    self._native_decode = _native_wordpiece_decoder(
+                        self._id_to_token,
+                        {"prefix": self.prefix, "cleanup": self.cleanup},
+                    )
+                tables = self._native_decode
+        decoder, first_offset = tables
+        if decoder is None:
+            return super().decode(ids)
+        selected = [
+            number for number in map(integer_index, ids) if number in self._id_to_token
+        ]
+        if selected:
+            selected[0] += first_offset
+        return decoder.decode_str(selected)
 
 
 __all__ = ["WordPieceProcessor"]

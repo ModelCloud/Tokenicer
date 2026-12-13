@@ -942,18 +942,35 @@ _WORDPIECE_CLEANUP = (
     (" 've", "'ve"),
     (" 're", "'re"),
 )
+_WORDPIECE_TRIM_AFTER_SPACE = tuple(
+    source[1:]
+    for source, replacement in _WORDPIECE_CLEANUP
+    if source == " " + replacement and " " not in replacement
+)
+
+
+def _wordpiece_surface(prefix, cleanup, token, *, first):
+    if not first:
+        if token.startswith(prefix):
+            token = token[len(prefix) :]
+        elif " " not in token:
+            if cleanup and token.startswith(_WORDPIECE_TRIM_AFTER_SPACE):
+                # The added separator would be the only space.
+                return token
+            return " " + token
+        else:
+            token = " " + token
+    if cleanup and " " in token:
+        for source, replacement in _WORDPIECE_CLEANUP:
+            token = token.replace(source, replacement)
+    return token
 
 
 def _wordpiece_decode(prefix, cleanup, tokens, *, first=True):
-    output = []
-    for index, token in enumerate(tokens, 0 if first else 1):
-        if index:
-            token = token[len(prefix) :] if token.startswith(prefix) else " " + token
-        if cleanup:
-            for source, replacement in _WORDPIECE_CLEANUP:
-                token = token.replace(source, replacement)
-        output.append(token)
-    return output
+    return [
+        _wordpiece_surface(prefix, cleanup, token, first=first and index == 0)
+        for index, token in enumerate(tokens)
+    ]
 
 
 def _ctc_decode(pad, delimiter, cleanup, tokens):
