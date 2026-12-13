@@ -356,6 +356,7 @@ class Encoding:
         runtime: RuntimeConfig = RuntimeConfig(),
         token_ids: dict[bytes, int] | None = None,
         split_mode: str = "none",
+        full_coverage_override: bool | None = None,
     ):
         mergeable_ranks = dict(mergeable_ranks)
         special_tokens = dict(special_tokens)
@@ -380,7 +381,11 @@ class Encoding:
         translated = _translate_rust_class_intersection(
             _flatten_nested_classes(pat_str)
         )
-        full_coverage = translated in _FULL_COVERAGE_SPLITS
+        full_coverage = (
+            translated in _FULL_COVERAGE_SPLITS
+            if full_coverage_override is None
+            else bool(full_coverage_override)
+        )
         if full_coverage:
             # The published Qwen and Llama patterns use Rust's Unicode
             # White_Space property. PCRE2's \s additionally includes U+180E.

@@ -151,6 +151,9 @@ def _pre_tokenizer_pattern(node: Any) -> str | None:
         return None
     kind = node.get("type")
     if kind == "Sequence":
+        combined = _combined_split_pattern(_pre_tokenizer_stages(node))
+        if combined is not None:
+            return combined
         for child in node.get("pretokenizers", []):
             pattern = _pre_tokenizer_pattern(child)
             if pattern is not None:
@@ -178,6 +181,98 @@ def _find_pre_tokenizer(node: Any, kind: str) -> dict[str, Any] | None:
                 return found
         return None
     return node if node.get("type") == kind else None
+
+
+def _pre_tokenizer_stages(node: Any) -> list[Any]:
+    """Flatten nested ``Sequence`` pre-tokenizers into stage order."""
+    if not isinstance(node, dict):
+        return []
+    if node.get("type") == "Sequence":
+        stages: list[Any] = []
+        for child in node.get("pretokenizers", []):
+            stages.extend(_pre_tokenizer_stages(child))
+        return stages
+    return [node]
+
+
+def _isolated_class(pattern: str) -> str | None:
+    """Return the class body when ``pattern`` is exactly ``[class]+``."""
+    if (
+        len(pattern) >= 3
+        and pattern.startswith("[")
+        and pattern.endswith("]+")
+        and not pattern[1:].startswith("^")
+    ):
+        return pattern[1:-2]
+    return None
+
+
+def _split_can_match_empty(pattern: str) -> bool:
+    """Detect zero-width split matches that need the saved engine's advance."""
+    if pcre.search(pattern, "") is not None:
+        return True
+    sample = "aA0 中\t\n-_.$\\"
+    return any(m.start() == m.end() for m in pcre.finditer(pattern, sample))
+
+
+def _combined_split_pattern(stages: list[Any]) -> str | None:
+    """Fold ``Sequence[Split..., ByteLevel(no regex)]`` into one pattern.
+
+    Sequential isolated splits make every earlier match a boundary.  A later
+    letter run must not swallow characters an earlier ``[class]+`` stage
+    isolates (DeepSeek V4 isolates CJK before its GPT-style letter run), and
+    trailing whitespace before such a boundary behaves as end-of-piece.
+    """
+    if len(stages) < 2:
+        return None
+    last = stages[-1]
+    if (
+        last.get("type") != "ByteLevel"
+        or last.get("use_regex", True)
+        or last.get("add_prefix_space", False)
+    ):
+        return None
+    excluded: list[str] = []
+    boundaries: list[str] = []
+    parts: list[str] = []
+    for stage in stages[:-1]:
+        if stage.get("type") != "Split":
+            return None
+        if stage.get("behavior", "Isolated") != "Isolated" or stage.get("invert", False):
+            return None
+        raw_pattern = (stage.get("pattern") or {}).get("Regex")
+        if not isinstance(raw_pattern, str) or not raw_pattern:
+            return None
+        if _split_can_match_empty(raw_pattern):
+            return None
+        pattern = raw_pattern
+        if boundaries:
+            pattern = pattern.replace(
+                r"\s+(?!\S)",
+                r"\s+(?:(?!\S)|" + "|".join(boundaries) + r")",
+            )
+        isolated = _isolated_class(raw_pattern)
+        if isolated is not None:
+            excluded.append(isolated)
+            boundaries.append(f"(?=[{isolated}])")
+        if r"\p{N}" in raw_pattern:
+            boundaries.append(r"(?=\p{N})")
+        for body in excluded:
+            pattern = pattern.replace(
+                r"[\p{L}\p{M}]+",
+                r"(?[[\p{L}\p{M}]&[^" + body + r"]])+",
+            )
+        parts.append(pattern)
+    # Split keeps unmatched text as gap pieces; add the complementary run so
+    # the synthesized pattern truly covers every character (needed for the
+    # native full-coverage fast path).  Cf/control characters land here.
+    combined = "|".join(f"(?:{part})" for part in parts) + (
+        r"|(?:[^\s\p{L}\p{M}\p{P}\p{S}\p{N}]+)"
+    )
+    # Match the Rust regex White_Space set instead of PCRE2's \s.
+    return combined.replace(r"\s", r"\p{White_Space}").replace(
+        r"\S", r"\P{White_Space}"
+    )
 
 
 _SPECIAL_TOKEN_FIELDS = (
@@ -278,16 +373,41 @@ def _can_flatten_bpe_merges(
 
 
 def _complex_added_tokens(graph: dict[str, Any], *, before_normalization: bool) -> bool:
+    # An empty ``Sequence`` normalizer is the identity; it cannot reorder the
+    # raw/special matching passes the way a real normalizer can.
+    normalizes = bool(_normalizer_chain(graph.get("normalizer")))
     return any(
         not token.get("special")
         or any(token.get(flag) for flag in ("lstrip", "rstrip", "single_word"))
         or (
-            graph.get("normalizer") is not None
+            normalizes
             and "normalized" in token
             and bool(token["normalized"]) == before_normalization
         )
         for token in graph.get("added_tokens", [])
     )
+
+
+def _bpe_added_tokens_complex(graph: dict[str, Any]) -> bool:
+    """BPE can match ordinary added tokens natively unless they trim words."""
+    normalizes = bool(_normalizer_chain(graph.get("normalizer")))
+    for token in graph.get("added_tokens", []):
+        if any(token.get(flag) for flag in ("lstrip", "rstrip", "single_word")):
+            return True
+        if normalizes and "normalized" in token:
+            return True
+    return False
+
+
+def _added_tokens_map(graph: dict[str, Any]) -> dict[str, int]:
+    """Every added token is matched literally before pre-tokenization."""
+    added: dict[str, int] = {}
+    for entry in graph.get("added_tokens", []):
+        content = entry.get("content")
+        token_id = entry.get("id")
+        if isinstance(content, str) and content and type(token_id) is int:
+            added[content] = token_id
+    return added
 
 
 def _load_serialized_content(
@@ -347,6 +467,10 @@ class _UnicodeContent:
 
 
 def _needs_saved_unicode(graph, backend):
+    if getattr(backend, "_lean_splits", False):
+        # A synthesized multi-stage pattern already applies the saved Unicode
+        # classes and the White_Space translation, so the native engine owns it.
+        return False
     if isinstance(backend, WordPieceProcessor):
         return True
     if not isinstance(backend, Encoding):
@@ -367,16 +491,19 @@ def _bpe_requires_serialized(
 ) -> bool:
     pre = graph.get("pre_tokenizer") or {}
     decoder = graph.get("decoder") or {}
+    combined: str | None = None
     if pre.get("type") == "Sequence":
-        stages = pre.get("pretokenizers", [])
-        if (
-            len(stages) != 2
-            or stages[0] is not split
-            or stages[1].get("type") != "ByteLevel"
-            or stages[1].get("use_regex", True)
-            or stages[1].get("add_prefix_space", False)
-        ):
-            return True
+        combined = _combined_split_pattern(_pre_tokenizer_stages(pre))
+        if combined is None:
+            stages = pre.get("pretokenizers", [])
+            if (
+                len(stages) != 2
+                or stages[0] is not split
+                or stages[1].get("type") != "ByteLevel"
+                or stages[1].get("use_regex", True)
+                or stages[1].get("add_prefix_space", False)
+            ):
+                return True
     elif pre.get("type") not in ("ByteLevel", "Split"):
         return True
     vocab = model.get("vocab") or {}
@@ -397,7 +524,7 @@ def _bpe_requires_serialized(
         return True
 
     split_pattern = (split or {}).get("pattern") or {}
-    regex = split_pattern.get("Regex")
+    regex = combined if combined is not None else split_pattern.get("Regex")
     if (
         isinstance(regex, str)
         and regex not in _FULL_COVERAGE_SPLITS
@@ -413,14 +540,14 @@ def _bpe_requires_serialized(
             for entry in graph.get("added_tokens", [])
             if entry.get("special")
         }
-        if True in special_normalization_modes and (
+        if combined is None and True in special_normalization_modes and (
             normalizers or False in special_normalization_modes
         ):
             # The saved matcher runs the raw pass before normalizing and
             # matching the remaining text, even without a normalizer.
             return True
 
-        if isinstance(regex, str) and (
+        if combined is None and isinstance(regex, str) and (
             "$" in regex
             or "^" in regex.replace("[^", "[")
             or pcre.search(r"\\[hHvV]|\(\?[isx-]*m", regex)
@@ -492,7 +619,12 @@ def _bpe_encoding(
         )
     split = _find_pre_tokenizer(pre_tokenizer, "Split")
     split_mode = "none"
-    if (
+    combined_split = pre_tokenizer.get("type") == "Sequence" and (
+        _combined_split_pattern(_pre_tokenizer_stages(pre_tokenizer)) is not None
+    )
+    if combined_split:
+        split_mode = "isolated"
+    elif (
         split is not None
         and _pre_tokenizer_pattern(split) == pattern
         and not split.get("invert", False)
@@ -501,10 +633,11 @@ def _bpe_encoding(
             "isolated" if split.get("behavior", "Isolated") != "Removed" else "removed"
         )
 
+    added_tokens = _added_tokens_map(graph)
     added_ids = {
-        int(entry["id"])
-        for entry in graph.get("added_tokens", [])
-        if entry.get("special") and vocab.get(entry["content"]) != entry["id"]
+        token_id
+        for content, token_id in added_tokens.items()
+        if vocab.get(content) != token_id
     }
     token_ids: dict[bytes, int] = {}
     for token, token_id in vocab.items():
@@ -545,15 +678,21 @@ def _bpe_encoding(
     if pre_tokenizer.get("type") == "ByteLevel" and pre_tokenizer.get("add_prefix_space"):
         encoding_class = _ByteLevelPrefixEncoding
 
-    return encoding_class(
+    matched_specials = dict(_special_tokens(graph, config))
+    matched_specials.update(added_tokens)
+    encoding = encoding_class(
         name,
         pat_str=pattern,
         mergeable_ranks=merge_ranks,
         token_ids=token_ids,
-        special_tokens=_special_tokens(graph, config),
+        special_tokens=matched_specials,
         runtime=runtime,
         split_mode=split_mode,
+        full_coverage_override=True if combined_split else None,
     )
+    if combined_split:
+        encoding._lean_splits = True
+    return encoding
 
 
 def _has_legacy_metaspace_pipeline(graph: dict[str, Any]) -> bool:
@@ -1661,7 +1800,7 @@ def load(
             qwen_vocab, merges_file=qwen_merges, tokenizer_config_file=config_path
         )
         normalizer = None
-    elif model_type == "BPE" and _complex_added_tokens(graph, before_normalization=False):
+    elif model_type == "BPE" and _bpe_added_tokens_complex(graph):
         backend = _load_serialized_content(graph, content)
         normalizer = None
     elif (
