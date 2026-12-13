@@ -132,6 +132,11 @@ current messages, configuration, and keyword arguments.
   native BPE per piece when the merge table can be flattened without changing
   merge order. Graphs that drop unknown symbols filter absent bytes before
   running native merges.
+- Eligible graphs with ByteLevel alone or an individual Digits stage followed
+  by ByteLevel can also pre-tokenize compatible spans in the native engine
+  when ByteLevel uses its regular expression without adding a prefix space.
+  Spans containing bytes absent from the vocabulary use the saved split stages
+  so absent bytes can be discarded inside each piece.
 - Saved graphs with the Qwen split and ByteLevel stages can use the native
   BPE engine when the vocabulary has all byte symbols and the merge table
   can be flattened without changing merge order. Added-token matching and
