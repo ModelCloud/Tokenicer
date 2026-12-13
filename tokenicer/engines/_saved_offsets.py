@@ -212,6 +212,7 @@ def encode_saved_bytelevel(backend, text, pair, *, special_tokens, is_pretokeniz
     kind = processor.get("type")
     scan = backend._native_scan
     normalizer = backend.graph.get("normalizer")
+    padding = backend.padding
     if (
         not callable(align)
         or scan
@@ -221,7 +222,15 @@ def encode_saved_bytelevel(backend, text, pair, *, special_tokens, is_pretokeniz
             normalizer is not None
             and (scan == "bytelevel" or normalizer != {"type": "NFC"})
         )
-        or backend.padding is not None
+        # A single result is already the longest row in its batch.
+        or (
+            padding is not None
+            and (
+                not isinstance(padding, dict)
+                or padding.get("strategy") != "BatchLongest"
+                or padding.get("pad_to_multiple_of") is not None
+            )
+        )
         or backend.truncation is not None
         or kind not in (None, "ByteLevel", "RobertaProcessing", "TemplateProcessing")
     ):

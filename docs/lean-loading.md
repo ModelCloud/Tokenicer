@@ -146,7 +146,10 @@ current messages, configuration, and keyword arguments.
   so absent bytes can be discarded inside each piece.
 - The explicit serialized adapter offers `encode_with_offsets` for these
   native ByteLevel graphs with identity normalization, a matching ByteLevel
-  decoder, and no saved padding or truncation. The result includes IDs, token
+  decoder, and no saved truncation. With saved `BatchLongest` padding and no
+  padding multiple, its single result already fills the batch width. Fixed
+  padding or rounding to a multiple requires a different alignment pipeline.
+  The result includes IDs, token
   spellings, half-open Unicode character offsets, word and sequence IDs,
   type IDs, and special-token and attention masks. A token may share a
   character offset with another token when BPE splits that character's
