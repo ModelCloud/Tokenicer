@@ -507,6 +507,19 @@ def _split_at_delimiter(text, delimiter):
         yield start, len(text)
 
 
+@cache
+def _bert_pretokenizer_pattern():
+    # The saved BERT pre-tokenizer uses Unicode 9 punctuation plus the
+    # ASCII punctuation ranges. Use those exact ranges on every host.
+    punctuation = r"\x{21}-\x{2f}\x{3a}-\x{40}\x{5b}-\x{60}\x{7b}-\x{7e}"
+    punctuation += "".join(
+        rf"\x{{{start:x}}}-\x{{{end - 1:x}}}"
+        for start, end in zip(PUNCTUATION[::2], PUNCTUATION[1::2], strict=True)
+    )
+    whitespace = "".join(rf"\x{{{ord(char):x}}}" for char in SPACE)
+    return f"[{punctuation}]|[^{punctuation}{whitespace}]+"
+
+
 def _bert_pretokenize(text, _first):
     output = []
     start = 0

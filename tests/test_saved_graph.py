@@ -874,3 +874,75 @@ def test_saved_byte_fallback_sequence_preserves_empty_token_boundaries(tmp_path)
     assert actual._backend._backend._byte_fallback_decoder[0] is None
     assert actual.decode([0, 1, 2]) == reference.decode([0, 1, 2]) == "��"
     assert actual.decode([0, 2]) == reference.decode([0, 2]) == "é"
+
+
+def test_saved_end_of_word_bpe_uses_native_pair_segmentation(tmp_path, monkeypatch):
+    backend = native(EngineConfig())
+    if getattr(backend, "PairBPE", None) is None:
+        pytest.skip("native pair BPE engine unavailable")
+
+    from tokenicer.engines._saved_graph import _BPE
+
+    vocab = {
+        "<unk>": 0,
+        "a": 1,
+        "b</w>": 2,
+        "ab</w>": 3,
+        "a</w>": 4,
+        "!</w>": 5,
+        "é</w>": 6,
+        "؟</w>": 7,
+        "b": 8,
+    }
+    reference = Tokenizer(
+        models.BPE(
+            vocab, [("a", "b</w>")], unk_token="<unk>", end_of_word_suffix="</w>"
+        )
+    )
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.BPEDecoder()
+    reference.add_special_tokens([AddedToken("<marker>", special=True)])
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load(path)
+
+    def unexpected_python(*_args):
+        pytest.fail("Eligible end-of-word pieces used the Python BPE segmenter")
+
+    monkeypatch.setattr(_BPE, "__call__", unexpected_python)
+    texts = [" ab!\r\na ", "é؟ab", "ab🦊", "🦊é", "ab<marker>a", "ab\u2007a\u001cb", ""]
+    expected = [reference.encode(text).ids for text in texts]
+    assert [actual.encode(text) for text in texts] == expected
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(actual.encode, texts * 8)) == expected * 8
+
+
+def test_saved_end_of_word_bpe_keeps_backward_pair_dependencies(tmp_path):
+    vocab = {"<unk>": 0, "a": 1, "b": 2, "c</w>": 3, "ab": 4, "aba": 5}
+    reference = Tokenizer(
+        models.BPE(
+            vocab,
+            [("ab", "a"), ("a", "b")],
+            unk_token="<unk>",
+            end_of_word_suffix="</w>",
+        )
+    )
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load(path)
+    assert reference.encode("ababc").ids == [5, 2, 3]
+    assert actual.encode("ababc") == [5, 2, 3]
+    assert getattr(actual._backend._backend, "_native_pair_bpe", None) is None
+
+
+def test_saved_pair_bpe_keeps_literal_one_character_suffix(tmp_path):
+    vocab = {"<unk>": 0, "_": 1, "a_": 2}
+    reference = Tokenizer(
+        models.BPE(vocab, [], unk_token="<unk>", end_of_word_suffix="_")
+    )
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load(path)
+    assert reference.encode("_a").ids == [1, 2]
+    assert actual.encode("_a") == [1, 2]
