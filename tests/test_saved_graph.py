@@ -52,6 +52,39 @@ def test_saved_ctc_decodes_repeated_and_padding_tokens(tmp_path):
     assert actual.decode(ids) == reference.decode(ids) == "aa b"
 
 
+def test_saved_byte_fallback_requires_ascii_hexadecimal(tmp_path):
+    cases = [
+        (("<0x 1>",), "<0x 1>"),
+        (("<0x\t1>",), "<0x\t1>"),
+        (("<0x1\n>",), "<0x1\n>"),
+        (("<0x١١>",), "<0x١١>"),
+        (("<0xＦＦ>",), "<0xＦＦ>"),
+        (("<0x-1>",), "<0x-1>"),
+        (("<0x1+>",), "<0x1+>"),
+        (("<0X41>",), "<0X41>"),
+        (("<0x+1>",), "\x01"),
+        (("<0x0a>",), "\n"),
+        (("<0x41>",), "A"),
+        (("<0xC3>", "<0xA9>"), "é"),
+        (("<0x41>", "<0xFF>"), "\ufffd\ufffd"),
+        (("<0xC3>", "<0x 1>", "<0xA9>"), "\ufffd<0x 1>\ufffd"),
+        (("<0xC3>", "<0xA9>", "▁x", "<0x41>"), "é xA"),
+    ]
+    pieces = dict.fromkeys(piece for tokens, _ in cases for piece in tokens)
+    vocab = {piece: index for index, piece in enumerate(pieces)}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.decoder = decoders.Sequence(
+        [decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse()]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+
+    for tokens, expected in cases:
+        ids = [vocab[token] for token in tokens]
+        assert reference.decode(ids) == expected
+        assert actual.decode(ids) == expected
+
+
 @pytest.mark.parametrize("byte_fallback", [False, True])
 def test_saved_unigram_keeps_double_precision_scores(tmp_path, byte_fallback):
     vocab = [("<unk>", -12), ("a", -1.0), ("b", -1.0), ("ab", -2.00000001)]
