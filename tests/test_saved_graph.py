@@ -302,6 +302,45 @@ def test_saved_nfc_normalizes_across_unicode9_runs_only():
     assert normalizer({"type": "NFC"})(text) == expected
 
 
+def test_saved_native_bpe_skips_interpreter_merge_table(monkeypatch):
+    from tokenicer.engines import _saved_graph
+
+    if native(EngineConfig()) is None:
+        pytest.skip("native encoder unavailable")
+    graph = {
+        "model": {
+            "type": "BPE",
+            "vocab": {"a": 0, "b": 1, "ab": 2},
+            "merges": [["a", "b"]],
+        },
+        "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": False},
+        "decoder": {"type": "ByteLevel"},
+    }
+
+    def unexpected(*args):
+        pytest.fail("the native encoder should not construct the Python pair table")
+
+    monkeypatch.setattr(_saved_graph, "_BPE", unexpected)
+    tokenizer = _saved_graph.SavedGraph(graph, apply_batch_defaults=False)
+    assert tokenizer.encode("ab", add_special_tokens=False).ids == [2]
+
+
+def test_native_saved_bpe_still_rejects_missing_merge_token():
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    graph = {
+        "model": {
+            "type": "BPE",
+            "vocab": {"a": 0, "b": 1},
+            "merges": [["a", "b"]],
+        },
+        "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": False},
+        "decoder": {"type": "ByteLevel"},
+    }
+    with pytest.raises(ValueError, match="BPE merge token missing.*ab"):
+        SavedGraph(graph, apply_batch_defaults=False)
+
+
 def test_saved_qwen_graph_runs_native_bpe_with_normalization_and_added_tokens(tmp_path):
     vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
     vocab.update({"ab": 256, "abc": 257})

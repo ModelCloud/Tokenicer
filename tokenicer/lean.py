@@ -642,39 +642,60 @@ def _bpe_requires_serialized(
     )
 
 
-def _flatten_bpe_vocabulary(vocab, merges, added_ids=()):
+def _flatten_bpe_vocabulary(
+    vocab, merges, added_ids=(), *, validate_saved_merges=False
+):
     token_ids: dict[bytes, int] = {}
+    vocabulary_bytes: dict[str, bytes] = {}
+    merge_ranks: dict[bytes, int] = {}
+    priority = 0
     for token, token_id in vocab.items():
         token_id = int(token_id)
         if token_id in added_ids:
             # The saved decoder gives the added piece precedence over the model.
             return None
-        token_ids.setdefault(_token_bytes(token), token_id)
+        raw = _token_bytes(token)
+        vocabulary_bytes[token] = raw
+        token_ids.setdefault(raw, token_id)
+        if len(raw) == 1:
+            merge_ranks.setdefault(raw, priority)
+            priority += 1
     if len(token_ids) != len(vocab):
         # Distinct saved pieces with the same decoded bytes still have distinct IDs.
         return None
 
-    merge_ranks: dict[bytes, int] = {}
-    priority = 0
-    for token, token_id in vocab.items():
-        raw = _token_bytes(token)
-        if len(raw) == 1:
-            merge_ranks.setdefault(raw, priority)
-            priority += 1
     declared: dict[bytes, tuple[bytes, bytes]] = {}
     requires_pairs = False
     for index, merge in enumerate(merges):
-        parts = merge if isinstance(merge, list) else str(merge).split(" ")
+        if validate_saved_merges and not isinstance(merge, (list, tuple, str)):
+            return None
+        parts = (
+            merge
+            if isinstance(merge, list)
+            or (validate_saved_merges and isinstance(merge, tuple))
+            else str(merge).split(" ")
+        )
         if len(parts) != 2:
+            if validate_saved_merges:
+                return None
             continue
-        left, right = _token_bytes(parts[0]), _token_bytes(parts[1])
+        first, second = parts
+        left = vocabulary_bytes.get(first) if isinstance(first, str) else None
+        right = vocabulary_bytes.get(second) if isinstance(second, str) else None
+        missing_part = left is None or right is None
+        if validate_saved_merges and (missing_part or first + second not in vocab):
+            # Fall back to the saved interpreter for its validation error.
+            return None
+        if missing_part:
+            left, right = _token_bytes(first), _token_bytes(second)
         merged = left + right
         # A merge without a result in the vocabulary cannot emit that token.
         if merged not in token_ids:
             continue
-        requires_pairs |= merged in declared or any(part not in vocab for part in parts)
+        requires_pairs |= merged in declared or missing_part
         declared[merged] = left, right
         merge_ranks.setdefault(merged, 256 + index)
+    del vocabulary_bytes
     if requires_pairs or not _can_flatten_bpe_merges(declared, merge_ranks):
         return None
     return merge_ranks, token_ids

@@ -20,6 +20,7 @@
 - Decode saved ByteLevel graphs using the native byte reconstruction table.
 - Restore standalone loading of the original Salesforce CTRL vocabulary and pair-ranked BPE merges.
 - Use the native BPE encoder and decoder for eligible saved Qwen graphs. Preserve saved normalization and added-token rules.
+- Reduce cold load time and peak memory for eligible saved BPE graphs by constructing the Python merge table only when the native table is unavailable.
 - Allow explicit Qwen2 and Dream vocabulary and merge loads to require native BPE.
 - Load Qwen4 checkpoints from their published tokenizer-compat graph.
 - Use native whole-span pre-tokenization for Qwen4 with exact vocabulary-only matches.
