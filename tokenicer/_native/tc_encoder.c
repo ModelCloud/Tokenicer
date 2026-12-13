@@ -916,6 +916,14 @@ static size_t tc_alignment_scalar_at(const uint8_t *text, size_t length,
                                      size_t *scalar) {
     /* Keep the cursor at the first byte of the current scalar. Adjacent tokens
      * can share that scalar when BPE splits its UTF-8 representation. */
+    while (*cursor > byte) {
+        /* A reset-start inside a regex subroutine can overlap the preceding
+         * match. Rewind to the scalar covering that earlier byte. */
+        do {
+            (*cursor)--;
+        } while ((text[*cursor] & 0xc0u) == 0x80u);
+        (*scalar)--;
+    }
     while (*cursor < byte) {
         size_t next = *cursor + 1;
         while (next < length && (text[next] & 0xc0u) == 0x80u) {

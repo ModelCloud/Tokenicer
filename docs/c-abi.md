@@ -241,7 +241,8 @@ unchanged. Exact-version consumers must update their version check.
 ABI v9 appends `encode_aligned_chars`. It emits the same token IDs and
 piece indices, with half-open offsets in Unicode scalar values. The range
 for a token covers every scalar it touches, so tokens that split a UTF-8
-scalar have overlapping ranges. Free the result with `alignment_free`.
+scalar have overlapping ranges. If the regex returns overlapping matches,
+character ranges also preserve that overlap. Free the result with `alignment_free`.
 The existing ABI prefix is unchanged. Exact-version consumers must update
 their version check.
 
