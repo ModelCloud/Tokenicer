@@ -7,18 +7,25 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import repeat
 
-from ._saved_text import SPACE, _nfc_source_offsets
+from ._saved_text import SPACE, _literal_alternatives, _nfc_source_offsets
 
 _CONTINUATION_BYTES = bytes(range(0x80, 0xC0))
 _TRIM_CHARS = SPACE + "Ġ"
 _TRIM_EDGES = frozenset(_TRIM_CHARS)
 _UNAVAILABLE = "Tokenicer: offsets are unavailable for this saved graph"
+_SPACE_TO_METASPACE = {"type": "Replace", "pattern": {"String": " "}, "content": "▁"}
 _UNIGRAM_METASPACE_PREFIX = {
     "type": "Sequence",
     "normalizers": [
         {"type": "Prepend", "prepend": "▁"},
-        {"type": "Replace", "pattern": {"String": " "}, "content": "▁"},
+        _SPACE_TO_METASPACE,
     ],
+}
+_METASPACE_FIRST = {
+    "type": "Metaspace",
+    "replacement": "▁",
+    "prepend_scheme": "first",
+    "split": False,
 }
 
 
@@ -304,18 +311,88 @@ def encode_saved_bytelevel(backend, text, pair, *, special_tokens, is_pretokeniz
     return result
 
 
+def _unigram_alignment_profile(graph):
+    normalizer = graph.get("normalizer")
+    pre_tokenizer = graph.get("pre_tokenizer")
+    if pre_tokenizer is None:
+        if normalizer is None:
+            return "identity"
+        if normalizer == _UNIGRAM_METASPACE_PREFIX:
+            return "prefix"
+        return None
+    if (
+        normalizer
+        != {
+            "type": "Sequence",
+            "normalizers": [_SPACE_TO_METASPACE],
+        }
+        or pre_tokenizer.get("type") != "Sequence"
+    ):
+        return None
+    stages = pre_tokenizer.get("pretokenizers", ())
+    if len(stages) != 2 or stages[0] != _METASPACE_FIRST:
+        return None
+    split = stages[1]
+    pattern = split.get("pattern") or {}
+    if (
+        split.get("type") != "Split"
+        or split.get("behavior") != "Isolated"
+        or split.get("invert", False)
+    ):
+        return None
+    if pattern.keys() == {"String"} and isinstance(pattern["String"], str):
+        return "metaspace_split" if pattern["String"] else None
+    if pattern.keys() == {"Regex"} and isinstance(pattern["Regex"], str):
+        if _literal_alternatives(pattern["Regex"]) is not None:
+            return "metaspace_split"
+    return None
+
+
+def _unigram_pieces(backend, profile, text):
+    with_split = profile == "metaspace_split"
+    word = 0
+    first = True
+    for raw, raw_id, raw_start in backend.raw_tokens.split(text):
+        if raw_id is not None:
+            yield raw_id, raw, raw_start, word, None
+            word += 1
+            first = False
+            continue
+        normalized = backend.normalize(raw)
+        parts = (
+            backend.normalized_tokens.split(normalized)
+            if with_split
+            else ((normalized, None, 0),)
+        )
+        for part, added, part_start in parts:
+            origin = raw_start + part_start
+            if added is not None:
+                yield added, part, origin, word, None
+                word += 1
+            elif part:
+                prefix = (
+                    first and not part.startswith("▁")
+                    if with_split
+                    else profile == "prefix"
+                )
+                pieces = backend.pre_tokenize(part, first) if with_split else (part,)
+                position = origin
+                for piece in pieces:
+                    yield None, piece, position, word, origin if prefix else None
+                    position += len(piece)
+                    word += 1
+            first = False
+
+
 def _encode_saved_unigram(backend, text, pair, *, special_tokens, is_pretokenized):
     model = backend.encode_piece
     align = getattr(model._native, "encode_aligned", None)
     graph = backend.graph
-    normalizer = graph.get("normalizer")
     padding = backend.padding
     if (
         align is None
         or pair is not None
         or is_pretokenized
-        or graph.get("pre_tokenizer") is not None
-        or normalizer not in (None, _UNIGRAM_METASPACE_PREFIX)
         or (
             padding is not None
             and (
@@ -325,11 +402,16 @@ def _encode_saved_unigram(backend, text, pair, *, special_tokens, is_pretokenize
             )
         )
         or backend.truncation is not None
-        or any(
-            entry.get(flag)
-            for entry in backend.entries
-            for flag in ("normalized", "single_word", "lstrip", "rstrip")
+    ):
+        raise NotImplementedError(_UNAVAILABLE)
+    profile = backend._unigram_alignment_profile
+    if profile is None or any(
+        any(entry.get(flag) for flag in ("single_word", "lstrip", "rstrip"))
+        or (
+            entry.get("normalized")
+            and (profile != "metaspace_split" or " " in entry["content"])
         )
+        for entry in backend.entries
     ):
         raise NotImplementedError(_UNAVAILABLE)
     processor = graph.get("post_processor")
@@ -349,33 +431,35 @@ def _encode_saved_unigram(backend, text, pair, *, special_tokens, is_pretokenize
                 result.append_boundary(*slot)
             continue
         before = len(result.ids)
-        for word, (raw, added, origin) in enumerate(backend.raw_tokens.split(text)):
+        for added, piece, position, word, prefix_origin in _unigram_pieces(
+            backend, profile, text
+        ):
             if added is not None:
                 result.ids.append(added)
-                result.tokens.append(raw)
-                result.offsets.append((origin, origin + len(raw)))
+                result.tokens.append(piece)
+                result.offsets.append((position, position + len(piece)))
                 result.word_ids.append(word)
                 continue
-            normalized = backend.normalize(raw)
             try:
-                aligned = align(normalized)
+                aligned = align(piece)
             except IndexError as error:
                 raise ValueError(
                     "Tokenicer: Unigram unknown token missing from the vocabulary"
                 ) from error
             for token_id, start, end in aligned:
                 token = (
-                    normalized[start:end]
+                    piece[start:end]
                     if token_id == model.unknown
                     else model._rows[token_id][0]
                 )
-                if normalizer is not None:
-                    # The saved prepended marker inherits the first scalar's
-                    # range, even when a token consists solely of that marker.
-                    start, end = max(0, start - 1), max(1, end - 1)
+                start, end = position + start, position + end
+                if prefix_origin is not None:
+                    # The prepended marker inherits the first scalar's range.
+                    start = max(prefix_origin, start - 1)
+                    end = max(prefix_origin + 1, end - 1)
                 result.ids.append(token_id)
                 result.tokens.append(token)
-                result.offsets.append((origin + start, origin + end))
+                result.offsets.append((start, end))
                 result.word_ids.append(word)
         count = len(result.ids) - before
         result.sequence_ids.extend(repeat(0, count))

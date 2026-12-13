@@ -62,6 +62,7 @@
 - Run saved Unigram segmentation in C with double-precision scores and saved unknown and byte-fallback rules. C consumers can use the new encoder through ABI v5.
 - Fuse saved Unigram literal ASCII MergedWithNext splitting and segmentation in C, including the published OmniASR LLM tokenizer (ABI v12).
 - Support native saved Unigram character alignment for singular Fuyu-style graphs, including byte-fallback ranges and template metadata (ABI v14).
+- Preserve source offsets and word IDs in saved Persimmon-style Unigram graphs with first-only Metaspace and an isolated literal Split.
 - Decode saved Unigram Fuse and compatible Metaspace graphs natively. Metaspace removes every replacement marker in the first retained token when the saved prepend scheme is enabled.
 
 - Reduce memory pressure during concurrent BPE string decode by using CPython’s strict UTF-8 conversion for valid output and retrying malformed output with replacement.

@@ -4,7 +4,16 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from tokenizers import AddedToken, Tokenizer, decoders, models, normalizers, processors
+from tokenizers import (
+    AddedToken,
+    Regex,
+    Tokenizer,
+    decoders,
+    models,
+    normalizers,
+    pre_tokenizers,
+    processors,
+)
 
 from tokenicer.engines import EngineConfig
 from tokenicer.engines._jit import native
@@ -104,3 +113,43 @@ def test_saved_unigram_identity_alignment_and_qualification(tmp_path, monkeypatc
     monkeypatch.setattr(tokenizer._backend.encode_piece, "_native", None)
     with pytest.raises(NotImplementedError, match="offsets are unavailable"):
         tokenizer.encode_with_offsets("a")
+
+
+def test_saved_unigram_literal_isolated_metaspace_alignment(tmp_path):
+    if not hasattr(native(EngineConfig()), "SavedUnigram"):
+        pytest.skip("native saved Unigram engine unavailable")
+    path = tmp_path / "tokenizer.json"
+    reference = _saved_unigram(path)
+    reference.normalizer = normalizers.Sequence([normalizers.Replace(" ", "▁")])
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Metaspace(
+                replacement="▁", prepend_scheme="first", split=False
+            ),
+            pre_tokenizers.Split(Regex("▁▁|▁|ab|aba"), behavior="isolated"),
+        ]
+    )
+    reference.add_special_tokens([AddedToken("<s>", normalized=True, special=True)])
+    reference.add_tokens([AddedToken("★", normalized=True)])
+    reference.save(str(path))
+    tokenizer = load_serialized(path)
+    for text in ("", "ababa", "a<s>b", "a★b", "  🙂 b  ", "aé★\u0378\u0379", "<s> a"):
+        for special in (False, True):
+            row = tokenizer.encode_with_offsets(text, special_tokens=special)
+            expected = reference.encode(text, add_special_tokens=special)
+            assert [getattr(row, field) for field in _FIELDS] == [
+                getattr(expected, field) for field in _FIELDS
+            ]
+            assert row.ids == tokenizer.encode(text, special_tokens=special)
+
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Metaspace(
+                replacement="▁", prepend_scheme="first", split=False
+            ),
+            pre_tokenizers.Split(Regex(r"\p{L}+"), behavior="isolated"),
+        ]
+    )
+    reference.save(str(path))
+    with pytest.raises(NotImplementedError, match="offsets are unavailable"):
+        load_serialized(path).encode_with_offsets("ab")
