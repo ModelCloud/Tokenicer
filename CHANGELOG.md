@@ -32,6 +32,8 @@
   when normalization preserves the source text.
 - Project supported NFC contractions and canonical substitutions back to their
   source offsets in saved Qwen graphs.
+- Project reordered and expanded NFC text to source offsets in saved Qwen
+  graphs while limiting remapping to changed spans between shared whitespace.
 - Accept pass-through templates in saved ByteLevel alignment, including the
   effective Qwen3-Omni tokenizer graph.
 - Preserve single-row offsets with saved `BatchLongest` padding when no padding

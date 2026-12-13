@@ -549,7 +549,11 @@ def _normalize_unicode(form, text):
     return "".join(output)
 
 
-def _nfc_source_offsets(source, normalized):
+def _unicode9_combining_class(char):
+    return unicodedata.combining(char) if _in_ranges(ASSIGNED, char) else 0
+
+
+def _ordered_nfc_source_offsets(source, normalized):
     """Map NFC scalars when they consume ordered, whole source scalars."""
     origins = array("Q")
     cursor = 0
@@ -566,9 +570,7 @@ def _nfc_source_offsets(source, normalized):
         # and attaches the composed scalar to that group's first character.
         decomposed = _normalize_unicode("NFD", char)
         for scalar in decomposed:
-            combining_class = (
-                unicodedata.combining(scalar) if _in_ranges(ASSIGNED, scalar) else 0
-            )
+            combining_class = _unicode9_combining_class(scalar)
             if combining_class and combining_class < previous_class:
                 return None
             previous_class = combining_class
@@ -586,6 +588,94 @@ def _nfc_source_offsets(source, normalized):
         if matched != len(decomposed):
             return None
     return origins if cursor == length else None
+
+
+def _nfc_decomposition(source):
+    pending = []
+    for original in source:
+        for index, char in enumerate(_normalize_unicode("NFD", original)):
+            combining_class = _unicode9_combining_class(char)
+            unit = combining_class, char, int(index != 0)
+            if combining_class:
+                pending.append(unit)
+                continue
+            if pending:
+                pending.sort(key=lambda item: item[0])
+                yield from pending
+                pending.clear()
+            yield unit
+    pending.sort(key=lambda item: item[0])
+    yield from pending
+
+
+def _recomposed_nfc_source_offsets(source, normalized):
+    composed = []
+    starter_index = None
+    last_class = 0
+    for combining_class, char, delta in _nfc_decomposition(source):
+        if starter_index is not None and (
+            not last_class or last_class < combining_class
+        ):
+            starter, starter_delta = composed[starter_index]
+            if _in_ranges(ASSIGNED, starter) and _in_ranges(ASSIGNED, char):
+                combined = unicodedata.normalize("NFC", starter + char)
+                if len(combined) == 1 and _in_ranges(ASSIGNED, combined):
+                    composed[starter_index] = combined, starter_delta + delta - 1
+                    continue
+        if not combining_class:
+            starter_index = len(composed)
+        composed.append((char, delta))
+        last_class = combining_class
+    if "".join(char for char, _ in composed) != normalized:
+        return None
+
+    # Tokenizers' normalization alignment carries a delta of +1 for an
+    # inserted scalar. It shares the previous source scalar's coordinates.
+    # A negative delta consumes that many additional source scalars.
+    origins = array("Q")
+    cursor = 0
+    for _, delta in composed:
+        if delta == 1:
+            if not cursor:
+                return None
+            origins.append(cursor - 1)
+        else:
+            if cursor >= len(source):
+                return None
+            origins.append(cursor)
+            cursor += 1 - delta
+    return origins if cursor == len(source) else None
+
+
+def _nfc_source_offsets(source, normalized):
+    # ASCII whitespace separates independent normalization spans. Matching
+    # ends outside those boundaries retain their original coordinates.
+    boundaries = " \t\n\r\v\f"
+    start = suffix = 0
+    for index, (before, after) in enumerate(zip(source, normalized), 1):
+        if before != after:
+            break
+        if before in boundaries:
+            start = index
+    for width in range(1, min(len(source), len(normalized)) - start + 1):
+        before = source[-width]
+        if before != normalized[-width]:
+            break
+        if before in boundaries:
+            suffix = width
+
+    stop = len(source) - suffix
+    original_span = source[start:stop]
+    normalized_span = normalized[start : len(normalized) - suffix]
+    origins = _ordered_nfc_source_offsets(original_span, normalized_span)
+    if origins is None:
+        origins = _recomposed_nfc_source_offsets(original_span, normalized_span)
+    if origins is None or (not start and not suffix):
+        return origins
+    result = array("Q", range(start))
+    result.extend(start + origin for origin in origins)
+    result.extend(range(stop, len(source)))
+    return result
 
 
 def _remove_marks(marks, text):
