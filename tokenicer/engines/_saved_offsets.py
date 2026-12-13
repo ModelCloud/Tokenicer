@@ -47,8 +47,8 @@ def _rows(backend, align, raw_offsets, text):
     source_bytes = (
         str.encode(text) if not source_is_ascii and (raw_offsets or missing) else None
     )
-    position = piece_index = 0
-    for raw, raw_id in backend.raw_tokens.split(text):
+    piece_index = 0
+    for raw, raw_id, raw_start in backend.raw_tokens.split(text):
         if raw_id is None:
             if normalize is not None and normalize(raw) != raw:
                 raise NotImplementedError(
@@ -56,8 +56,9 @@ def _rows(backend, align, raw_offsets, text):
                 )
             subparts = backend.normalized_tokens.split(raw)
         else:
-            subparts = ((raw, raw_id),)
-        for part, token_id in subparts:
+            subparts = ((raw, raw_id, 0),)
+        for part, token_id, part_start in subparts:
+            position = raw_start + part_start
             if token_id is not None:
                 yield token_id, part, position, position + len(part), piece_index
                 piece_index += 1
@@ -107,7 +108,6 @@ def _rows(backend, align, raw_offsets, text):
                         position + end,
                         piece_index - 1,
                     )
-            position += len(part)
 
 
 def _trim(token, start, end, index, add_prefix_space):

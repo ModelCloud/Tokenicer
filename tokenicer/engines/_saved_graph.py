@@ -514,16 +514,16 @@ class _AddedTokens:
 
     def split(self, text):
         if not self.trie.root:
-            return [(text, None)] if text else []
+            return [(text, None, 0)] if text else []
         output = []
-        cursor = position = 0
+        cursor = literal_end = 0
         candidates = (
             (match.start() for match in self.start_chars.finditer(text))
             if self.start_chars is not None
             else range(len(text))
         )
         for left in candidates:
-            if left < position or text[left] not in self.trie.root:
+            if left < literal_end or text[left] not in self.trie.root:
                 continue
             match = None
             for match in self.trie.prefix_matches(text, left):
@@ -531,7 +531,9 @@ class _AddedTokens:
             if match is None:
                 continue
             right, entry = match
-            position = right
+            # Search boundaries belong to the literal match. Added-token
+            # spans can still overlap after expanding trailing whitespace.
+            literal_end = right
             if entry.get("single_word") and (
                 (left and _word_character(text[left - 1]))
                 or (right < len(text) and _word_character(text[right]))
@@ -540,16 +542,21 @@ class _AddedTokens:
             if entry.get("lstrip"):
                 while left > cursor and text[left - 1] in SPACE:
                     left -= 1
+                left = max(left, cursor)
             if entry.get("rstrip"):
                 while right < len(text) and text[right] in SPACE:
                     right += 1
-                position = right
+            if left > right:
+                raise ValueError(
+                    "Tokenicer: added-token whitespace flags inverted a span"
+                )
             if left > cursor:
-                output.append((text[cursor:left], None))
-            output.append((text[left:right], entry["id"]))
+                output.append((text[cursor:left], None, cursor))
+            if left < right:
+                output.append((text[left:right], entry["id"], left))
             cursor = right
         if cursor < len(text):
-            output.append((text[cursor:], None))
+            output.append((text[cursor:], None, cursor))
         return output
 
 
@@ -910,12 +917,12 @@ class SavedGraph:
         # Keep warm repeated pieces within this request and retain no text
         # or token lists after the request completes.
         cache = {} if self.cache_pieces else None
-        for raw, raw_id in self.raw_tokens.split(text):
+        for raw, raw_id, _ in self.raw_tokens.split(text):
             if raw_id is not None:
                 ids.append(raw_id)
                 first = False
                 continue
-            for part, token_id in self.normalized_tokens.split(self.normalize(raw)):
+            for part, token_id, _ in self.normalized_tokens.split(self.normalize(raw)):
                 if token_id is not None:
                     ids.append(token_id)
                 elif self._can_encode_native_span(part):
