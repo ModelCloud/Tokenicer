@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep saved ByteLevel decode native for model spans when the row includes added tokens.
 - Run native BPE per piece for eligible saved byte-level BPE graphs.
 - Decode saved ByteLevel graphs using the native byte reconstruction table.
 - Use the native BPE encoder and decoder for eligible saved Qwen graphs. Preserve saved normalization and added-token rules.
