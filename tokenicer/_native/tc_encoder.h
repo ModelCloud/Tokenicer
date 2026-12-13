@@ -86,6 +86,7 @@ const uint64_t *tc_encoder_inline_decode_table(const tc_encoder *encoder,
                                                const uint8_t **blob);
 
 #define TC_DECODE_EXTERNAL_TAG 254u
+#define TC_DECODE_EXTERNAL_MAX_LENGTH 0xffffffu
 
 /*
  * Initial decode output estimate per token.  Byte-level BPE tokens are mostly
@@ -100,14 +101,14 @@ static inline size_t tc_decode_inline_size(uint64_t entry) {
     if (tag < TC_DECODE_EXTERNAL_TAG) {
         return tag < 8 ? tag : 8;
     }
-    return (uint8_t)(entry >> 32);
+    return (size_t)((entry >> 32) & TC_DECODE_EXTERNAL_MAX_LENGTH);
 }
 
 /*
  * The high byte contains the size for entries of fewer than eight bytes.
  * An eight-byte entry occupies the entire word unless its last byte would
- * collide with a size or reserved tag. External entries carry a blob offset
- * and length. UINT64_MAX marks an absent token.
+ * collide with a size or reserved tag. External entries carry a 32-bit blob
+ * offset, a 24-bit length, and an 8-bit tag. UINT64_MAX marks an absent token.
  */
 static inline int tc_decode_inline_entry(uint64_t entry, const uint8_t *blob,
                                          uint8_t *output, size_t capacity) {
@@ -128,10 +129,10 @@ static inline int tc_decode_inline_entry(uint64_t entry, const uint8_t *blob,
         }
         return (int)size;
     }
-    unsigned size = (uint8_t)(entry >> 32);
     if (entry == UINT64_MAX) {
         return -2;
     }
+    unsigned size = (unsigned)((entry >> 32) & TC_DECODE_EXTERNAL_MAX_LENGTH);
     if (size > capacity) {
         return -3;
     }
