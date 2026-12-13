@@ -662,6 +662,11 @@ class SavedGraph:
                 for number, piece in added_pieces.items()
             )
         )
+        self._native_added_pieces = {
+            number: piece
+            for number, piece in added_pieces.items()
+            if self._native_decode and number not in model_pieces
+        }
         self.id_to_piece = model_pieces
         self.id_to_piece.update(added_pieces)
         self._bytelevel_decoder = None
@@ -792,6 +797,23 @@ class SavedGraph:
             ids = pad + ids if options.get("direction") == "Left" else ids + pad
         return EncodingRow(ids)
 
+    def _decode_with_added_pieces(self, ids):
+        from ..lean import _token_bytes
+
+        # Decode UTF-8 only after collecting raw bytes. One Unicode scalar can
+        # begin in a model piece and end in an added piece or vice versa.
+        output = bytearray()
+        start = 0
+        for offset, number in enumerate(ids):
+            if (piece := self._native_added_pieces.get(number)) is not None:
+                if start < offset:
+                    output.extend(self._native_bpe.decode_bytes(ids[start:offset]))
+                output.extend(_token_bytes(piece))
+                start = offset + 1
+        if start < len(ids):
+            output.extend(self._native_bpe.decode_bytes(ids[start:]))
+        return output.decode(errors="replace")
+
     def decode(self, ids: Iterable[int], *, skip_special_tokens):
         if self._bytelevel_decoder is not None:
             selected = [
@@ -811,8 +833,12 @@ class SavedGraph:
             skip_special_tokens = False
             try:
                 return self._native_bpe.decode_str(ids)
-            except KeyError:
-                pass
+            except KeyError as error:
+                if error.args[0] in self._native_added_pieces:
+                    try:
+                        return self._decode_with_added_pieces(ids)
+                    except KeyError:
+                        pass  # An unknown or decode-only model ID needs the graph.
         tokens = []
         for value in ids:
             index = _id(value)

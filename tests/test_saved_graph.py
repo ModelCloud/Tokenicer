@@ -267,6 +267,41 @@ def test_saved_bytelevel_decoder_runs_native_for_distinct_ids_and_added_tokens()
     assert tokenizer.decode([], skip_special_tokens=False) == ""
 
 
+def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monkeypatch):
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    alphabet = _bytes_to_unicode()
+    reference = Tokenizer(models.BPE({alphabet[195]: 0, "a": 1}, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(
+        add_prefix_space=False, use_regex=False
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.add_tokens([AddedToken(alphabet[169], normalized=False)])
+    reference.add_special_tokens([AddedToken("<eos>", normalized=False, special=True)])
+    tokenizer = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
+    with monkeypatch.context() as patch:
+        if native(EngineConfig()) is not None:
+            assert tokenizer._native_decode
+
+            def reject_interpreted_decode(_pieces):
+                pytest.fail("interpreted a row containing only model and added IDs")
+
+            patch.setattr(tokenizer, "decode_pieces", reject_interpreted_decode)
+
+        for ids in ([0, 2, 1, 3, 0], [3, 3], [0, 2], [3, 1], [1, 3]):
+            for skip in (False, True):
+                assert tokenizer.decode(
+                    ids, skip_special_tokens=skip
+                ) == reference.decode(ids, skip_special_tokens=skip)
+
+    ids = [0, 2, 0xFFFFFFFF, 3, 0]
+    assert tokenizer.decode(ids, skip_special_tokens=False) == reference.decode(
+        ids, skip_special_tokens=False
+    )
+    with pytest.raises(OverflowError, match="unsigned 32-bit"):
+        tokenizer.decode([3, -1], skip_special_tokens=False)
+
+
 def test_saved_bytelevel_bpe_runs_native_after_digits_split(tmp_path):
     vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
     vocab.update({"ab": 256, "12": 257})
