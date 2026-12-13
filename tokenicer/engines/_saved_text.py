@@ -286,6 +286,10 @@ def _in_ranges(ranges, char):
 def _normalize_unicode(form, text):
     if text.isascii():
         return text
+    # NFC is closed under taking substrings. Each span of Unicode 9 assigned
+    # characters in already-NFC text is normalized under Unicode 9 as well.
+    if form == "NFC" and type(text) is str and unicodedata.is_normalized(form, text):
+        return text
     # Newer characters were inert, with combining class zero, in Unicode 9.
     # Python's normalization is stable for text already assigned in Unicode 9.
     output = []

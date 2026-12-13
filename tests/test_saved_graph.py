@@ -130,6 +130,26 @@ def test_saved_regex_keeps_unicode_categories_with_older_pcre(tmp_path, monkeypa
     assert load(tmp_path).encode(text) == ref.encode(text).ids
 
 
+def test_saved_nfc_skips_unicode9_scan_for_normalized_text(monkeypatch):
+    from tokenicer.engines import _saved_text
+
+    def reject_unicode9_scan(*args):
+        pytest.fail("already normalized text should bypass the Unicode 9 scan")
+
+    monkeypatch.setattr(_saved_text, "_in_ranges", reject_unicode9_scan)
+    text = "Café 世界 🦊\u1abf"
+    assert _saved_text.normalizer({"type": "NFC"})(text) == text
+
+
+def test_saved_nfc_normalizes_across_unicode9_runs_only():
+    from tokenicer.engines._saved_text import normalizer
+
+    text = "a\u0315\u1abf\u0300 Cafe\u0301\u1abfA\u030a"
+    expected = "a\u0315\u1abf\u0300 Café\u1abfÅ"
+    assert normalizers.NFC().normalize_str(text) == expected
+    assert normalizer({"type": "NFC"})(text) == expected
+
+
 def test_saved_qwen_graph_runs_native_bpe_with_normalization_and_added_tokens(tmp_path):
     vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
     vocab.update({"ab": 256, "abc": 257})
@@ -147,6 +167,8 @@ def test_saved_qwen_graph_runs_native_bpe_with_normalization_and_added_tokens(tm
     reference.save(str(tmp_path / "tokenizer.json"))
 
     actual = load(tmp_path)
+    with pytest.raises(UnicodeEncodeError):
+        actual.encode("Café\ud800")
     if native(EngineConfig()) is not None:
         assert actual._backend._backend._native_bpe is not None
         assert actual._backend._backend._native_decode
