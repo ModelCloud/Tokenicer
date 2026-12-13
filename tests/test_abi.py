@@ -996,7 +996,7 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
@@ -1010,7 +1010,8 @@ _PROBE = textwrap.dedent(
             api->pair_bpe_create != NULL, api->pair_bpe_destroy != NULL,
             api->pair_bpe_segment != NULL, api->pair_bpe_encode != NULL,
             api->create_exact != NULL, api->encode_aligned != NULL,
-            api->alignment_free != NULL, api->encode_aligned_chars != NULL);
+            api->alignment_free != NULL, api->encode_aligned_chars != NULL,
+            api->decode_filtered != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -1103,9 +1104,44 @@ _PROBE = textwrap.dedent(
         return PyBool_FromLong(success && short_rc == -3 && length == 0);
     }
 
+    static PyObject *probe_decode_filtered(PyObject *self, PyObject *capsule) {
+        const uint8_t blob[] = "hello<>world";
+        const uint32_t offsets[] = {0, 5, 7, 12};
+        const uint32_t vocab[] = {1, 2, 3};
+        const uint32_t row[] = {1, 8, 2, 3, 2, 1};
+        const uint8_t skip[] = {1u << 2, 1};
+        uint8_t output[15];
+        size_t length = 0;
+        const TokenicerApi *api = get_api(capsule);
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        tokenicer_encoder *encoder = api->create(".", 1, blob, sizeof(blob) - 1,
+                                                  offsets, 3, vocab, vocab, NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
+            return NULL;
+        }
+        int ok;
+        Py_BEGIN_ALLOW_THREADS
+        ok = api->decode_filtered(encoder, row, 6, skip, 2, NULL, 0, &length) == -3 &&
+             length == sizeof(output) &&
+             api->decode_filtered(encoder, row, 6, skip, 2, output, 3, &length) == -3 &&
+             length == sizeof(output) &&
+             api->decode_filtered(encoder, row, 6, skip, 2, output, sizeof(output), &length) == 0 &&
+             length == sizeof(output) && memcmp(output, "helloworldhello", length) == 0 &&
+             api->decode_filtered(encoder, row, 6, skip, 1, output, sizeof(output), &length) == -2 &&
+             api->decode_filtered(encoder, row, 6, NULL, 1, output, sizeof(output), &length) == -1;
+        Py_END_ALLOW_THREADS
+        api->destroy(encoder);
+        return PyBool_FromLong(ok);
+    }
+
     static PyMethodDef methods[] = {
         {"wordpiece", probe_wordpiece, METH_O, "segment a WordPiece word"},
         {"decode_copy_width", probe_decode_copy_width, METH_O, "Decode with bounded output."},
+        {"decode_filtered", probe_decode_filtered, METH_O, "Decode through a skip bitset."},
         {"invalid_utf8", probe_invalid_utf8, METH_O, "reject non-UTF-8 subjects"},
         {"roundtrip", probe_roundtrip, METH_VARARGS, "encode/decode via ABI"},
         {"create_errors", probe_create_errors, METH_O, "encoder diagnostics"},
@@ -1543,9 +1579,13 @@ def test_abi_saved_unigram_preserves_score_precision(probe):
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 9
-    assert len(present) == 28
+    assert version == native(EngineConfig()).abi_version() == 10
+    assert len(present) == 29
     assert all(present), present
+
+
+def test_abi_decodes_filtered_ids_and_reports_exact_capacity(probe):
+    assert probe.decode_filtered(tokenicer.abi())
 
 
 def test_abi_reports_byte_and_character_offsets_and_clears_failed_alignment(probe):

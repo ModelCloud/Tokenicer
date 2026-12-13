@@ -211,6 +211,16 @@ static int tc_abi_decode(const tokenicer_encoder *encoder, const uint32_t *ids,
                                   buffer, capacity, out_len, NULL);
 }
 
+static int tc_abi_decode_filtered(const tokenicer_encoder *encoder,
+                                  const uint32_t *ids, size_t count,
+                                  const uint8_t *skip_bits, size_t skip_bytes,
+                                  uint8_t *buffer, size_t capacity,
+                                  size_t *out_len) {
+    return tc_encoder_decode_filtered((const tc_encoder *)encoder, ids, count,
+                                      skip_bits, skip_bytes, buffer, capacity,
+                                      out_len);
+}
+
 static void tc_abi_buffer_free(tokenicer_buffer *buffer) {
     if (buffer == NULL) {
         return;
@@ -692,6 +702,7 @@ static const TokenicerApi tc_abi = {
     tc_abi_encode_aligned,
     tc_alignment_free,
     tc_abi_encode_aligned_chars,
+    tc_abi_decode_filtered,
 };
 
 const TokenicerApi *tc_abi_table(void) {

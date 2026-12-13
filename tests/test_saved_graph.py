@@ -781,6 +781,7 @@ def test_saved_bytelevel_decode_uses_compact_ids_without_python_validation(monke
     if sys.byteorder != "little" or sys.version_info[:2] not in {(3, 13), (3, 14)}:
         pytest.skip("compact decode requires little-endian CPython 3.13 or 3.14")
     reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+    reference.add_special_tokens(["<skip>"])
     reference.pre_tokenizer = pre_tokenizers.ByteLevel(use_regex=False)
     reference.decoder = decoders.ByteLevel()
     tokenizer = _saved_graph.SavedGraph(
@@ -796,6 +797,18 @@ def test_saved_bytelevel_decode_uses_compact_ids_without_python_validation(monke
         patch.setattr(_saved_graph, "_id", reject_validation)
         for ids in ([0, 1], (0, 1)):
             assert tokenizer.decode(ids, skip_special_tokens=False) == "ab"
+        for ids in ([0, 2, 1] * 6000, (0, 2, 1) * 6000):
+            assert tokenizer.decode(ids, skip_special_tokens=True) == "ab" * 6000
+        rows = [[0, 2, 1], [2, 2], [1, 2, 0], [1, 1]] * 16
+
+        def decode_filtered(ids):
+            return tokenizer.decode(ids, skip_special_tokens=True)
+
+        with ThreadPoolExecutor(4) as pool:
+            decoded = list(pool.map(decode_filtered, rows))
+        assert decoded == ["ab", "", "ba", "bb"] * 16
+
+    assert tokenizer.decode([0, 200, 2, 1], skip_special_tokens=True) == "ab"
 
     class CustomIndex:
         calls = 0
@@ -812,15 +825,60 @@ def test_saved_bytelevel_decode_uses_compact_ids_without_python_validation(monke
     ids = [custom, 42, True, IntSubclass(0), 42]
     assert tokenizer.decode(ids, skip_special_tokens=False) == "abba"
     assert custom.calls == 1
-    for token_id in (-1, 0x100000000):
-        with pytest.raises(OverflowError, match="unsigned 32-bit"):
-            tokenizer.decode([0, token_id], skip_special_tokens=False)
+    custom = CustomIndex()
+    ids = [custom, 42, True, IntSubclass(0), 2]
+    assert tokenizer.decode(ids, skip_special_tokens=True) == "abba"
+    assert custom.calls == 1
+    for skip in (False, True):
+        for token_id in (-1, 0x100000000):
+            with pytest.raises(OverflowError, match="unsigned 32-bit"):
+                tokenizer.decode([0, token_id], skip_special_tokens=skip)
 
     class SkipFlag:
         def __bool__(self):
             raise AssertionError("an empty row does not consult the skip flag")
 
     assert tokenizer.decode([], skip_special_tokens=SkipFlag()) == ""
+
+
+@pytest.mark.parametrize("virtual_id", [0, 0x100000000])
+def test_lean_saved_skip_decode_combines_checkpoint_and_graph_ids(
+    tmp_path, monkeypatch, virtual_id
+):
+    from tokenicer.engines import _saved_graph
+
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+    reference.add_special_tokens(["<skip>"])
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(use_regex=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"bos_token_id": virtual_id})
+    )
+    actual = load(tmp_path)
+    graph = actual._backend._backend
+    if getattr(graph, "_filtered_decode", None) is None:
+        pytest.skip("compact decode requires little-endian CPython 3.13 or 3.14")
+
+    ids = [0, 2, 1, virtual_id] * 3000
+    expected = ("b" if virtual_id == 0 else "ab") * 3000
+
+    def reject_validation(_value):
+        pytest.fail("known compact IDs should skip without Python validation")
+
+    if virtual_id == 0:
+        with monkeypatch.context() as patch:
+            patch.setattr(_saved_graph, "_id", reject_validation)
+            assert actual.decode(ids, skip_special_tokens=True) == expected
+    else:
+        assert actual.decode(ids, skip_special_tokens=True) == expected
+
+    class Index:
+        def __index__(self):
+            return virtual_id
+
+    assert actual.decode([Index(), 1, 2, 200], skip_special_tokens=True) == "b"
+    assert actual.decode(iter(ids), skip_special_tokens=True) == expected
 
 
 def test_native_compact_decode_uses_one_snapshot_when_a_list_resizes():
@@ -862,8 +920,10 @@ def test_native_compact_decode_uses_one_snapshot_when_a_list_resizes():
 
 @pytest.mark.parametrize("strip", [False, True])
 def test_saved_byte_fallback_sequence_uses_native_decode_for_valid_utf8(
-    tmp_path, strip
+    tmp_path, monkeypatch, strip
 ):
+    from tokenicer.engines import _saved_graph
+
     pieces = [
         "▁▁home",
         "<0xC3>",
@@ -907,11 +967,28 @@ def test_saved_byte_fallback_sequence_uses_native_decode_for_valid_utf8(
         assert actual.decode(iter(ids), skip_special_tokens=skip) == expected
     assert not reference_calls
 
+    if getattr(graph, "_filtered_decode", None) is not None:
+
+        def reject_validation(_value):
+            pytest.fail("known compact IDs should skip without Python validation")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(_saved_graph, "_id", reject_validation)
+            assert (
+                actual.decode([1, 5, 2] * 9000, skip_special_tokens=True) == "é" * 9000
+            )
+
     for ids in ([1, 5, 2], [4, 3], [3, 6]):
         expected = reference.decode(ids, skip_special_tokens=False)
         assert actual.decode(ids) == expected
         assert actual.decode(iter(ids)) == expected
     assert len(reference_calls) == 6
+
+    malformed = [4, 5, 3]
+    assert actual.decode(malformed, skip_special_tokens=True) == reference.decode(
+        malformed, skip_special_tokens=True
+    )
+    assert len(reference_calls) == 7
 
     rows = [[0, 1, 2], [4, 3], [1, 2, 6], [1, 5, 2]] * 50
     expected = [reference.decode(ids, skip_special_tokens=False) for ids in rows]

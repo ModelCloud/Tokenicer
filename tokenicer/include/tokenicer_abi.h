@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 9
+#define TOKENICER_ABI_VERSION 10
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
 #ifdef __cplusplus
@@ -397,6 +397,18 @@ typedef struct {
     int (*encode_aligned_chars)(const tokenicer_encoder *encoder,
                                 const uint8_t *text, size_t length,
                                 tokenicer_alignment *out);
+    /*
+     * ABI v10: decode while omitting IDs whose bit (id & 7) is set in
+     * skip_bits[id >> 3]. Bytes outside skip_bytes are treated as zero.
+     * Omitted IDs are not looked up, even when absent from the encoder.
+     * The caller owns the immutable bitset for the duration of the call;
+     * NULL is allowed only when skip_bytes is zero. Other arguments, result
+     * size and status codes match decode().
+     */
+    int (*decode_filtered)(const tokenicer_encoder *encoder,
+                           const uint32_t *ids, size_t count,
+                           const uint8_t *skip_bits, size_t skip_bytes,
+                           uint8_t *buffer, size_t capacity, size_t *out_len);
 } TokenicerApi;
 
 #ifdef __cplusplus

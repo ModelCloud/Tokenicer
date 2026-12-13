@@ -1029,12 +1029,16 @@ static inline int tc_inline_id(PyObject *item, uint32_t max_id, uint32_t *id) {
 
 /* Keep the list locked while borrowing Python integer objects. No Python
  * callbacks or allocations occur between acquiring and releasing the lock. */
-static int tc_inline_decode_row(PyObject *row, const uint64_t *table,
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static inline int tc_inline_decode_row_impl(PyObject *row, const uint64_t *table,
                                 const uint8_t *blob, uint32_t max_id,
                                 uint8_t *buffer, size_t capacity,
                                 size_t start_index, size_t start_position,
                                 size_t *resume_index, size_t *resume_position,
-                                size_t *ids_left, size_t *length) {
+                                size_t *ids_left, size_t *length,
+                                const uint8_t *skip_bits, size_t skip_bytes) {
     int list = PyList_CheckExact(row);
     int grow = 0;
     int fallback = 0;
@@ -1052,6 +1056,7 @@ static int tc_inline_decode_row(PyObject *row, const uint64_t *table,
             const PyLongObject *number;
             uintptr_t tag;
             uint32_t id;
+
             if (!PyLong_CheckExact(item)) {
                 break;
             }
@@ -1061,6 +1066,9 @@ static int tc_inline_decode_row(PyObject *row, const uint64_t *table,
                 break;
             }
             id = (tag & 1u) ? 0 : number->long_value.ob_digit[0];
+            if (tc_skip_decode_id(id, skip_bits, skip_bytes)) {
+                continue;
+            }
             if (id > max_id) {
                 break;
             }
@@ -1077,11 +1085,14 @@ static int tc_inline_decode_row(PyObject *row, const uint64_t *table,
                 int complete = 1;
                 for (; probe < count; probe++) {
                     uint32_t rest_id;
-                    if (!tc_inline_id(items[probe], max_id, &rest_id)) {
+                    if (!tc_inline_id(items[probe], skip_bytes ? UINT32_MAX : max_id, &rest_id)) {
                         complete = 0;
                         break;
                     }
-                    if (table[rest_id] == UINT64_MAX) {
+                    if (tc_skip_decode_id(rest_id, skip_bits, skip_bytes)) {
+                        continue;
+                    }
+                    if ((skip_bytes && rest_id > max_id) || table[rest_id] == UINT64_MAX) {
                         complete = 0;
                         break;
                     }
@@ -1119,11 +1130,42 @@ static int tc_inline_decode_row(PyObject *row, const uint64_t *table,
     *ids_left -= count;
     return 1;
 }
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int tc_inline_decode_row(PyObject *row, const uint64_t *table,
+                                const uint8_t *blob, uint32_t max_id,
+                                uint8_t *buffer, size_t capacity,
+                                size_t start_index, size_t start_position,
+                                size_t *resume_index, size_t *resume_position,
+                                size_t *ids_left, size_t *length) {
+    return tc_inline_decode_row_impl(row, table, blob, max_id, buffer, capacity,
+                                     start_index, start_position, resume_index,
+                                     resume_position, ids_left, length, NULL, 0);
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int tc_inline_decode_filtered_row(PyObject *row, const uint64_t *table,
+                                         const uint8_t *blob, uint32_t max_id,
+                                         uint8_t *buffer, size_t capacity,
+                                         size_t start_index, size_t start_position,
+                                         size_t *resume_index, size_t *resume_position,
+                                         size_t *ids_left, size_t *length,
+                                         const uint8_t *skip_bits, size_t skip_bytes) {
+    return tc_inline_decode_row_impl(row, table, blob, max_id, buffer, capacity,
+                                     start_index, start_position, resume_index,
+                                     resume_position, ids_left, length,
+                                     skip_bits, skip_bytes);
+}
+
 #endif
 
 static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
                               size_t *length, tc_decode_scratch **scratch_out,
-                              int compact_only) {
+                              int compact_only, const uint8_t *skip_bits,
+                              size_t skip_bytes) {
     uint32_t *ids = NULL;
     uint32_t unknown_id;
     Py_ssize_t count = 0;
@@ -1154,12 +1196,20 @@ static uint8_t *tc_decode_ids(TcEncoderObject *self, PyObject *tokens_obj,
             size_t resume_index = 0, resume_position = 0;
             int grew = 0;
             for (;;) {
-                int row = tc_inline_decode_row(tokens_obj, table, blob, max_id,
-                                               scratch->bytes,
-                                               scratch->capacity, resume_index,
-                                               resume_position, &resume_index,
-                                               &resume_position, &ids_left,
-                                               length);
+                int row;
+                if (skip_bytes) {
+                    row = tc_inline_decode_filtered_row(
+                        tokens_obj, table, blob, max_id, scratch->bytes,
+                        scratch->capacity, resume_index, resume_position,
+                        &resume_index, &resume_position, &ids_left, length,
+                        skip_bits, skip_bytes);
+                } else {
+                    // Keep the common unfiltered loop free of bitset checks.
+                    row = tc_inline_decode_row(
+                        tokens_obj, table, blob, max_id, scratch->bytes,
+                        scratch->capacity, resume_index, resume_position,
+                        &resume_index, &resume_position, &ids_left, length);
+                }
                 if (row == 1) {
                     if (*length <= PY_SSIZE_T_MAX) {
                         *scratch_out = scratch;
@@ -1256,7 +1306,7 @@ static PyObject *TcEncoder_decode_bytes(TcEncoderObject *self, PyObject *args) {
     if (!PyArg_ParseTuple(args, "O", &tokens_obj)) {
         return NULL;
     }
-    bytes = tc_decode_ids(self, tokens_obj, &length, &scratch, 0);
+    bytes = tc_decode_ids(self, tokens_obj, &length, &scratch, 0, NULL, 0);
     if (bytes == NULL) {
         return NULL;
     }
@@ -1282,14 +1332,16 @@ static PyObject *tc_decode_utf8(const char *bytes, Py_ssize_t length,
 }
 
 static PyObject *tc_decode_str(TcEncoderObject *self, PyObject *tokens_obj,
-                              const char *errors, int compact_only) {
+                              const char *errors, int compact_only,
+                              const uint8_t *skip_bits, size_t skip_bytes) {
     uint8_t *bytes;
     size_t length = 0;
     size_t capacity;
     PyObject *output;
     tc_decode_scratch *scratch;
 
-    bytes = tc_decode_ids(self, tokens_obj, &length, &scratch, compact_only);
+    bytes = tc_decode_ids(self, tokens_obj, &length, &scratch, compact_only,
+                          skip_bits, skip_bytes);
     if (bytes == NULL) {
         if (compact_only && !PyErr_Occurred()) {
             Py_RETURN_NONE;
@@ -1317,18 +1369,34 @@ static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
     if (!PyArg_ParseTuple(args, "O|s", &tokens_obj, &errors)) {
         return NULL;
     }
-    return tc_decode_str(self, tokens_obj, errors, 0);
+    return tc_decode_str(self, tokens_obj, errors, 0, NULL, 0);
 }
 
 #ifdef TC_PY_INLINE_DECODE
 static PyObject *TcEncoder_try_decode_compact(TcEncoderObject *self,
                                               PyObject *tokens_obj) {
-    return tc_decode_str(self, tokens_obj, "replace", 1);
+    return tc_decode_str(self, tokens_obj, "replace", 1, NULL, 0);
 }
 
 static PyObject *TcEncoder_try_decode_compact_strict(TcEncoderObject *self,
                                                      PyObject *tokens_obj) {
-    return tc_decode_str(self, tokens_obj, "strict", 1);
+    return tc_decode_str(self, tokens_obj, "strict", 1, NULL, 0);
+}
+
+static PyObject *TcEncoder_try_decode_compact_filtered(TcEncoderObject *self,
+                                                       PyObject *args) {
+    PyObject *tokens_obj, *skip;
+    int strict = 0;
+    if (!PyArg_ParseTuple(args, "OO|p", &tokens_obj, &skip, &strict)) {
+        return NULL;
+    }
+    if (!PyBytes_CheckExact(skip)) {
+        PyErr_SetString(PyExc_TypeError, "decode skip mask must be bytes");
+        return NULL;
+    }
+    return tc_decode_str(self, tokens_obj, strict ? "strict" : "replace", 1,
+                          (const uint8_t *)PyBytes_AS_STRING(skip),
+                          (size_t)PyBytes_GET_SIZE(skip));
 }
 #endif
 
@@ -1529,6 +1597,9 @@ static PyMethodDef TcEncoder_methods[] = {
      "Decode known compact IDs or return None without coercing token IDs."},
     {"_try_decode_compact_strict", (PyCFunction)TcEncoder_try_decode_compact_strict,
      METH_O, "Decode known compact IDs with strict UTF-8 validation."},
+    {"_try_decode_compact_filtered",
+     (PyCFunction)TcEncoder_try_decode_compact_filtered, METH_VARARGS,
+     "Decode compact IDs after skipping IDs marked in an immutable bitset."},
 #endif
 #if PY_VERSION_HEX >= 0x030D0000 && !defined(Py_LIMITED_API)
     {"decode_small_batch", (PyCFunction)TcEncoder_decode_small_batch, METH_O,

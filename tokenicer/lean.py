@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, Literal
 
 import pcre
 
@@ -1269,6 +1269,7 @@ class LeanTokenizer:
     _graph_truncation_length: int | None = None
     _inferred_chat_roles: dict[str, str] | None = None
     _serialized_wide_special_ids: frozenset[int] | None = None
+    _serialized_decode_skip_bits: bytes | None | Literal[False] = False
     _skip_unknown_bpe_ids = False
     _missing_symbol_content: _UnicodeContent | None = None
 
@@ -1483,18 +1484,27 @@ class LeanTokenizer:
         sequence_count = len(self._add_boundary_tokens([0])) - special_count
         return (max_length - special_count) // max(sequence_count, 1)
 
+    def _decode_special_ids(self) -> set[int]:
+        return self._special_ids | {
+            value for value in (self._bos, self._eos, self._pad) if value is not None
+        }
+
     def decode(
         self, ids: Sequence[int] | Iterator[int], *, skip_special_tokens: bool = False
     ) -> str:
-        if skip_special_tokens:
-            special = set(self._special_ids)
-            special.update(
-                value
-                for value in (self._bos, self._eos, self._pad)
-                if value is not None
-            )
-            ids = [token for token in map(operator.index, ids) if token not in special]
         backend = self._backend
+        if skip_special_tokens is True and isinstance(backend, _SerializedTokenizer):
+            skip_bits = self._serialized_decode_skip_bits
+            if skip_bits is False:
+                skip_bits = backend._extra_decode_skip_bits(self._decode_special_ids())
+                self._serialized_decode_skip_bits = skip_bits
+            if skip_bits is not None:
+                decoded = backend._try_decode_filtered(ids, skip_bits)
+                if decoded is not None:
+                    return decoded
+        if skip_special_tokens:
+            special = self._decode_special_ids()
+            ids = [token for token in map(operator.index, ids) if token not in special]
         if isinstance(backend, _SerializedTokenizer):
             if not skip_special_tokens:
                 wide_special_ids = self._serialized_wide_special_ids

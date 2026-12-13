@@ -246,6 +246,12 @@ character ranges also preserve that overlap. Free the result with `alignment_fre
 The existing ABI prefix is unchanged. Exact-version consumers must update
 their version check.
 
+ABI v10 appends `decode_filtered`. It shares the encoder's existing decode
+table and takes a caller-owned bitset. Bit `id & 7` in byte `id >> 3` omits an
+ID before lookup. Missing bitset bytes describe ordinary IDs. The decoder
+does not retain the bitset. Buffer ownership and return codes match `decode`.
+Exact-version consumers must update their version check.
+
 ## Fuzzing
 
 `tests/fuzz/fuzz_encoder.c` is a libFuzzer harness over the same table. See

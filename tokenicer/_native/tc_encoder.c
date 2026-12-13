@@ -294,11 +294,15 @@ const uint64_t *tc_encoder_inline_decode_table(const tc_encoder *encoder,
  */
 static int tc_decode_remaining(const tc_encoder *encoder, const uint32_t *ids,
                                size_t count, size_t index, size_t *total,
-                               uint32_t *unknown_id) {
+                               uint32_t *unknown_id, const uint8_t *skip_bits,
+                               size_t skip_bytes) {
     size_t sum = 0;
 
     for (; index < count; index++) {
         uint32_t token_id = ids[index];
+        if (tc_skip_decode_id(token_id, skip_bits, skip_bytes)) {
+            continue;
+        }
         if (token_id > encoder->max_id) {
             if (unknown_id != NULL) {
                 *unknown_id = token_id;
@@ -329,14 +333,15 @@ static int tc_decode_remaining(const tc_encoder *encoder, const uint32_t *ids,
     return 0;
 }
 
-int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
-                           size_t count, uint8_t *buffer, size_t capacity,
-                           size_t *out_len, uint32_t *unknown_id) {
+static inline int tc_decode_into(const tc_encoder *encoder, const uint32_t *ids,
+                                 size_t count, uint8_t *buffer, size_t capacity,
+                                 size_t *out_len, uint32_t *unknown_id,
+                                 const uint8_t *skip_bits, size_t skip_bytes) {
     size_t index;
     size_t position = 0;
 
     if (encoder == NULL || out_len == NULL || (count && ids == NULL) ||
-        (capacity && buffer == NULL)) {
+        (capacity && buffer == NULL) || (skip_bytes && skip_bits == NULL)) {
         return -1;
     }
     *out_len = 0;
@@ -348,6 +353,9 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
         for (index = 0; index < count; index++) {
             uint32_t token_id = ids[index];
             uint64_t entry;
+            if (tc_skip_decode_id(token_id, skip_bits, skip_bytes)) {
+                continue;
+            }
             if (token_id > encoder->max_id) {
                 goto unknown;
             }
@@ -361,7 +369,7 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
             if (size == -3) {
                 size_t rest;
                 if (tc_decode_remaining(encoder, ids, count, index + 1, &rest,
-                                        unknown_id) != 0) {
+                                        unknown_id, skip_bits, skip_bytes) != 0) {
                     return -2;
                 }
                 /* Exact total so the caller can grow once, not twice. */
@@ -379,6 +387,9 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
             uint64_t entry;
             uint32_t offset;
             uint32_t length;
+            if (tc_skip_decode_id(token_id, skip_bits, skip_bytes)) {
+                continue;
+            }
             if (token_id > encoder->max_id) {
                 goto unknown;
             }
@@ -398,7 +409,7 @@ int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
             if (length > capacity - position) {
                 size_t rest;
                 if (tc_decode_remaining(encoder, ids, count, index + 1, &rest,
-                                        unknown_id) != 0) {
+                                        unknown_id, skip_bits, skip_bytes) != 0) {
                     return -2;
                 }
                 /* Exact total so the caller can grow once, not twice. */
@@ -417,6 +428,21 @@ unknown:
         *unknown_id = ids[index];
     }
     return -2;
+}
+
+int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
+                           size_t count, uint8_t *buffer, size_t capacity,
+                           size_t *out_len, uint32_t *unknown_id) {
+    return tc_decode_into(encoder, ids, count, buffer, capacity, out_len,
+                          unknown_id, NULL, 0);
+}
+
+int tc_encoder_decode_filtered(const tc_encoder *encoder, const uint32_t *ids,
+                               size_t count, const uint8_t *skip_bits,
+                               size_t skip_bytes, uint8_t *buffer,
+                               size_t capacity, size_t *out_len) {
+    return tc_decode_into(encoder, ids, count, buffer, capacity, out_len,
+                          NULL, skip_bits, skip_bytes);
 }
 
 int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
