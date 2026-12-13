@@ -169,8 +169,10 @@ current messages, configuration, and keyword arguments.
   slots, as in Whisper. Each inserted token uses its template type ID,
   has offset `(0, 0)`, and carries a special-token mask of 1.
 - The same metadata API supports exact saved Qwen2, Qwen3, and Qwen4
-  Split-and-ByteLevel graphs. For Qwen graphs with NFC normalization,
-  each ordinary source fragment must already be unchanged by NFC. The
+  Split-and-ByteLevel graphs. For Qwen graphs with NFC normalization, the
+  adapter maps contractions and canonical substitutions back to the source
+  when their canonical decomposition stays ordered and each resulting
+  character consumes whole source characters. The
   adapter accepts ordinary Qwen2 and Qwen3 fragments on older PCRE2 when
   their letter and number categories agree with the saved graph. The
   marks-aware Qwen3.5 split also checks the mark category. This keeps

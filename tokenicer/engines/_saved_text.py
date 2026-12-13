@@ -549,6 +549,45 @@ def _normalize_unicode(form, text):
     return "".join(output)
 
 
+def _nfc_source_offsets(source, normalized):
+    """Map NFC scalars when they consume ordered, whole source scalars."""
+    origins = array("Q")
+    cursor = 0
+    length = len(source)
+    previous_class = 0
+    for char in normalized:
+        if char.isascii() and cursor < length and source[cursor] == char:
+            origins.append(cursor)
+            cursor += 1
+            previous_class = 0
+            continue
+        # If both sides decompose to this same ordered stream, the Rust
+        # normalization alignment consumes each contiguous original group
+        # and attaches the composed scalar to that group's first character.
+        decomposed = _normalize_unicode("NFD", char)
+        for scalar in decomposed:
+            combining_class = (
+                unicodedata.combining(scalar) if _in_ranges(ASSIGNED, scalar) else 0
+            )
+            if combining_class and combining_class < previous_class:
+                return None
+            previous_class = combining_class
+        origins.append(cursor)
+        if cursor < length and source[cursor] == char:
+            cursor += 1
+            continue
+        matched = 0
+        while matched < len(decomposed) and cursor < length:
+            unit = _normalize_unicode("NFD", source[cursor])
+            if not decomposed.startswith(unit, matched):
+                return None
+            matched += len(unit)
+            cursor += 1
+        if matched != len(decomposed):
+            return None
+    return origins if cursor == length else None
+
+
 def _remove_marks(marks, text):
     if text.isascii():
         return text
