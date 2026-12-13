@@ -78,7 +78,8 @@ static uint64_t tc_hash(const uint8_t *data, size_t length) {
         uint64_t word = 0;
         memcpy(&word, data, length);
         hash ^= word;
-        hash *= 0x100000001b3ull;
+        /* Mix short keys with shared prefixes into the low table index bits. */
+        hash *= 0x9e3779b185ebca87ull;
         hash ^= hash >> 32;
     }
     return hash;
