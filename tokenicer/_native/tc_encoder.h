@@ -71,6 +71,22 @@ const uint64_t *tc_encoder_inline_decode_table(const tc_encoder *encoder,
 #define TC_DECODE_EXTERNAL_TAG 254u
 
 /*
+ * Initial decode output estimate per token.  Byte-level BPE tokens are mostly
+ * one to four bytes, so three covers the common case; a longer average costs
+ * one exact-size grow instead of reserving five bytes for every token.
+ */
+#define TC_DECODE_BYTES_PER_TOKEN 3u
+
+/* Byte length an inline table entry expands to. */
+static inline size_t tc_decode_inline_size(uint64_t entry) {
+    unsigned tag = (unsigned)(entry >> 56);
+    if (tag < TC_DECODE_EXTERNAL_TAG) {
+        return tag < 8 ? tag : 8;
+    }
+    return (uint8_t)(entry >> 32);
+}
+
+/*
  * The high byte contains the size for entries of fewer than eight bytes.
  * An eight-byte entry occupies the entire word unless its last byte would
  * collide with a size or reserved tag. External entries carry a blob offset

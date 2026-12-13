@@ -163,7 +163,8 @@ Rules the implementation guarantees:
   Large ID allocations are shrunk when the compact result occupies at most
   half the working storage and can save at least 64 KiB. Release the result
   with `batch_free`.
-- `decode` never writes past `capacity`; `-3` means "grow and retry".
+- `decode` never writes past `capacity`; `-3` means "grow and retry", and
+  `*out_len` holds the exact byte length the ids need, so one grow suffices.
 - Every allocation is owned by exactly one handle and released by the matching
   free function.
 
@@ -188,6 +189,10 @@ ABI v3 appends `sp_create`, `sp_destroy`, `sp_normalize`, `sp_encode`,
 It is additive: the v2 fields and their meaning are unchanged, so a consumer
 that checks `api->version >= 2` keeps working. Consumers that require an
 exact version must update that check for v3.
+
+ABI v4 makes `decode`'s `-3` short-buffer result carry the exact required
+`*out_len`, so a consumer can grow once. It changes no layout and appends no
+entry; consumers that only check `api->version >= 3` keep working.
 
 ## Fuzzing
 
