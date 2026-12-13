@@ -205,6 +205,8 @@ current messages, configuration, and keyword arguments.
   unknown-token rules, `ignore_merges`, custom decoders, or an explicitly
   absent decoder use the serialized pipeline. Versioned graphs that mix
   raw and normalized added specials also use it to preserve matching order.
+  Saved `single_word` added tokens use Unicode 16 word boundaries, including
+  alphabetic symbols and decimal digits.
   Unicode normalizers such as NFC, Lowercase, BertNormalizer, Nmt and
   StripAccents also use the saved pipeline to preserve
   Unicode table and case behavior. The lean wrapper applies checkpoint boundary tokens,

@@ -7,11 +7,11 @@ import json
 import math
 import operator
 import random
-import unicodedata
 from array import array
+from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import partial
+from functools import cache, partial
 from heapq import heappop, heappush
 
 import pcre
@@ -668,9 +668,22 @@ class _SavedUnigram:
         return output
 
 
+@cache
+def _word_boundaries():
+    from ._saved_unicode16 import ADDITIONAL_WORD_RANGES, CATEGORY_RANGES
+
+    # The general categories and additional property ranges are disjoint.
+    boundaries = list(ADDITIONAL_WORD_RANGES)
+    for category, ranges in CATEGORY_RANGES.items():
+        if category[0] in "LM" or category in ("Nd", "Nl", "Pc"):
+            boundaries.extend(ranges)
+    return tuple(sorted(boundaries))
+
+
 def _word_character(character):
-    category = unicodedata.category(character)
-    return category[0] in "LMN" or category == "Pc" or character in "\u200c\u200d"
+    if character.isascii():
+        return character.isalnum() or character == "_"
+    return bool(bisect_right(_word_boundaries(), ord(character)) & 1)
 
 
 class SavedGraph:
