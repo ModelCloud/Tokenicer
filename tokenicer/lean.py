@@ -36,7 +36,7 @@ from .engines.tiktoken import (
     _FULL_COVERAGE_SPLITS,
     _saved_split_can_match_empty,
 )
-from .engines.wordpiece import WordPieceProcessor
+from .engines.wordpiece import WordPieceProcessor, _CheckpointWordPieceProcessor
 from .local_asset import (
     _QWEN_BPE_TOKENIZER_CLASSES,
     _load_fast_llama_model,
@@ -1015,7 +1015,7 @@ def _wordpiece_encoding(
         raise ValueError("Tokenicer: WordPiece tokenizer.json has no vocabulary")
     bert_defaults = bool(normalizer)
     special = _special_tokens(graph, config)
-    return WordPieceProcessor(
+    return _CheckpointWordPieceProcessor(
         vocab,
         unk_token=str(model.get("unk_token", "[UNK]")),
         continuing_subword_prefix=prefix,
@@ -1232,7 +1232,10 @@ def _wordpiece_from_vocab(
             "cls": (cls, special[cls]),
             "sep": (sep, special[sep]),
         }
-    processor = WordPieceProcessor(
+    processor_class = (
+        WordPieceProcessor if needs_serialized else _CheckpointWordPieceProcessor
+    )
+    processor = processor_class(
         vocab,
         unk_token=str(names["unk_token"]),
         continuing_subword_prefix=str(config.get("continuing_subword_prefix") or "##"),

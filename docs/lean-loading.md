@@ -263,8 +263,10 @@ current messages, configuration, and keyword arguments.
   On non-ASCII content, the saved WordPiece graph provides its Unicode
   normalization and boundary rules. Eligible vocabulary-only BERT checkpoints
   build an equivalent content pipeline on demand for non-ASCII input.
-  The saved pipeline batches pre-tokenized words through the native BPE vocabulary
-  engine for greedy WordPiece segmentation when JIT is available.
+  The lean and serialized checkpoint pipelines batch pre-tokenized words through
+  the native BPE vocabulary engine for greedy WordPiece segmentation when JIT
+  is available. The lean pipeline applies the BERT ASCII cleanup, lowercasing,
+  and split rules before that batch.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
   the continuation prefix on the first decoded token. With a serialized
   WordPiece decoder, the native table stores each token's first and subsequent
