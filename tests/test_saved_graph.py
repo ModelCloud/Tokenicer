@@ -1135,9 +1135,9 @@ def test_native_compact_decode_uses_one_snapshot_when_a_list_resizes():
     assert decode(ids) == expected[0]
 
 
-@pytest.mark.parametrize("strip", [False, True])
+@pytest.mark.parametrize("shape", ["replace", "strip", "metaspace", "legacy-metaspace"])
 def test_saved_byte_fallback_sequence_uses_native_decode_for_valid_utf8(
-    tmp_path, monkeypatch, strip
+    tmp_path, monkeypatch, shape
 ):
     from tokenicer.engines import _saved_graph
 
@@ -1154,11 +1154,24 @@ def test_saved_byte_fallback_sequence_uses_native_decode_for_valid_utf8(
     vocab = {piece: index for index, piece in enumerate(pieces)}
     reference = Tokenizer(models.BPE(vocab, []))
     reference.add_special_tokens(["<skip>"])
-    stages = [decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse()]
-    if strip:
+    if shape in {"metaspace", "legacy-metaspace"}:
+        stages = [decoders.Metaspace(prepend_scheme="never"), decoders.ByteFallback()]
+    else:
+        stages = [decoders.Replace("▁", " "), decoders.ByteFallback(), decoders.Fuse()]
+    if shape == "strip":
         stages.append(decoders.Strip(" ", 1, 0))
     reference.decoder = decoders.Sequence(stages)
-    reference.save(str(tmp_path / "tokenizer.json"))
+    graph_path = tmp_path / "tokenizer.json"
+    if shape == "legacy-metaspace":
+        release_graph = json.loads(reference.to_str())
+        release_graph["decoder"]["decoders"][0] = {
+            "type": "Metaspace",
+            "replacement": "▁",
+            "add_prefix_space": False,
+        }
+        graph_path.write_text(json.dumps(release_graph), encoding="utf-8")
+    else:
+        reference.save(str(graph_path))
     actual = load(tmp_path)
 
     graph = actual._backend._backend
@@ -1224,6 +1237,21 @@ def test_saved_byte_fallback_sequence_preserves_empty_token_boundaries(tmp_path)
     assert actual._backend._backend._byte_fallback_decoder[0] is None
     assert actual.decode([0, 1, 2]) == reference.decode([0, 1, 2]) == "��"
     assert actual.decode([0, 2]) == reference.decode([0, 2]) == "é"
+
+
+@pytest.mark.parametrize("prepend_scheme", ["always", "first"])
+def test_saved_metaspace_byte_fallback_keeps_position_dependent_decoder(
+    tmp_path, prepend_scheme
+):
+    reference = Tokenizer(models.BPE({"▁one▁two": 0, "<0x41>": 1}, []))
+    reference.decoder = decoders.Sequence(
+        [decoders.Metaspace(prepend_scheme=prepend_scheme), decoders.ByteFallback()]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+
+    assert actual._backend._backend._byte_fallback_decoder[0] is None
+    assert actual.decode([0, 1, 0]) == reference.decode([0, 1, 0])
 
 
 def test_saved_end_of_word_bpe_uses_native_pair_segmentation(tmp_path, monkeypatch):

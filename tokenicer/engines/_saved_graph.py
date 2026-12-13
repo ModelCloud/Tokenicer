@@ -514,8 +514,17 @@ def _native_bpe_suffix_decoder(pieces, suffix):
     )
 
 
-def _native_byte_fallback_decoder(pieces, node):
+def _byte_fallback_decoder_strip(node):
     stages = node.get("decoders", ())
+    if len(stages) == 2 and stages[1] == {"type": "ByteFallback"}:
+        metaspace = dict(stages[0])
+        metaspace.pop("split", None)  # Only the pre-tokenizer uses split.
+        if metaspace == {
+            "type": "Metaspace",
+            "replacement": "▁",
+            "prepend_scheme": "never",
+        }:
+            return False
     if stages[:3] != [
         {"type": "Replace", "pattern": {"String": "▁"}, "content": " "},
         {"type": "ByteFallback"},
@@ -524,10 +533,15 @@ def _native_byte_fallback_decoder(pieces, node):
         [],
         [{"type": "Strip", "content": " ", "start": 1, "stop": 0}],
     ):
-        return None, False
+        return None
+    return len(stages) == 4
+
+
+def _native_byte_fallback_decoder(pieces, node):
+    strip = _byte_fallback_decoder_strip(node)
     # An empty ordinary token can separate two malformed byte runs. A native
     # byte join would erase that boundary and might turn them into valid UTF-8.
-    if "" in pieces.values():
+    if strip is None or "" in pieces.values():
         return None, False
 
     def piece_bytes(piece):
@@ -535,7 +549,7 @@ def _native_byte_fallback_decoder(pieces, node):
         fallback = _byte_fallback_value(piece)
         return piece.encode() if fallback is None else bytes((fallback,))
 
-    return _native_piece_decoder(pieces.items(), piece_bytes), len(stages) == 4
+    return _native_piece_decoder(pieces.items(), piece_bytes), strip
 
 
 def _native_wordpiece_decoder(pieces, node):
