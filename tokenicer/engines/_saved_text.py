@@ -154,7 +154,7 @@ def _saved_categories(pattern):
     return "".join(output)
 
 
-def _saved_regex(pattern):
+def _saved_regex_pattern(pattern):
     # The saved graph dialect uses line anchors and m for dot-all.
     pattern = _translate_rust_class_intersection(_flatten_nested_classes(pattern))
     pattern = pcre.sub(
@@ -162,11 +162,23 @@ def _saved_regex(pattern):
         lambda match: "(?" + match[1].translate(str.maketrans("ms", "sm")),
         pattern,
     )
-    escapes = {"h": r"\p{AHex}", "H": r"\P{AHex}", "v": r"\x0b", "V": "V"}
+    escapes = {
+        "h": r"\p{AHex}",
+        "H": r"\P{AHex}",
+        "v": r"\x0b",
+        "V": "V",
+        # Some system PCRE2 releases include U+180E in \s.
+        "s": r"\p{White_Space}",
+        "S": r"\P{White_Space}",
+    }
     pattern = pcre.sub(
-        r"\\([\\hHvV])", lambda match: escapes.get(match[1], match[0]), pattern
+        r"\\([\\hHvVsS])", lambda match: escapes.get(match[1], match[0]), pattern
     )
-    return pcre.compile(_saved_categories(pattern), pcre.MULTILINE)
+    return _saved_categories(pattern)
+
+
+def _saved_regex(pattern):
+    return pcre.compile(_saved_regex_pattern(pattern), pcre.MULTILINE)
 
 
 @cache

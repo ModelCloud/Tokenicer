@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Use Unicode White_Space for saved regex escapes and run exact Qwen splits natively on Unicode text.
 - Run native BPE per piece for eligible saved byte-level BPE graphs.
 - Decode saved ByteLevel graphs using the native byte reconstruction table.
 - Restore standalone loading of the original Salesforce CTRL vocabulary and pair-ranked BPE merges.
