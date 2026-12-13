@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Iterable, Sequence
+from functools import cache
 from operator import index as integer_index
 
 import pcre
@@ -291,6 +292,46 @@ class WordPieceProcessor:
                 )
             pieces.append(token)
         return "".join(pieces)
+
+
+_ASCII_BERT_CLEAN = dict.fromkeys((*range(32), 127), None)
+_ASCII_BERT_CLEAN.update(dict.fromkeys(b"\t\n\r", ord(" ")))
+
+
+@cache
+def _checkpoint_bert_pattern():
+    from ._saved_text import _bert_pretokenizer_pattern
+
+    return pcre.compile(_bert_pretokenizer_pattern())
+
+
+class _CheckpointWordPieceProcessor(WordPieceProcessor):
+    """Use a native vocabulary snapshot for a loader-owned processor."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._native_wordpiece = self._build_native_wordpiece()
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state.pop("_native_wordpiece", None)
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._native_wordpiece = self._build_native_wordpiece()
+
+    def encode_ordinary(self, text: str) -> list[int]:
+        if type(text) is str and text.isascii():
+            # Accent removal and Han splitting have no effect on ASCII.
+            if self.clean_text:
+                text = text.translate(_ASCII_BERT_CLEAN)
+            if self.lowercase:
+                text = text.lower()
+            words = _checkpoint_bert_pattern().findall(text)
+        else:
+            words = self._pre_tokenize(self._normalize(text))
+        return self._wordpieces_ids(words, self._native_wordpiece)
 
 
 __all__ = ["WordPieceProcessor"]
