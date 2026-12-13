@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
 - Fuse ordinary BPE token ID reads with byte reconstruction for compact integer lists and tuples on little-endian CPython 3.13 and 3.14.
 
