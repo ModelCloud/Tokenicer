@@ -44,6 +44,7 @@
   uninitialized `pthread_key_t`.
 - Run legacy Salesforce CTRL split, pair-ranked segmentation, and byte reconstruction in native code.
 - Add ABI v6 pair-ranked BPE creation, destruction, segmentation, and UTF-8 encoding. The existing ABI prefix is unchanged.
+- Run native pair-ranked segmentation for eligible saved end-of-word BPE graphs, including OpenAI GPT.
 
 ## 0.1.6
 

@@ -260,6 +260,81 @@ class _BPE:
         return merged_ids
 
 
+def _native_saved_pair_bpe(graph, bpe):
+    pre_tokenizer = graph.get("pre_tokenizer")
+    unk_id = bpe.vocab.get(bpe.unk)
+    if (
+        not bpe.suffix
+        or bpe.prefix
+        or bpe.dropout
+        or bpe.byte_fallback
+        or bpe.fuse_unk
+        or bpe.ignore_merges
+        or unk_id is None
+        or (
+            pre_tokenizer is not None
+            and pre_tokenizer.get("type") != "BertPreTokenizer"
+        )
+    ):
+        return None
+
+    from ._jit import native
+    from ._saved_text import _bert_pretokenizer_pattern
+    from .config import EngineConfig
+
+    make_pair_bpe = getattr(native(EngineConfig()), "PairBPE", None)
+    if make_pair_bpe is None:
+        return None
+
+    rules = sorted(
+        (rank, left, right, result)
+        for (left, right), (rank, result) in bpe.merges.items()
+    )
+    use_ranks = {}
+    for rank, left, right, _ in rules:
+        use_ranks.setdefault(left, rank)
+        use_ranks.setdefault(right, rank)
+    # The saved interpreter rechecks adjacent candidates after each merge.
+    # Simultaneous same-pair merges are equivalent only if every new pair has
+    # lower priority than the merge that created its operand.
+    if any(
+        result in use_ranks and use_ranks[result] <= rank
+        for rank, _, _, result in rules
+    ):
+        return None
+
+    # Native symbol zero represents a scalar with no vocabulary entry.
+    symbols = {unk_id: 0}
+    for token_id in bpe.vocab.values():
+        symbols.setdefault(token_id, len(symbols))
+    merges = array("I")
+    for _, left, right, result in rules:
+        merges.extend((symbols[left], symbols[right], symbols[result]))
+
+    suffix_length = len(bpe.suffix)
+    scalars = {token for token in bpe.vocab if len(token) == 1}
+    scalars.update(
+        token[0]
+        for token in bpe.vocab
+        if len(token) == suffix_length + 1 and token.endswith(bpe.suffix)
+    )
+    characters = array("I")
+    for scalar in sorted(scalars):
+        if 0xD800 <= ord(scalar) <= 0xDFFF:
+            continue
+        interior = symbols[bpe.vocab.get(scalar, unk_id)]
+        final = symbols[bpe.vocab.get(scalar + bpe.suffix, unk_id)]
+        characters.extend((ord(scalar), interior, final))
+    outputs = array("I")
+    for token_id in symbols:
+        outputs.extend((token_id, token_id))
+    pattern = _bert_pretokenizer_pattern() if pre_tokenizer is not None else r"(?s).+"
+    try:
+        return make_pair_bpe(merges, pattern, characters, outputs)
+    except ValueError:
+        return None
+
+
 def _native_bytelevel_bpe(graph, model, vocab):
     # ByteLevel is the final stage, so every produced piece uses the byte
     # alphabet. Earlier stages and the saved added-token rules still run.
@@ -715,6 +790,7 @@ class SavedGraph:
         if kind not in ("BPE", "WordPiece", "WordLevel", "Unigram"):
             raise ValueError(f"Tokenicer: unsupported saved model type {kind!r}")
         self._native_bpe = None
+        self._native_pair_bpe = None
         self._native_scan = None
         self._bpe_ignore_merges = False
         self._wordpiece_batch = None
@@ -730,12 +806,16 @@ class SavedGraph:
                 self._native_bpe, self._native_scan = _native_bytelevel_bpe(
                     graph, model, self.vocab
                 )
-                self.encode_piece = (
-                    _BPE(model, self.vocab)
-                    if self._native_bpe is None
-                    else self._encode_native_byte_piece
-                )
-                if self._native_bpe is not None:
+                if self._native_bpe is None:
+                    bpe = _BPE(model, self.vocab)
+                    self._native_pair_bpe = _native_saved_pair_bpe(graph, bpe)
+                    self.encode_piece = (
+                        self._native_pair_bpe.encode
+                        if self._native_pair_bpe is not None
+                        else bpe
+                    )
+                else:
+                    self.encode_piece = self._encode_native_byte_piece
                     self._missing_bytes = bytes(
                         byte for symbol, byte in BYTE_DECODER.items()
                         if symbol not in self.vocab
@@ -933,6 +1013,8 @@ class SavedGraph:
                     ids.append(token_id)
                 elif self._can_encode_native_span(part):
                     ids.extend(self._native_bpe.encode_ordinary(part))
+                elif self._native_pair_bpe is not None:
+                    ids.extend(self.encode_piece(part))
                 elif self._wordpiece_batch is not None:
                     ids.extend(self._wordpiece_batch(self.pre_tokenize(part, first)))
                 else:

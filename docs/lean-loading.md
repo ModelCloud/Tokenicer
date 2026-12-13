@@ -258,6 +258,13 @@ current messages, configuration, and keyword arguments.
   the Unicode fallback. The restored tokenizer builds that fallback on demand.
   When a word needs the configured unknown token and that token is absent
   from the vocabulary, encoding raises an error.
+- Saved end-of-word BPE graphs can use the native pair engine with the
+  original Bert pre-tokenizer or a whole input span. For example, the
+  released OpenAI GPT graph retains its saved normalization and decoder.
+  Native segmentation applies when every merge result can feed only
+  lower-priority pairs and the model uses ordinary unfused unknown tokens.
+  Graphs with backward dependencies keep the saved interpreter's per-merge
+  priority behavior.
 - SentencePiece BPE and unigram model files (Llama-2, Mistral, TinyLlama,
   Gemma, T5, BART, XLM-R, and compatible checkpoints). A saved Unigram graph is
   authoritative for its scores, normalization, decoding, and IDs, even when
