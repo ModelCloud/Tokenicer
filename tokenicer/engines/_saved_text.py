@@ -8,6 +8,7 @@ import unicodedata
 from bisect import bisect_right
 from functools import cache, partial
 from itertools import groupby, pairwise
+from string import hexdigits
 
 import pcre
 
@@ -572,12 +573,15 @@ def _byte_fallback(tokens):
     output = []
     raw = bytearray()
     for token in tokens:
-        if len(token) == 6 and token.startswith("<0x") and token.endswith(">"):
-            try:
-                raw.append(int(token[3:5], 16))
-                continue
-            except ValueError:
-                pass
+        if (
+            len(token) == 6
+            and token.startswith("<0x")
+            and token.endswith(">")
+            and (token[3] in hexdigits or token[3] == "+")
+            and token[4] in hexdigits
+        ):
+            raw.append(int(token[3:5], 16))
+            continue
         if raw:
             output.extend(_decode_bytes(raw))
             raw.clear()
