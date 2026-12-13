@@ -18,6 +18,8 @@
   adapter for qualified raw and pre-tokenized inputs.
 - Support offsets and sequence metadata for exact saved Qwen ByteLevel splits
   when normalization preserves the source text.
+- Accept pass-through templates in saved ByteLevel alignment, including the
+  effective Qwen3-Omni tokenizer graph.
 - Decode saved ByteLevel graphs using the native byte reconstruction table.
 - Restore standalone loading of the original Salesforce CTRL vocabulary and pair-ranked BPE merges.
 - Use the native BPE encoder and decoder for eligible saved Qwen graphs. Preserve saved normalization and added-token rules.

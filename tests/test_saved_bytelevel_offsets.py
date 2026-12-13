@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from concurrent.futures import ThreadPoolExecutor
+from json import dumps, loads
 from types import SimpleNamespace
 
 import pytest
@@ -286,3 +287,63 @@ def test_saved_bytelevel_offsets_reject_unqualified_graph(tmp_path, unsupported)
     with pytest.raises(NotImplementedError, match="offsets are unavailable"):
         actual.encode_with_offsets("Aé")
     assert actual.encode("Aé") == reference.encode("Aé").ids
+
+
+def test_saved_qwen_offsets_accept_identity_template(tmp_path):
+    if native(EngineConfig()) is None:
+        pytest.skip("requires native BPE")
+    path = tmp_path / "tokenizer.json"
+    reference = _qwen_graph(path, exact=False)
+    reference.post_processor = processors.TemplateProcessing(
+        single="$A:0", pair="$A:0 $B:1"
+    )
+    reference.save(str(path))
+    actual = load_serialized(path)
+    cases = [
+        (" ab <mask>  hi", "cd <ordinary>", False),
+        ("", "a", False),
+        ("a", "", False),
+        ("", "", False),
+        ("", None, False),
+        (["", "ab", " <ordinary> "], ["", " z"], True),
+    ]
+    if actual._backend._native_scan == "unicode":
+        cases.append((["é😀", " 中"], [" 𠮷", "à"], True))
+    for text, pair, words in cases:
+        for special_tokens in (False, True):
+            expected = reference.encode(
+                text, pair, is_pretokenized=words, add_special_tokens=special_tokens
+            )
+            result = actual.encode_with_offsets(
+                text, pair, is_pretokenized=words, special_tokens=special_tokens
+            )
+            for field in _METADATA_FIELDS:
+                assert getattr(result, field) == getattr(expected, field), field
+
+
+@pytest.mark.parametrize(
+    ("single", "pair", "invalid_type"),
+    [
+        ("$A:0 $A:0", "$A:0 $B:1", False),
+        ("$A:0", "$B:1 $A:0", False),
+        ("$A:2", "$A:0 $B:1", False),
+        ("$A:0", "$A:0 $B:0", False),
+        ("$A:0", "$A:0 $B:1", True),
+    ],
+)
+def test_saved_offsets_reject_nonidentity_template(
+    tmp_path, single, pair, invalid_type
+):
+    if native(EngineConfig()) is None:
+        pytest.skip("requires native BPE")
+    path = tmp_path / "tokenizer.json"
+    reference = _qwen_graph(path, exact=False)
+    reference.post_processor = processors.TemplateProcessing(single=single, pair=pair)
+    reference.save(str(path))
+    if invalid_type:
+        graph = loads(path.read_bytes())
+        graph["post_processor"]["pair"][1]["Sequence"]["type_id"] = True
+        path.write_text(dumps(graph), encoding="utf-8")
+    actual = load_serialized(path)
+    with pytest.raises(NotImplementedError, match="offsets are unavailable"):
+        actual.encode_with_offsets(" a", " b")
