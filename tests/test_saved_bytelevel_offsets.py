@@ -60,6 +60,29 @@ def _bytelevel_graph(*, digits=False, processor=None, missing=(), prefix=False):
     return tokenizer
 
 
+def test_saved_single_word_added_token_uses_unicode_word_boundaries(tmp_path):
+    reference = _bytelevel_graph()
+    reference.add_tokens([AddedToken("[ADD]", single_word=True)])
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load_serialized(path)
+    token_id = reference.token_to_id("[ADD]")
+    boundaries = "²¾😀-"
+    word_characters = "A中Ⅲ٠_⁀\u0301\u200c\u200dⒶ🄰\U000105c9"
+
+    for neighbor in boundaries + word_characters:
+        for text in (f"{neighbor}[ADD]", f"[ADD]{neighbor}"):
+            expected = reference.encode(text)
+            assert (token_id in expected.ids) == (neighbor in boundaries)
+            assert actual.encode(text) == expected.ids
+            if native(EngineConfig()) is not None:
+                row = actual.encode_with_offsets(text)
+                assert row.ids == expected.ids
+                assert row.tokens == expected.tokens
+                assert row.offsets == expected.offsets
+                assert row.word_ids == expected.word_ids
+
+
 @pytest.mark.parametrize("digits", [False, True])
 @pytest.mark.parametrize("processor", [None, "bytelevel", "roberta"])
 def test_saved_bytelevel_offsets_match_reference(tmp_path, digits, processor):

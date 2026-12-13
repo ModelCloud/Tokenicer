@@ -7,6 +7,21 @@
 
 """Unicode 16 general categories for saved regex graphs."""
 
+# Join_Control and the Alphabetic symbols outside the word general categories.
+# Derived from the Unicode 16 PropList.txt and DerivedCoreProperties.txt.
+ADDITIONAL_WORD_RANGES = (
+    0x200C,
+    0x200E,
+    0x24B6,
+    0x24EA,
+    0x1F130,
+    0x1F14A,
+    0x1F150,
+    0x1F16A,
+    0x1F170,
+    0x1F18A,
+)
+
 # fmt: off
 
 CATEGORY_RANGES = {
