@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 
 import pytest
 from tokenizers import (
@@ -16,7 +18,7 @@ from tokenizers import (
 )
 
 from tokenicer import load
-from tokenicer.engines import EngineConfig
+from tokenicer.engines import Encoding, EngineConfig
 from tokenicer.engines._jit import native
 from tokenicer.lean import _bytes_to_unicode
 from tokenicer.local_asset import _QWEN_PRETOKENIZE, load_serialized
@@ -429,3 +431,88 @@ def test_public_wordpiece_vocabulary_mutation_updates_encode():
     assert processor.encode("abc") == [1]
     processor.vocab["abc"] = 2
     assert processor.encode("abc") == [2]
+
+
+def test_saved_bytelevel_decode_uses_compact_ids_without_python_validation(monkeypatch):
+    from tokenicer.engines import _saved_graph
+
+    if sys.byteorder != "little" or sys.version_info[:2] not in {(3, 13), (3, 14)}:
+        pytest.skip("compact decode requires little-endian CPython 3.13 or 3.14")
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(use_regex=False)
+    reference.decoder = decoders.ByteLevel()
+    tokenizer = _saved_graph.SavedGraph(
+        json.loads(reference.to_str()), apply_batch_defaults=False
+    )
+    if not tokenizer._native_decode:
+        pytest.skip("native BPE decode is unavailable")
+
+    def reject_validation(_value):
+        pytest.fail("compact IDs should decode without Python validation")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_saved_graph, "_id", reject_validation)
+        for ids in ([0, 1], (0, 1)):
+            assert tokenizer.decode(ids, skip_special_tokens=False) == "ab"
+
+    class CustomIndex:
+        calls = 0
+
+        def __index__(self):
+            self.calls += 1
+            ids[1] = 1
+            return 0
+
+    class IntSubclass(int):
+        pass
+
+    custom = CustomIndex()
+    ids = [custom, 42, True, IntSubclass(0), 42]
+    assert tokenizer.decode(ids, skip_special_tokens=False) == "abba"
+    assert custom.calls == 1
+    for token_id in (-1, 0x100000000):
+        with pytest.raises(OverflowError, match="unsigned 32-bit"):
+            tokenizer.decode([0, token_id], skip_special_tokens=False)
+
+    class SkipFlag:
+        def __bool__(self):
+            raise AssertionError("an empty row does not consult the skip flag")
+
+    assert tokenizer.decode([], skip_special_tokens=SkipFlag()) == ""
+
+
+def test_native_compact_decode_uses_one_snapshot_when_a_list_resizes():
+    spellings = (b"a" * 40, b"b" * 40)
+    encoding = Encoding(
+        "compact-decode",
+        pat_str=".",
+        mergeable_ranks={piece: number for number, piece in enumerate(spellings)},
+        special_tokens={},
+    )
+    decode = getattr(encoding._native_encoder, "_try_decode_compact", None)
+    if decode is None:
+        pytest.skip("compact decode requires little-endian CPython 3.13 or 3.14")
+
+    rows = ([0] * 16384, [1] * 32768)
+    expected = tuple(piece.decode() * len(row) for piece, row in zip(spellings, rows))
+    ids = rows[0].copy()
+    assert decode(ids) == expected[0]
+    start = Barrier(2)
+    stop = Event()
+
+    def resize():
+        start.wait(timeout=5)
+        while not stop.is_set():
+            ids[:] = rows[1]
+            ids[:] = rows[0]
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        writer = pool.submit(resize)
+        try:
+            start.wait(timeout=5)
+            for _ in range(32):
+                assert decode(ids) in (*expected, None)
+        finally:
+            stop.set()
+        writer.result(timeout=5)
+    assert decode(ids) == expected[0]

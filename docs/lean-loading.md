@@ -157,6 +157,9 @@ current messages, configuration, and keyword arguments.
   Skip-special behavior and omission of absent IDs follow the saved graph.
   When reusing a model-only native BPE table, the graph decodes contiguous
   model ID spans to bytes and joins them with added pieces before UTF-8 decoding.
+  On supported CPython builds, exact lists and tuples of compact integer IDs
+  can decode directly from the native table when no special-token filtering is
+  needed. Other inputs still use the saved graph's ID validation.
 - Byte-level BPE with a `Split`/`ByteLevel` pre-tokenizer (Qwen, Llama-3,
   DeepSeek, GPT-2, and compatible checkpoints). A standalone ByteLevel
   pre-tokenizer honors its saved `add_prefix_space` setting. Lean byte-level

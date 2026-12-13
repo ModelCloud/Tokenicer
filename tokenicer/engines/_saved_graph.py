@@ -877,6 +877,17 @@ class SavedGraph:
         return output.decode(errors="replace")
 
     def decode(self, ids: Iterable[int], *, skip_special_tokens):
+        if type(ids) in (list, tuple) and (
+            skip_special_tokens is False
+            or (skip_special_tokens is True and not self.special_ids)
+        ):
+            decoder = self._bytelevel_decoder
+            if decoder is None and self._native_decode:
+                decoder = self._native_bpe
+            if try_decode := getattr(decoder, "_try_decode_compact", None):
+                decoded = try_decode(ids)
+                if decoded is not None:
+                    return decoded
         if self._bytelevel_decoder is not None:
             selected = [
                 number
