@@ -236,7 +236,7 @@ def test_saved_qwen_graph_uses_unicode_white_space(
 
 def test_qwen4_checkpoint_uses_compatibility_graph(tmp_path):
     vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
-    vocab["ab"] = 256
+    vocab.update({"ab": 256, "中": 257})
     reference = Tokenizer(models.BPE(vocab, [], ignore_merges=True))
     pattern = _QWEN_PRETOKENIZE.replace(r"\p{L}+", r"[\p{L}\p{M}]+").replace(
         r"[^\s\p{L}\p{N}]", r"[^\s\p{L}\p{M}\p{N}]"
@@ -259,15 +259,17 @@ def test_qwen4_checkpoint_uses_compatibility_graph(tmp_path):
     if native(EngineConfig()) is not None:
         assert actual._backend._backend._native_bpe is not None
         graph = actual._backend._backend
-        assert graph._exact_only_spans.search("ab")
-        assert graph._exact_only_spans.search("漢字") is None
+        assert graph._native_scan == "unicode"
+        assert graph._native_bpe.encode_ordinary("ab") == [256]
+        assert graph._native_bpe.encode_ordinary("abc") == [97, 98, 99]
     assert actual.encode("ab") == [256]
     assert actual.encode("abc") == [ord("a"), ord("b"), ord("c")]
-    for text in ("ab ab", "e\u0301 你好 😀"):
+    for text in ("ab ab", "e\u0301 你好 😀", "中"):
         ids = reference.encode(text, add_special_tokens=False).ids
         assert actual.encode(text, special_tokens=False) == ids
         assert actual.decode(ids) == reference.decode(ids, skip_special_tokens=False)
     assert actual.decode([256]) == "ab"
+    assert actual.decode([257]) == "中"
 
 
 def test_saved_bytelevel_decoder_runs_native_for_distinct_ids_and_added_tokens():
@@ -394,6 +396,24 @@ def test_saved_bytelevel_bpe_merges_across_dropped_symbols(tmp_path):
             tmp_path / "tokenizer.json",
             require_native_pretokenization=True,
         )
+
+
+def test_saved_exact_match_precedes_dropping_unavailable_bytes(tmp_path):
+    reference = Tokenizer(
+        models.BPE({"a": 0, "b": 1, "ab": 2}, [], ignore_merges=True)
+    )
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(_QWEN_PRETOKENIZE), behavior="isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    actual = load(tmp_path)
+    assert actual.encode("ab") == reference.encode("ab").ids == [2]
+    assert actual.encode("axb") == reference.encode("axb").ids == [0, 1]
 
 
 def test_serialized_native_bpe_requirement_rejects_wordlevel(tmp_path):

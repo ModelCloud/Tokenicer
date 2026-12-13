@@ -120,8 +120,8 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
                               const uint8_t *blob, size_t blob_length,
                               const uint32_t *offsets, uint32_t count,
                               const uint32_t *ranks,
-                              const uint32_t *token_ids, char *errbuf,
-                              size_t errcap) {
+                              const uint32_t *token_ids, uint32_t ranked_count,
+                              char *errbuf, size_t errcap) {
     tc_encoder *encoder;
     int unicode_white_space = 0;
 
@@ -140,7 +140,8 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
     encoder->fast_digits =
         tc_fast_pattern_digits(pattern, pattern_length, &unicode_white_space);
     encoder->bpe =
-        tc_bpe_create(blob, blob_length, offsets, count, ranks, token_ids);
+        tc_bpe_create(blob, blob_length, offsets, count, ranks, token_ids,
+                      ranked_count);
     if (encoder->bpe == NULL) {
         if (errbuf && errcap) {
             snprintf(errbuf, errcap, "invalid vocabulary");

@@ -55,6 +55,7 @@ struct tc_bpe {
     uint32_t single[256];
     uint32_t pair[65536];
     uint32_t count;
+    uint32_t ranked_count;
     uint32_t mask;
     size_t blob_len;
     uint32_t max_span;
@@ -91,12 +92,13 @@ static int tc_span_equal(const tc_bpe *table, uint32_t index,
 
 tc_bpe *tc_bpe_create(const uint8_t *blob, size_t blob_len,
                       const uint32_t *offsets, uint32_t count,
-                      const uint32_t *ranks, const uint32_t *token_ids) {
+                      const uint32_t *ranks, const uint32_t *token_ids,
+                      uint32_t ranked_count) {
     tc_bpe *table;
     uint32_t capacity;
     uint32_t i;
 
-    if (count == 0 || offsets == NULL || ranks == NULL || token_ids == NULL) {
+    if (count == 0 || ranked_count > count || offsets == NULL || ranks == NULL || token_ids == NULL) {
         return NULL;
     }
     if (blob_len && blob == NULL) {
@@ -131,6 +133,7 @@ tc_bpe *tc_bpe_create(const uint8_t *blob, size_t blob_len,
         return NULL;
     }
     table->count = count;
+    table->ranked_count = ranked_count;
     table->mask = capacity - 1;
     table->blob_len = blob_len;
     table->slots = (uint32_t *)calloc(capacity, sizeof(uint32_t));
@@ -171,14 +174,19 @@ tc_bpe *tc_bpe_create(const uint8_t *blob, size_t blob_len,
         }
         if (previous != TC_SLOT_EMPTY) {
             uint32_t index = previous - 1;
-            if (ranks[index] < ranks[i] ||
-                (ranks[index] == ranks[i] && token_ids[index] <= token_ids[i])) {
+            if (i >= ranked_count
+                    ? (index < ranked_count || token_ids[index] <= token_ids[i])
+                    : (ranks[index] < ranks[i] ||
+                       (ranks[index] == ranks[i] && token_ids[index] <= token_ids[i]))) {
                 continue;
             }
         }
         table->slots[slot] = i + 1;
         if (span > table->max_span) {
             table->max_span = span;
+        }
+        if (i >= ranked_count) {
+            continue;
         }
         if (span == 1) {
             table->single[table->blob[begin]] = i;
@@ -239,7 +247,7 @@ int tc_bpe_lookup(const tc_bpe *table, const uint8_t *key, size_t length,
                   uint32_t *rank_out) {
     uint32_t index;
 
-    if (!tc_bpe_find(table, key, length, &index)) {
+    if (!tc_bpe_find(table, key, length, &index) || index >= table->ranked_count) {
         return 0;
     }
     *rank_out = table->ranks[index];
@@ -266,14 +274,30 @@ static inline int tc_rank_span(const tc_bpe *table, const uint8_t *key,
         *index_out = index;
         return 1;
     }
-    return tc_bpe_find(table, key, length, index_out);
+    if (!tc_bpe_find(table, key, length, &index) || index >= table->ranked_count) {
+        return 0;
+    }
+    *index_out = index;
+    return 1;
+}
+
+/* Single and pair tables contain ranked pieces. Only probe the general
+ * hash for a short miss when the vocabulary also has exact-only entries. */
+static int tc_short_exact(const tc_bpe *table, const uint8_t *key,
+                          size_t length, uint32_t *index) {
+    *index = length == 1 ? table->single[key[0]]
+                         : table->pair[((uint32_t)key[0] << 8) | key[1]];
+    return *index != TC_NO_INDEX ||
+           (table->ranked_count < table->count &&
+            tc_bpe_find(table, key, length, index));
 }
 
 int tc_bpe_lookup_id(const tc_bpe *table, const uint8_t *key, size_t length,
                      uint32_t *id) {
     uint32_t index;
     if (length == 0 || length > 0x3fffffffu ||
-        !tc_rank_span(table, key, length, &index)) {
+        !(length <= 2 ? tc_short_exact(table, key, length, &index)
+                      : tc_bpe_find(table, key, length, &index))) {
         return 0;
     }
     *id = table->token_ids[index];
@@ -438,6 +462,13 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
     if (length > (SIZE_MAX / sizeof(tc_heap_entry) - 8) / 3) {
         return -1;
     }
+    /* A whole-piece hit can use the exact-only suffix of the vocabulary. */
+    if ((length > 2 || table->ranked_count < table->count) &&
+        tc_bpe_find(table, piece, length, &exact)) {
+        out[0] = table->token_ids[exact];
+        *out_len = 1;
+        return 0;
+    }
     if (length == 1) {
         uint32_t index;
         if (!tc_rank_span(table, piece, 1, &index)) {
@@ -445,12 +476,6 @@ int tc_bpe_encode(const tc_bpe *table, const uint8_t *piece, size_t length,
             return -2;
         }
         out[0] = table->token_ids[index];
-        *out_len = 1;
-        return 0;
-    }
-    /* In rank-based BPE, a vocabulary hit for the entire piece wins. */
-    if (length > 2 && tc_bpe_find(table, piece, length, &exact)) {
-        out[0] = table->token_ids[exact];
         *out_len = 1;
         return 0;
     }
@@ -606,8 +631,7 @@ int tc_bpe_encode_trivial(const tc_bpe *table, const uint8_t *piece,
         if (out_cap < 1) {
             return 0;
         }
-        index = table->single[piece[0]];
-        if (index == TC_NO_INDEX) {
+        if (!tc_short_exact(table, piece, 1, &index)) {
             return 0;
         }
         out[0] = table->token_ids[index];
@@ -618,8 +642,7 @@ int tc_bpe_encode_trivial(const tc_bpe *table, const uint8_t *piece,
         if (out_cap < 2) {
             return 0;
         }
-        index = table->pair[((uint32_t)piece[0] << 8) | piece[1]];
-        if (index != TC_NO_INDEX) {
+        if (tc_short_exact(table, piece, 2, &index)) {
             out[0] = table->token_ids[index];
             *out_len = 1;
             return 1;

@@ -18,6 +18,7 @@ import pcre
 
 from ._saved_text import (
     BYTE_DECODER,
+    BYTE_ENCODER,
     BYTE_PATTERN,
     SPACE,
     _host_has_saved_categories,
@@ -257,30 +258,6 @@ class _BPE:
         return merged_ids
 
 
-def _exact_only_pattern(ranks, token_ids):
-    # The native BPE table can match ranked tokens directly. It cannot match
-    # saved ignore_merges entries that have no rank. If any such spelling
-    # appears, let saved pre-tokenization decide whether it is a whole piece.
-    spellings = []
-    size = 0
-    for raw in token_ids:
-        if not raw or raw in ranks:
-            continue
-        try:
-            spelling = pcre.escape(raw.decode())
-        except UnicodeDecodeError:
-            # A complete saved pre-tokenization span is valid UTF-8.
-            continue
-        size += len(spelling.encode()) + 1
-        if size > 16384:
-            return None
-        spellings.append(spelling)
-    try:
-        return pcre.compile("|".join(spellings) or r"(?!)")
-    except pcre.PcreError:
-        return None
-
-
 def _native_bytelevel_bpe(graph, model, bpe):
     # ByteLevel is the final stage, so every produced piece uses the byte
     # alphabet. Earlier stages and the saved added-token rules still run.
@@ -291,33 +268,39 @@ def _native_bytelevel_bpe(graph, model, bpe):
     from .tiktoken import _pack_vocabulary
 
     if bpe.unk is not None or any((bpe.byte_fallback, bpe.dropout, bpe.prefix, bpe.suffix)):
-        return None, None, None
+        return None, None
     stages = _pre_tokenizer_stages(graph.get("pre_tokenizer"))
     if (
         not stages
         or stages[-1].get("type") != "ByteLevel"
     ):
-        return None, None, None
+        return None, None
     backend = native(EngineConfig())
     if backend is None:
-        return None, None, None
+        return None, None
     tables = _flatten_bpe_vocabulary(bpe.vocab, model.get("merges", ()))
     if tables is None:
-        return None, None, None
+        return None, None
 
     bytelevel = stages[-1]
     # These Qwen splits cover the subject and need no Python gap handling.
     # Use the same Unicode category tables as saved pre-tokenization.
     split_pattern = _qwen_bytelevel_split(stages)
     native_scan = split_pattern is not None and BYTE_DECODER.keys() <= bpe.vocab.keys()
-    exact_only = None
+    ranks, token_ids = tables
+    ranked_count = len(ranks)
     if native_scan and bpe.ignore_merges:
-        exact_only = _exact_only_pattern(*tables)
-        native_scan = exact_only is not None
+        # Only include spellings that ByteLevel can actually emit.
+        ranks.update(
+            (raw, 0)
+            for raw in token_ids
+            if raw not in ranks
+            and "".join(BYTE_ENCODER[byte] for byte in raw) in bpe.vocab
+        )
     pattern = r"(?!)"
     scan = None
     if native_scan:
-        if _host_has_saved_categories():
+        if bpe.ignore_merges or _host_has_saved_categories():
             pattern = _saved_regex_pattern(split_pattern)
             scan = "unicode"
         else:
@@ -349,20 +332,20 @@ def _native_bytelevel_bpe(graph, model, bpe):
                 )
             )
     try:
-        packed = _pack_vocabulary(*tables)
+        packed = (*_pack_vocabulary(*tables), ranked_count)
     except OverflowError:
-        return None, None, None
+        return None, None
     try:
-        return backend.Encoder(pattern, *packed), scan, exact_only
+        return backend.Encoder(pattern, *packed), scan
     except (ValueError, OverflowError):
-        if scan != "bytelevel":
-            return None, None, None
+        if scan != "bytelevel" and not (native_scan and bpe.ignore_merges):
+            return None, None
     try:
         # A host regex limit can reject expanded Unicode category ranges
         # without affecting the native encoder's per-piece capability.
-        return backend.Encoder(r"(?!)", *packed), None, None
+        return backend.Encoder(r"(?!)", *packed), None
     except (ValueError, OverflowError):
-        return None, None, None
+        return None, None
 
 
 def _native_bytelevel_decoder(pieces):
@@ -607,7 +590,6 @@ class SavedGraph:
             raise ValueError(f"Tokenicer: unsupported saved model type {kind!r}")
         self._native_bpe = None
         self._native_scan = None
-        self._exact_only_spans = None
         self._bpe_ignore_merges = False
         self._wordpiece_batch = None
         if kind == "Unigram":
@@ -620,8 +602,8 @@ class SavedGraph:
             if kind == "BPE":
                 bpe = _BPE(model, self.vocab)
                 self._bpe_ignore_merges = bpe.ignore_merges
-                self._native_bpe, self._native_scan, self._exact_only_spans = (
-                    _native_bytelevel_bpe(graph, model, bpe)
+                self._native_bpe, self._native_scan = _native_bytelevel_bpe(
+                    graph, model, bpe
                 )
                 self.encode_piece = (
                     bpe if self._native_bpe is None else self._encode_native_byte_piece
@@ -771,12 +753,10 @@ class SavedGraph:
         return self._native_bpe.encode_single_piece(raw)
 
     def _can_encode_native_span(self, text):
-        if self._native_scan in ("ascii", "unicode"):
-            if self._native_scan == "ascii" and not text.isascii():
-                return False
-            return self._exact_only_spans is None or not self._exact_only_spans.search(
-                text
-            )
+        if self._native_scan == "ascii":
+            return text.isascii()
+        if self._native_scan == "unicode":
+            return True
         if self._native_scan != "bytelevel":
             return False
         if not self._missing_bytes:

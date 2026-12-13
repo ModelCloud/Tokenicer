@@ -246,6 +246,7 @@ static int TcEncoder_init(TcEncoderObject *self, PyObject *args,
     PyObject *offsets_obj;
     PyObject *ranks_obj;
     PyObject *token_ids_obj = NULL;
+    PyObject *ranked_count_obj = NULL;
     Py_buffer blob_view;
     Py_buffer offsets_view;
     Py_buffer ranks_view;
@@ -253,13 +254,14 @@ static int TcEncoder_init(TcEncoderObject *self, PyObject *args,
     int has_token_ids = 0;
     const char *pattern;
     Py_ssize_t pattern_length;
-    uint32_t count;
+    uint32_t count, ranked_count;
     char error[256];
     tc_encoder *encoder;
 
     (void)keywords;
-    if (!PyArg_ParseTuple(args, "OOOO|O", &pattern_obj, &blob_obj,
-                          &offsets_obj, &ranks_obj, &token_ids_obj)) {
+    if (!PyArg_ParseTuple(args, "OOOO|OO", &pattern_obj, &blob_obj,
+                          &offsets_obj, &ranks_obj, &token_ids_obj,
+                          &ranked_count_obj)) {
         return -1;
     }
     if (!PyUnicode_Check(pattern_obj)) {
@@ -288,6 +290,18 @@ static int TcEncoder_init(TcEncoderObject *self, PyObject *args,
         goto fail;
     }
     count = (uint32_t)(offsets_view.len / 4) - 1;
+    ranked_count = count;
+    if (ranked_count_obj != NULL) {
+        unsigned long value = PyLong_AsUnsignedLong(ranked_count_obj);
+        if (PyErr_Occurred()) {
+            goto fail;
+        }
+        if (value > count) {
+            PyErr_SetString(PyExc_ValueError, "ranked vocabulary exceeds total vocabulary");
+            goto fail;
+        }
+        ranked_count = (uint32_t)value;
+    }
     if (ranks_view.len != (Py_ssize_t)count * 4) {
         PyErr_SetString(PyExc_ValueError,
                         "ranks must be a uint32 buffer parallel to offsets");
@@ -313,7 +327,7 @@ static int TcEncoder_init(TcEncoderObject *self, PyObject *args,
         (const uint32_t *)ranks_view.buf,
         (const uint32_t *)(has_token_ids ? token_ids_view.buf
                                          : ranks_view.buf),
-        error, sizeof(error));
+        ranked_count, error, sizeof(error));
     if (has_token_ids) {
         PyBuffer_Release(&token_ids_view);
     }

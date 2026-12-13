@@ -222,6 +222,13 @@ maps each interior or final symbol to its configured output ID. The handle
 is immutable and supports concurrent encoding. Free appended output with
 `buffer_free`.
 
+ABI v7 appends `create_exact`. It accepts the same vocabulary layout as
+`create`, plus the number of leading entries with merge ranks. The remaining
+entries can match whole pieces and decode by ID. Their ranks are ignored, and
+they cannot participate in merges. The existing `create` entry still treats
+every entry as ranked, including entries with the maximum uint32 rank. C
+consumers that require an exact ABI version must update the version check.
+
 ## Fuzzing
 
 `tests/fuzz/fuzz_encoder.c` is a libFuzzer harness over the same table. See

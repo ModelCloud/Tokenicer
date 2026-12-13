@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 6
+#define TOKENICER_ABI_VERSION 7
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
 #ifdef __cplusplus
@@ -353,6 +353,18 @@ typedef struct {
     int (*pair_bpe_encode)(
         const tokenicer_pair_bpe *table, const uint8_t *text, size_t length,
         tokenicer_buffer *out);
+    /*
+     * ABI v7: like create(), with ranked_count leading vocabulary entries
+     * eligible for merges. Remaining entries match whole pieces and decode
+     * by ID, but their ranks are ignored. A ranked spelling takes priority
+     * over a duplicate exact-only spelling. A ranked count above count
+     * returns NULL and sets the supplied diagnostic.
+     */
+    tokenicer_encoder *(*create_exact)(
+        const char *pattern, size_t pattern_length, const uint8_t *blob,
+        size_t blob_length, const uint32_t *offsets, uint32_t count,
+        const uint32_t *ranks, const uint32_t *token_ids, uint32_t ranked_count,
+        char *errbuf, size_t errcap);
 } TokenicerApi;
 
 #ifdef __cplusplus

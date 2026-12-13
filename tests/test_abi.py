@@ -874,6 +874,45 @@ _PROBE = textwrap.dedent(
                              overlapping[0], overlapping[1]);
     }
 
+    static PyObject *probe_exact_bpe(PyObject *self, PyObject *capsule) {
+        const TokenicerApi *api = get_api(capsule);
+        const char pattern[] = "\\p{L}+";
+        const uint8_t blob[] = "abcabab caaab";
+        const uint32_t offsets[] = {0, 1, 2, 3, 5, 9, 11, 13};
+        const uint32_t ranks[] = {0, UINT32_MAX, 1, 3, 0, 0, 0};
+        const uint32_t ids[] = {10, 11, 12, 13, 14, 15, 16};
+        const uint8_t text[] = "aa aac abca ab";
+        const uint32_t expected[] = {15, 10, 10, 12, 13, 12, 10, 13};
+        tokenicer_buffer out = {0};
+        tokenicer_encoder *encoder, *invalid;
+        int valid = 0;
+        (void)self;
+        if (!api) {
+            return NULL;
+        }
+        Py_BEGIN_ALLOW_THREADS
+        encoder = api->create_exact(pattern, sizeof(pattern) - 1,
+                                   blob, sizeof(blob) - 1, offsets, 7,
+                                   ranks, ids, 4, NULL, 0);
+        invalid = api->create_exact(pattern, sizeof(pattern) - 1,
+                                   blob, sizeof(blob) - 1, offsets, 7,
+                                   ranks, ids, 8, NULL, 0);
+        if (encoder && !invalid &&
+            api->encode(encoder, text, sizeof(text) - 1, &out) == 0 &&
+            out.length == sizeof(expected) / sizeof(expected[0]) &&
+            memcmp(out.ids, expected, sizeof(expected)) == 0 &&
+            api->encode_single_piece(encoder, (const uint8_t *)"ab c", 4, &out) == 0 &&
+            out.length == sizeof(expected) / sizeof(expected[0]) + 1 &&
+            out.ids[out.length - 1] == 14) {
+            valid = 1;
+        }
+        api->buffer_free(&out);
+        api->destroy(encoder);
+        api->destroy(invalid);
+        Py_END_ALLOW_THREADS
+        return PyBool_FromLong(valid);
+    }
+
     static PyObject *probe_table(PyObject *self, PyObject *ignored) {
         PyObject *module = PyImport_ImportModule("tokenicer");
         PyObject *capsule;
@@ -897,7 +936,7 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
@@ -909,7 +948,8 @@ _PROBE = textwrap.dedent(
             api->saved_unigram_create != NULL,
             api->saved_unigram_destroy != NULL, api->saved_unigram_encode != NULL,
             api->pair_bpe_create != NULL, api->pair_bpe_destroy != NULL,
-            api->pair_bpe_segment != NULL, api->pair_bpe_encode != NULL);
+            api->pair_bpe_segment != NULL, api->pair_bpe_encode != NULL,
+            api->create_exact != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -1011,6 +1051,7 @@ _PROBE = textwrap.dedent(
         {"misuse", probe_misuse, METH_VARARGS, "argument validation"},
         {"encode_rollback", probe_encode_rollback, METH_VARARGS, "buffer ownership on error"},
         {"pair_bpe", probe_pair_bpe, METH_O, "segment pair-ranked symbols"},
+        {"exact_bpe", probe_exact_bpe, METH_O, "encode whole-piece BPE entries"},
         {"table", probe_table, METH_NOARGS, "table completeness"},
         {"saved_unigram", probe_saved_unigram, METH_O, "encode saved Unigram with doubles"},
         {"batch_storage", probe_batch_storage, METH_VARARGS, "batch output ownership"},
@@ -1440,9 +1481,13 @@ def test_abi_saved_unigram_preserves_score_precision(probe):
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 6
-    assert len(present) == 24
+    assert version == native(EngineConfig()).abi_version() == 7
+    assert len(present) == 25
     assert all(present), present
+
+
+def test_abi_exact_bpe_does_not_merge_exact_only_subspans(probe):
+    assert probe.exact_bpe(tokenicer.abi())
 
 
 def test_abi_pair_bpe_preserves_simultaneous_merges(probe):

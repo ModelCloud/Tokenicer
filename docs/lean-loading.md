@@ -148,9 +148,10 @@ current messages, configuration, and keyword arguments.
   per piece. Both paths use the Unicode White_Space property. The
   ByteLevel decoder uses the native table for representable ID lists and
   tuples. Qwen4 checkpoints can load their published graph from
-  `tokenizer-compat/`. The saved graph handles exact vocabulary matches
-  for `ignore_merges` models before invoking native BPE. A span that contains
-  no vocabulary-only spelling can use native scanning and merges in one call.
+  `tokenizer-compat/`. The native scanner can run the whole span for eligible
+  `ignore_merges` graphs, including on system PCRE2 builds that need explicit
+  Unicode category ranges. Vocabulary-only entries match whole pieces and
+  remain excluded from merges.
 - Saved graphs with a standalone `ByteLevel` decoder can reconstruct bytes
   with the native decode engine. The table uses the effective spellings after
   added-token overrides and keeps distinct IDs that decode to the same bytes.
