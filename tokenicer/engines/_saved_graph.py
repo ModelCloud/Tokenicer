@@ -754,6 +754,37 @@ class _SavedUnigram:
                 ) from error
         return self._encode_reference(text, self.trie)
 
+    def merged_next(self, pre_tokenizer):
+        node = pre_tokenizer or {}
+        if (
+            node.get("type") != "Split"
+            or node.get("behavior") != "MergedWithNext"
+            or node.get("invert", False)
+            or not hasattr(self._native, "encode_merged_next")
+        ):
+            return None
+        pattern = node.get("pattern") or {}
+        delimiter = pattern.get("String")
+        if (
+            not isinstance(delimiter, str)
+            or len(delimiter) != 1
+            or not delimiter.isascii()
+        ):
+            return None
+        return partial(self._encode_merged_next, delimiter=ord(delimiter))
+
+    def _encode_merged_next(self, text, *, delimiter):
+        if type(text) is not str:
+            return None
+        try:
+            return self._native.encode_merged_next(text, delimiter)
+        except UnicodeEncodeError:
+            return None
+        except IndexError as error:
+            raise ValueError(
+                "Tokenicer: Unigram unknown token missing from the vocabulary"
+            ) from error
+
     def _encode_reference(self, text, trie):
         # Saved graph scores are double precision. SentencePiece model files
         # store float scores, which can choose a different path near a tie.
@@ -886,6 +917,9 @@ class SavedGraph:
                     )
         self.cache_pieces = not bool(model.get("dropout"))
         pre_tokenizer = graph.get("pre_tokenizer")
+        self._unigram_merged_next = (
+            self.encode_piece.merged_next(pre_tokenizer) if kind == "Unigram" else None
+        )
         # A standalone Replace can normalize the whole segment directly.
         # Normalizer sequences and pre-tokenizers retain their slice behavior.
         self.normalize = normalizer(
@@ -1095,6 +1129,11 @@ class SavedGraph:
                     ids.extend(self.encode_piece(part))
                 elif self._wordpiece_batch is not None:
                     ids.extend(self._wordpiece_batch(self.pre_tokenize(part, first)))
+                elif (
+                    self._unigram_merged_next is not None
+                    and (encoded := self._unigram_merged_next(part)) is not None
+                ):
+                    ids.extend(encoded)
                 else:
                     for piece in self.pre_tokenize(part, first):
                         if not piece:

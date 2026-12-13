@@ -252,14 +252,20 @@ ID before lookup. Missing bitset bytes describe ordinary IDs. The decoder
 does not retain the bitset. Buffer ownership and return codes match `decode`.
 Exact-version consumers must update their version check.
 
+ABI v11 appends `create_guarded`. A guarded encoder shares one immutable BPE
+table between two pre-tokenizer patterns. Scalar, batch, and aligned encoding
+use the alternate pattern when the input contains a non-ASCII Unicode scalar
+marked in the supplied bitmap. The encoder copies the bitmap before returning.
+
+ABI v12 appends `saved_unigram_encode_merged_next`. Pass a normalized UTF-8
+span and a literal ASCII delimiter byte. Each delimiter starts its own piece
+and prefixes any following text before the next delimiter. The function
+segments each piece and appends IDs with the saved Unigram model. The output
+buffer and error behavior match `saved_unigram_encode`.
+
 ## Fuzzing
 
 `tests/fuzz/fuzz_encoder.c` is a libFuzzer harness over the same table. See
 `tests/fuzz/README.md`. `tests/test_fuzz_native.py` runs deterministic
 adversarial cases in CI, including truncated UTF-8, 64 KiB single pieces,
 out-of-range ids, zero-length batches, and backtracking regex subjects.
-
-ABI v11 appends `create_guarded`. A guarded encoder shares one immutable BPE
-table between two pre-tokenizer patterns. Scalar, batch, and aligned encoding
-use the alternate pattern when the input contains a non-ASCII Unicode scalar
-marked in the supplied bitmap. The encoder copies the bitmap before returning.

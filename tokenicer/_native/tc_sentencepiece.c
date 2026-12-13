@@ -2513,6 +2513,69 @@ static int tc_sp_saved_unigram_ids(const tc_sp_model *model, const uint8_t *data
     return TC_SP_OK;
 }
 
+int tc_sp_saved_unigram_encode_merged_next(const tc_sp_model *model,
+                                          const uint8_t *data, size_t length,
+                                          uint8_t delimiter, tc_sp_ids *out) {
+    typedef struct {
+        size_t start;
+        size_t length;
+        size_t ids_start;
+        size_t ids_count;
+    } piece_cache_entry;
+    enum { cache_size = 64 };
+    piece_cache_entry cache[cache_size] = {{0}};
+    tc_sp_spans spans = {NULL, 0, 0};
+    const size_t original_length = out->length;
+    int result = TC_SP_OK;
+
+    for (size_t start = 0; start < length;) {
+        /* A delimiter starts the next piece. Adjacent delimiters therefore
+         * produce individual one-byte pieces before the last delimiter. */
+        const uint8_t *next = memchr(data + start + 1, delimiter, length - start - 1);
+        const size_t end = next == NULL ? length : (size_t)(next - data);
+        const size_t piece_length = end - start;
+        const size_t ids_start = out->length;
+        piece_cache_entry *entry = NULL;
+        /* Cache offsets into this call's input and output for short repeated
+         * pieces. Output indices stay valid if its data has to grow. */
+        if (piece_length <= 256) {
+            const uint64_t hash = tc_sp_hash(data + start, piece_length);
+            entry = &cache[(size_t)hash & (cache_size - 1)];
+            if (entry->length == piece_length &&
+                memcmp(data + entry->start, data + start, piece_length) == 0) {
+                const size_t count = entry->ids_count;
+                result = tc_sp_ids_reserve(out, count);
+                if (result != TC_SP_OK) {
+                    break;
+                }
+                memcpy(out->ids + out->length, out->ids + entry->ids_start,
+                       count * sizeof(*out->ids));
+                out->length += count;
+                start = end;
+                continue;
+            }
+        }
+        spans.length = 0;
+        result = tc_sp_unigram_encode(model, data + start, piece_length, &spans);
+        if (result == TC_SP_OK) {
+            result = tc_sp_saved_unigram_ids(model, data + start, &spans, out);
+        }
+        if (result != TC_SP_OK) {
+            break;
+        }
+        if (entry != NULL && out->length > ids_start) {
+            *entry = (piece_cache_entry){
+                start, piece_length, ids_start, out->length - ids_start};
+        }
+        start = end;
+    }
+    if (result != TC_SP_OK) {
+        out->length = original_length;
+    }
+    tc_sp_spans_free(&spans);
+    return result;
+}
+
 /* _Vocab.encode_ids over the segmented pieces. */
 int tc_sp_encode_ids(const tc_sp_model *model, const uint8_t *data,
                      size_t length, tc_sp_ids *out) {

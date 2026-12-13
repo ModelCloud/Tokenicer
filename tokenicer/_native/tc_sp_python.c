@@ -672,9 +672,43 @@ static PyObject *TcSavedUnigram_new(PyTypeObject *type, PyObject *args,
     return (PyObject *)self;
 }
 
+static PyObject *TcSavedUnigram_encode_merged_next(TcSpModelObject *self,
+                                                   PyObject *args) {
+    PyObject *text;
+    int delimiter;
+    Py_ssize_t length;
+    tc_sp_ids ids = {NULL, 0, 0};
+
+    if (!PyArg_ParseTuple(args, "Ui", &text, &delimiter)) {
+        return NULL;
+    }
+    if (delimiter < 0 || delimiter > 127) {
+        PyErr_SetString(PyExc_ValueError, "delimiter must be an ASCII byte");
+        return NULL;
+    }
+    const char *data = PyUnicode_AsUTF8AndSize(text, &length);
+    if (data == NULL) {
+        return NULL;
+    }
+    int status;
+    Py_BEGIN_ALLOW_THREADS
+    status = tc_sp_saved_unigram_encode_merged_next(
+        self->model, (const uint8_t *)data, (size_t)length, (uint8_t)delimiter, &ids);
+    Py_END_ALLOW_THREADS
+    if (status != TC_SP_OK) {
+        tc_sp_ids_free(&ids);
+        return tc_sp_raise(status, tc_sp_list_index);
+    }
+    PyObject *result = tc_sp_ids_to_list(ids.ids, ids.length);
+    tc_sp_ids_free(&ids);
+    return result;
+}
+
 static PyMethodDef TcSavedUnigram_methods[] = {
     {"encode_ids", (PyCFunction)TcSpModel_encode_ids, METH_O,
      "Encode pre-tokenized UTF-8 text as saved Unigram token IDs."},
+    {"encode_merged_next", (PyCFunction)TcSavedUnigram_encode_merged_next, METH_VARARGS,
+     "Split Unicode text before each ASCII delimiter and encode the pieces."},
     {NULL, NULL, 0, NULL},
 };
 

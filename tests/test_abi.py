@@ -817,6 +817,19 @@ _PROBE = textwrap.dedent(
         valid = result == 0 && ids.length == 2 && ids.ids[0] == 1 && ids.ids[1] == 2;
         result = api->saved_unigram_encode(model, (const uint8_t *)"\xff", 1, &ids);
         valid = valid && result == -2 && ids.length == 2;
+        const uint32_t expected[] = {1, 2, 1, 2, 0, 0, 1, 2};
+        result = api->saved_unigram_encode_merged_next(
+            model, (const uint8_t *)"ab  ab", 6, ' ', &ids);
+        valid = valid && result == 0 && ids.length == 8 &&
+                memcmp(ids.ids, expected, sizeof(expected)) == 0;
+        result = api->saved_unigram_encode_merged_next(
+            model, (const uint8_t *)"ab \xff", 4, ' ', &ids);
+        valid = valid && result == -2 && ids.length == 8 &&
+                memcmp(ids.ids, expected, sizeof(expected)) == 0;
+        valid = valid && api->saved_unigram_encode_merged_next(
+            model, (const uint8_t *)"ab", 2, 128, &ids) == -1 &&
+            api->saved_unigram_encode_merged_next(model, NULL, 0, ' ', &ids) == 0 &&
+            ids.length == 8;
         api->buffer_free(&ids);
         api->saved_unigram_destroy(model);
         return PyBool_FromLong(valid);
@@ -996,7 +1009,7 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
@@ -1011,7 +1024,8 @@ _PROBE = textwrap.dedent(
             api->pair_bpe_segment != NULL, api->pair_bpe_encode != NULL,
             api->create_exact != NULL, api->encode_aligned != NULL,
             api->alignment_free != NULL, api->encode_aligned_chars != NULL,
-            api->decode_filtered != NULL, api->create_guarded != NULL);
+            api->decode_filtered != NULL, api->create_guarded != NULL,
+            api->saved_unigram_encode_merged_next != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -1627,8 +1641,8 @@ def test_abi_saved_unigram_preserves_score_precision(probe):
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 11
-    assert len(present) == 30
+    assert version == native(EngineConfig()).abi_version() == 12
+    assert len(present) == 31
     assert all(present), present
 
 

@@ -176,6 +176,9 @@ int tc_sp_segment(const tc_sp_model *model, const uint8_t *data,
  */
 int tc_sp_encode_ids(const tc_sp_model *model, const uint8_t *data,
                      size_t length, tc_sp_ids *out);
+int tc_sp_saved_unigram_encode_merged_next(const tc_sp_model *model,
+                                          const uint8_t *data, size_t length,
+                                          uint8_t delimiter, tc_sp_ids *out);
 
 /*
  * Decode ids into UTF-8 (``vocab.decode_ids`` without piece surfaces and
