@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from tokenizers import (
@@ -246,3 +247,22 @@ def test_serialized_native_bpe_requirement_rejects_wordlevel(tmp_path):
     assert load_serialized(path).encode("hello") == [0]
     with pytest.raises(NotImplementedError, match="native BPE is unavailable"):
         load_serialized(path, require_native_bpe=True)
+
+
+def test_saved_wordpiece_uses_native_segmentation(tmp_path):
+    vocab = {"[UNK]": 0, "ab": 1, "##c": 2, "é": 3, "##🙂": 4, "##界": 5}
+    reference = Tokenizer(models.WordPiece(vocab, max_input_chars_per_word=3))
+    reference.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    reference.decoder = decoders.WordPiece()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+    texts = ("é🙂界", "abc", "abcx", "abx", "  abc   é🙂界 ", "é🙂界🙂")
+    expected = [reference.encode(text).ids for text in texts]
+    assert expected == [[3, 4, 5], [1, 2], [0], [0], [1, 2, 3, 4, 5], [0]]
+    saved = actual._backend._backend
+    assert saved.encode_piece.__self__._native_wordpiece is not None
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(actual.encode, texts * 4)) == expected * 4
+    assert [actual.decode(ids) for ids in expected] == [
+        reference.decode(ids) for ids in expected
+    ]

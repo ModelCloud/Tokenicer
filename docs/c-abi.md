@@ -198,6 +198,12 @@ It is additive: the v2 fields and their meaning are unchanged, so a consumer
 that checks `api->version >= 2` keeps working. Consumers that require an
 exact version must update that check for v3.
 
+ABI v5 appends `encode_wordpiece`. It greedily segments a single UTF-8 word
+after normalization and pre-tokenization. Provide a vocabulary to `create`,
+the continuation prefix and maximum Unicode scalar count to `encode_wordpiece`,
+and space for up to one ID per scalar. `UINT32_MAX` requests an error if the
+word is unknown. The buffer belongs to the caller.
+
 ABI v4 makes `decode`'s `-3` short-buffer result carry the exact required
 `*out_len`, so a consumer can grow once. It changes no layout and appends no
 entry; consumers that only check `api->version >= 3` keep working.

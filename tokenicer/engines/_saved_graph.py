@@ -495,6 +495,7 @@ class SavedGraph:
         self._native_bpe = None
         self._native_ascii_scan = False
         self._bpe_ignore_merges = False
+        self._wordpiece_batch = None
         if kind == "Unigram":
             self.vocab = {entry[0]: index for index, entry in enumerate(model["vocab"])}
             self.encode_piece = _SavedUnigram(model, self.vocab)
@@ -527,7 +528,9 @@ class SavedGraph:
                     ),
                     max_input_chars_per_word=model.get("max_input_chars_per_word", 100),
                 )
-                self.encode_piece = self._wordpiece(wordpiece)
+                self.encode_piece = wordpiece._wordpiece_ids
+                if wordpiece._native_wordpiece is not None:
+                    self._wordpiece_batch = wordpiece._wordpieces_ids
         self.cache_pieces = not bool(model.get("dropout"))
         self.normalize = normalizer(graph.get("normalizer"))
         self.pre_tokenize = pretokenizer(graph.get("pre_tokenizer"))
@@ -568,19 +571,6 @@ class SavedGraph:
                     "WordLevel error: Missing unknown token from the vocabulary"
                 )
             return [number]
-
-        return encode
-
-    def _wordpiece(self, wordpiece):
-        def encode(text):
-            output = []
-            for piece in wordpiece._wordpiece(text):
-                if piece not in self.vocab:
-                    raise ValueError(
-                        f"WordPiece error: Missing {wordpiece.unk_token} token from the vocabulary"
-                    )
-                output.append(self.vocab[piece])
-            return output
 
         return encode
 
@@ -678,6 +668,8 @@ class SavedGraph:
                     ids.append(token_id)
                 elif self._native_ascii_scan and part.isascii():
                     ids.extend(self._native_bpe.encode_ordinary(part))
+                elif self._wordpiece_batch is not None:
+                    ids.extend(self._wordpiece_batch(self.pre_tokenize(part, first)))
                 else:
                     for piece in self.pre_tokenize(part, first):
                         if not piece:

@@ -514,6 +514,94 @@ static int tc_reject_invalid_utf8(const uint8_t *text, size_t length) {
     return -2;
 }
 
+int tc_encode_wordpiece(const tc_encoder *encoder, const uint8_t *text,
+                        size_t length, const uint8_t *prefix, size_t prefix_length,
+                        size_t max_chars, uint32_t unknown, uint32_t *output,
+                        size_t capacity, size_t *out_len) {
+    uint8_t local_key[512];
+    uint8_t *key = local_key;
+    size_t chars = 0;
+    size_t written = 0;
+    int result = 0;
+
+    if (encoder == NULL || out_len == NULL || (capacity != 0 && output == NULL) ||
+        (length != 0 && text == NULL) || (prefix_length != 0 && prefix == NULL)) {
+        return -1;
+    }
+    *out_len = 0;
+    if (length == 0) {
+        return 0;
+    }
+    if (tc_utf8_invalid_index(text, length) != SIZE_MAX ||
+        prefix_length > SIZE_MAX - length) {
+        return -1;
+    }
+    for (size_t i = 0; i < length; i++) {
+        if ((text[i] & 0xc0) != 0x80 && ++chars > max_chars) {
+            goto unknown_word;
+        }
+    }
+    if (capacity < chars) {
+        return -3;
+    }
+    uint32_t id;
+    if (tc_bpe_lookup_id(encoder->bpe, text, length, &id)) {
+        output[0] = id;
+        *out_len = 1;
+        return 0;
+    }
+
+    for (size_t start = 0; start < length;) {
+        size_t end = length;
+        const uint8_t *piece = text;
+        size_t extra = 0;
+        if (start != 0 && prefix_length != 0) {
+            if (key == local_key && prefix_length + length > sizeof(local_key)) {
+                key = malloc(prefix_length + length);
+                if (key == NULL) {
+                    return -1;
+                }
+            }
+            memcpy(key, prefix, prefix_length);
+            memcpy(key + prefix_length, text + start, length - start);
+            piece = key;
+            extra = prefix_length;
+        } else if (start != 0) {
+            piece = text + start;
+        }
+        while (end > start) {
+            if (tc_bpe_lookup_id(encoder->bpe, piece, extra + end - start, &id)) {
+                break;
+            }
+            do {
+                end--;
+            } while (end > start && (text[end] & 0xc0) == 0x80);
+        }
+        if (end == start) {
+            goto unknown_word;
+        }
+        output[written++] = id;
+        start = end;
+    }
+    *out_len = written;
+    goto done;
+
+unknown_word:
+    if (unknown == UINT32_MAX) {
+        result = -2;
+    } else if (capacity == 0) {
+        result = -3;
+    } else {
+        output[0] = unknown;
+        *out_len = 1;
+    }
+done:
+    if (key != local_key) {
+        free(key);
+    }
+    return result;
+}
+
 /*
  * PyPcre ABI v3 validates the subject on the first match, so a consumer that
  * feeds it arbitrary bytes gets -1 instead of a JIT read past the subject.

@@ -817,7 +817,7 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
@@ -825,7 +825,7 @@ _PROBE = textwrap.dedent(
             api->encode_single_piece != NULL, api->sp_create != NULL,
             api->sp_destroy != NULL, api->sp_normalize != NULL,
             api->sp_encode != NULL, api->sp_segment != NULL,
-            api->sp_decode != NULL);
+            api->sp_decode != NULL, api->encode_wordpiece != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -889,7 +889,37 @@ _PROBE = textwrap.dedent(
                                batch_rc == -2);
     }
 
+    static PyObject *probe_wordpiece(PyObject *self, PyObject *capsule) {
+        const uint8_t blob[] = "ab##c";
+        const uint32_t offsets[] = {0, 2, 5};
+        const uint32_t ids[] = {1, 2};
+        const uint8_t word[] = "abc";
+        const uint8_t prefix[] = "##";
+        uint32_t output[3];
+        size_t length = 0;
+        const TokenicerApi *api = get_api(capsule);
+
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        tokenicer_encoder *encoder = api->create(".", 1, blob, sizeof(blob) - 1,
+                                                   offsets, 2, ids, ids, NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
+            return NULL;
+        }
+        int status = api->encode_wordpiece(encoder, word, 3, prefix, 2, 3,
+                                           UINT32_MAX, output, 3, &length);
+        int success = status == 0 && length == 2 && output[0] == 1 && output[1] == 2;
+        int short_rc = api->encode_wordpiece(encoder, word, 3, prefix, 2, 3,
+                                             UINT32_MAX, output, 2, &length);
+        api->destroy(encoder);
+        return PyBool_FromLong(success && short_rc == -3 && length == 0);
+    }
+
     static PyMethodDef methods[] = {
+        {"wordpiece", probe_wordpiece, METH_O, "segment a WordPiece word"},
         {"decode_copy_width", probe_decode_copy_width, METH_O, "Decode with bounded output."},
         {"invalid_utf8", probe_invalid_utf8, METH_O, "reject non-UTF-8 subjects"},
         {"roundtrip", probe_roundtrip, METH_VARARGS, "encode/decode via ABI"},
@@ -1313,11 +1343,15 @@ def test_abi_header_and_module_versions_match():
     assert int(match.group(1)) == native(EngineConfig()).abi_version()
 
 
+def test_wordpiece_abi_segments_and_checks_capacity(probe):
+    assert probe.wordpiece(tokenicer.abi())
+
+
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 4
-    assert len(present) == 16
+    assert version == native(EngineConfig()).abi_version() == 5
+    assert len(present) == 17
     assert all(present), present
 
 

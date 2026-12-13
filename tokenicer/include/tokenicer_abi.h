@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 4
+#define TOKENICER_ABI_VERSION 5
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
 #ifdef __cplusplus
@@ -264,6 +264,19 @@ typedef struct {
     int (*sp_decode)(const tokenicer_sentencepiece *processor,
                      const uint32_t *ids, size_t count, uint8_t *buffer,
                      size_t capacity, size_t *out_len);
+    /*
+     * ABI v5: greedily segment one pre-tokenized WordPiece word with the
+     * immutable vocabulary from create(). max_chars counts Unicode scalars.
+     * unknown is UINT32_MAX when the vocabulary has no unknown token.
+     * Supply output space for one ID per scalar (or one ID for oversize input).
+     * Returns 0 on success, -1 on invalid input or allocation failure,
+     * -2 for an unknown word without an unknown ID, and -3 for short output.
+     * Output contents are unspecified on failure and *out_len remains zero.
+     */
+    int (*encode_wordpiece)(const tokenicer_encoder *encoder, const uint8_t *text,
+                            size_t length, const uint8_t *prefix, size_t prefix_length,
+                            size_t max_chars, uint32_t unknown, uint32_t *output,
+                            size_t capacity, size_t *out_len);
 } TokenicerApi;
 
 #ifdef __cplusplus

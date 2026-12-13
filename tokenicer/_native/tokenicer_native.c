@@ -426,6 +426,95 @@ static PyObject *TcEncoder_encode_single_piece(TcEncoderObject *self,
     return list;
 }
 
+static PyObject *TcEncoder_encode_wordpieces(TcEncoderObject *self, PyObject *args) {
+    typedef struct {
+        const char *text;
+        size_t length;
+    } Word;
+    PyObject *words, *continuation, *result = NULL;
+    const char *prefix;
+    Py_ssize_t prefix_length, max_chars;
+    unsigned int unknown;
+    size_t capacity = 0, written = 0;
+    int status = 0;
+    Word local_words[128];
+    Word *views = local_words;
+    uint32_t local_output[128];
+    uint32_t *output = local_output;
+
+    if (!PyArg_ParseTuple(args, "O!UnI", &PyTuple_Type, &words,
+                          &continuation, &max_chars, &unknown)) {
+        return NULL;
+    }
+    if (self->encoder == NULL || max_chars < 0) {
+        PyErr_SetString(PyExc_ValueError, "invalid WordPiece arguments");
+        return NULL;
+    }
+    prefix = PyUnicode_AsUTF8AndSize(continuation, &prefix_length);
+    if (prefix == NULL) {
+        return NULL;
+    }
+
+    size_t count = (size_t)PyTuple_GET_SIZE(words);
+    if (count > sizeof(local_words) / sizeof(*local_words)) {
+        if (count > SIZE_MAX / sizeof(*views) ||
+            (views = malloc(count * sizeof(*views))) == NULL) {
+            return PyErr_NoMemory();
+        }
+    }
+    for (size_t i = 0; i < count; i++) {
+        PyObject *word = PyTuple_GET_ITEM(words, (Py_ssize_t)i);
+        Py_ssize_t length;
+        const char *text = PyUnicode_AsUTF8AndSize(word, &length);
+        if (text == NULL) {
+            goto done;
+        }
+        size_t chars = (size_t)PyUnicode_GET_LENGTH(word);
+        size_t slots = chars > (size_t)max_chars ? 1 : chars;
+        if (slots > SIZE_MAX / sizeof(*output) - capacity) {
+            PyErr_NoMemory();
+            goto done;
+        }
+        capacity += slots;
+        views[i] = (Word){text, (size_t)length};
+    }
+    if (capacity > sizeof(local_output) / sizeof(*local_output)) {
+        output = malloc(capacity * sizeof(*output));
+        if (output == NULL) {
+            PyErr_NoMemory();
+            goto done;
+        }
+    }
+    Py_BEGIN_ALLOW_THREADS
+    for (size_t i = 0; i < count; i++) {
+        size_t length;
+        status = tc_encode_wordpiece(
+            self->encoder, (const uint8_t *)views[i].text, views[i].length,
+            (const uint8_t *)prefix, (size_t)prefix_length, (size_t)max_chars,
+            (uint32_t)unknown, output + written, capacity - written, &length);
+        if (status != 0) {
+            break;
+        }
+        written += length;
+    }
+    Py_END_ALLOW_THREADS
+    if (status == 0) {
+        result = tc_ids_to_list(self, output, written, tc_id_cache_count(self, written), NULL);
+    } else if (status == -2) {
+        result = Py_NewRef(Py_None);
+    } else {
+        PyErr_NoMemory();
+    }
+done:
+    if (views != local_words) {
+        free(views);
+    }
+    if (output != local_output) {
+        free(output);
+    }
+    return result;
+}
+
 static PyObject *TcEncoder_encode_batch(TcEncoderObject *self, PyObject *args) {
     enum { stack_rows = 16 };
     PyObject *texts_obj;
@@ -1310,6 +1399,8 @@ done:
 static PyMethodDef TcEncoder_methods[] = {
     {"encode_ordinary", (PyCFunction)TcEncoder_encode_ordinary, METH_VARARGS,
      "Encode ordinary text, treating special-token spellings as text."},
+    {"encode_wordpieces", (PyCFunction)TcEncoder_encode_wordpieces, METH_VARARGS,
+     "Greedily segment pre-tokenized WordPiece words."},
     {"encode_single_piece", (PyCFunction)TcEncoder_encode_single_piece,
      METH_VARARGS, "Merge one already-split UTF-8 piece."},
     {"encode_batch", (PyCFunction)TcEncoder_encode_batch, METH_VARARGS,

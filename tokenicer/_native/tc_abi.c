@@ -594,6 +594,16 @@ static int tc_abi_sp_decode(const tokenicer_sentencepiece *processor,
     return result;
 }
 
+static int tc_abi_encode_wordpiece(const tokenicer_encoder *encoder,
+                                   const uint8_t *text, size_t length,
+                                   const uint8_t *prefix, size_t prefix_length,
+                                   size_t max_chars, uint32_t unknown,
+                                   uint32_t *output, size_t capacity, size_t *out_len) {
+    return tc_encode_wordpiece((const tc_encoder *)encoder, text, length,
+                               prefix, prefix_length, max_chars, unknown,
+                               output, capacity, out_len);
+}
+
 /*
  * The table is immutable and lives for the lifetime of the shared object.
  * Keeping it out of the module state means a consumer can cache the pointer
@@ -617,6 +627,7 @@ static const TokenicerApi tc_abi = {
     tc_abi_sp_encode,
     tc_abi_sp_segment,
     tc_abi_sp_decode,
+    tc_abi_encode_wordpiece,
 };
 
 const TokenicerApi *tc_abi_table(void) {
