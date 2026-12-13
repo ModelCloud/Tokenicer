@@ -431,6 +431,65 @@ def test_saved_sequence_splits_fold_into_native_pattern(tmp_path):
     ]
 
 
+def test_large_document_chunks_at_newline_piece_boundaries(tmp_path):
+    """Multi-thread chunking must concatenate to the scalar encoding."""
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab["ab"] = len(vocab)
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(r"\p{N}{1,3}"), behavior="isolated"),
+            pre_tokenizers.Split(
+                Regex(r"[一-龥぀-ゟ゠-ヿ]+"), behavior="isolated"
+            ),
+            pre_tokenizers.Split(
+                Regex(
+                    r"""[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
+                ),
+                behavior="isolated",
+            ),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.add_tokens(
+        [
+            AddedToken("<|control|>", special=True),
+            AddedToken("县人民政府", special=False),
+        ]
+    )
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    reference = Tokenizer.from_file(str(path))
+    tokenizer = load(path)
+    backend = tokenizer._backend
+
+    assert backend._has_special_prefix("plain code") is False
+    assert backend._has_special_prefix("x <|control|>") is True
+    assert backend._has_special_prefix("县人民政府") is True
+
+    text = (
+        ("line one\n" * 5000)
+        + "<|control|>"
+        + ("县人民政府\n" * 1000)
+        + ("tail 123\n" * 2000)
+    )
+    assert len(text) > 32768
+    assert tokenizer.encode(text, special_tokens=False) == reference.encode(
+        text, add_special_tokens=False
+    ).ids
+
+    rows = ["a\n" * 5000, "县人民政府\n" * 2000, "<|control|>\n" * 3000]
+    flat = backend.encode_ordinary_batch_flat(rows, threads=3)
+    assert flat == [
+        token
+        for row in backend.encode_ordinary_batch(rows, threads=3)
+        for token in row
+    ]
+
+
 @pytest.mark.parametrize("versioned", [False, True])
 @pytest.mark.parametrize(
     ("pattern", "text"),

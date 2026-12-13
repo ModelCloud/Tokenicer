@@ -549,6 +549,85 @@ done:
     return result;
 }
 
+static PyObject *TcEncoder_encode_batch_flat(TcEncoderObject *self,
+                                             PyObject *args) {
+    enum { stack_rows = 16 };
+    PyObject *texts_obj;
+    int threads = 0;
+    PyObject *sequence;
+    Py_ssize_t count;
+    Py_ssize_t index;
+    const uint8_t *local_texts[stack_rows];
+    size_t local_lengths[stack_rows];
+    const uint8_t **texts = local_texts;
+    size_t *lengths = local_lengths;
+    tc_batch batch;
+    size_t total_ids;
+    uint32_t shared_count;
+    PyObject *result = NULL;
+    int status;
+
+    if (!PyArg_ParseTuple(args, "O|i", &texts_obj, &threads)) {
+        return NULL;
+    }
+    if (self->encoder == NULL) {
+        PyErr_SetString(PyExc_RuntimeError, "encoder is not initialized");
+        return NULL;
+    }
+    sequence = PySequence_Fast(texts_obj, "texts must be a sequence of str");
+    if (sequence == NULL) {
+        return NULL;
+    }
+    count = PySequence_Fast_GET_SIZE(sequence);
+    if (count == 0) {
+        Py_DECREF(sequence);
+        return PyList_New(0);
+    }
+    if (count > stack_rows) {
+        texts = (const uint8_t **)calloc((size_t)count, sizeof(*texts));
+        lengths = (size_t *)calloc((size_t)count, sizeof(*lengths));
+        if (texts == NULL || lengths == NULL) {
+            PyErr_NoMemory();
+            goto done;
+        }
+    }
+    for (index = 0; index < count; index++) {
+        PyObject *item = PySequence_Fast_GET_ITEM(sequence, index);
+        Py_ssize_t length = 0;
+        const char *text;
+        if (!PyUnicode_Check(item)) {
+            PyErr_SetString(PyExc_TypeError, "texts must contain only str");
+            goto done;
+        }
+        text = PyUnicode_AsUTF8AndSize(item, &length);
+        if (text == NULL) {
+            goto done;
+        }
+        texts[index] = (const uint8_t *)text;
+        lengths[index] = (size_t)length;
+    }
+    Py_BEGIN_ALLOW_THREADS
+    status = tc_encode_batch(self->encoder, texts, lengths, (size_t)count,
+                             threads, &batch);
+    Py_END_ALLOW_THREADS
+    if (status != 0) {
+        tc_error_from_code(status);
+        goto done;
+    }
+    total_ids = batch.offsets[batch.count];
+    shared_count = tc_id_cache_count(self, total_ids);
+    result = tc_ids_to_list(self, batch.ids, total_ids, shared_count, NULL);
+    tc_batch_free(&batch);
+
+done:
+    if (count > stack_rows) {
+        free(texts);
+        free(lengths);
+    }
+    Py_DECREF(sequence);
+    return result;
+}
+
 static int tc_parse_ids(PyObject *tokens_obj, uint32_t **ids_out,
                         Py_ssize_t *count_out) {
     PyObject *sequence;
@@ -1235,6 +1314,9 @@ static PyMethodDef TcEncoder_methods[] = {
      METH_VARARGS, "Merge one already-split UTF-8 piece."},
     {"encode_batch", (PyCFunction)TcEncoder_encode_batch, METH_VARARGS,
      "Encode a sequence of strings, optionally across worker threads."},
+    {"encode_batch_flat", (PyCFunction)TcEncoder_encode_batch_flat,
+     METH_VARARGS,
+     "Encode a sequence of strings into one flat id list."},
     {"decode_bytes", (PyCFunction)TcEncoder_decode_bytes, METH_VARARGS,
      "Concatenate the byte strings for a sequence of token ids."},
     {"decode_str", (PyCFunction)TcEncoder_decode_str, METH_VARARGS,
