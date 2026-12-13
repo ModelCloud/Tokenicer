@@ -14,6 +14,7 @@ import json
 import operator
 import os
 import unicodedata
+from codecs import charmap_build, charmap_encode
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
@@ -81,12 +82,17 @@ def _bytes_to_unicode() -> dict[int, str]:
 
 _BYTE_ENCODER = _bytes_to_unicode()
 _BYTE_DECODER = {char: value for value, char in _BYTE_ENCODER.items()}
+_BYTE_CHARMAP = charmap_build("".join(_BYTE_ENCODER[value] for value in range(256)))
 
 
 def _token_bytes(token: str) -> bytes:
+    # ASCII pieces produce the same bytes whether decoded or kept literally.
+    if token.isascii():
+        return token.encode("ascii")
     try:
-        return bytes(_BYTE_DECODER[char] for char in token)
-    except KeyError:
+        return charmap_encode(token, "strict", _BYTE_CHARMAP)[0]
+    except UnicodeEncodeError:
+        # One unmapped scalar makes the whole piece literal in ByteLevel.
         return token.encode("utf-8")
 
 
