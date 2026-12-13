@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Decode saved Metaspace `never` and ByteFallback graphs such as XVERSE in C.
+- Reduce native Unigram trie construction memory by growing its edge table with the number of distinct prefixes.
 - Decode every saved Unigram vocabulary ID when multiple rows share a token spelling.
 - Keep compact decoding available for vocabularies with long token spellings, including GPT-NeoX and BLOOM.
 - Build native ByteLevel decode tables faster by converting each vocabulary piece through the character-map codec.

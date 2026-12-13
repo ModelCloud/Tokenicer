@@ -1319,25 +1319,42 @@ typedef struct {
     size_t mask;
 } tc_sp_edge_map;
 
-static int tc_sp_edge_lookup(tc_sp_edge_map *map, uint64_t key,
-                             uint32_t *value, int insert, uint32_t next) {
+static size_t tc_sp_edge_slot(const tc_sp_edge_map *map, uint64_t key) {
     size_t slot = (size_t)((key * 0x9E3779B97F4A7C15ull) >> 17) & map->mask;
-    for (;;) {
-        if (map->keys[slot] == UINT64_MAX) {
-            if (!insert) {
-                return 0;
-            }
-            map->keys[slot] = key;
-            map->values[slot] = next;
-            *value = next;
-            return 1;
-        }
-        if (map->keys[slot] == key) {
-            *value = map->values[slot];
-            return 2;
-        }
+    while (map->keys[slot] != UINT64_MAX && map->keys[slot] != key) {
         slot = (slot + 1) & map->mask;
     }
+    return slot;
+}
+
+static int tc_sp_edge_resize(tc_sp_edge_map *map, size_t capacity) {
+    tc_sp_edge_map grown;
+    if (capacity > SIZE_MAX / sizeof(*grown.keys)) {
+        return TC_SP_NO_MEMORY;
+    }
+    grown.keys = malloc(capacity * sizeof(*grown.keys));
+    grown.values = malloc(capacity * sizeof(*grown.values));
+    if (grown.keys == NULL || grown.values == NULL) {
+        free(grown.keys);
+        free(grown.values);
+        return TC_SP_NO_MEMORY;
+    }
+    grown.mask = capacity - 1;
+    memset(grown.keys, 0xFF, capacity * sizeof(*grown.keys));
+    if (map->keys != NULL) {
+        for (size_t i = 0; i <= map->mask; i++) {
+            uint64_t key = map->keys[i];
+            if (key != UINT64_MAX) {
+                size_t slot = tc_sp_edge_slot(&grown, key);
+                grown.keys[slot] = key;
+                grown.values[slot] = map->values[i];
+            }
+        }
+        free(map->keys);
+        free(map->values);
+    }
+    *map = grown;
+    return TC_SP_OK;
 }
 
 static int tc_sp_build_unigram(tc_sp_model *model) {
@@ -1354,7 +1371,6 @@ static int tc_sp_build_unigram(tc_sp_model *model) {
     uint32_t *children = NULL;
     uint32_t *by_label = NULL;
     uint32_t *order = NULL;
-    uint32_t *renumber = NULL;
     uint32_t nodes = 1;
     uint32_t i;
     size_t wide = 0;
@@ -1368,20 +1384,19 @@ static int tc_sp_build_unigram(tc_sp_model *model) {
             total += length;
         }
     }
-    if (tc_sp_capacity(total, &capacity) != TC_SP_OK) {
+    /* Shared prefixes can keep the edge count well below the sum of piece lengths. */
+    size_t estimate = count <= total / 4 ? (size_t)count * 4 : total;
+    if (total >= SIZE_MAX / sizeof(uint32_t) ||
+        tc_sp_capacity(estimate, &capacity) != TC_SP_OK ||
+        tc_sp_edge_resize(&edges, capacity) != TC_SP_OK) {
         return TC_SP_NO_MEMORY;
     }
-    edges.keys = (uint64_t *)malloc(capacity * sizeof(uint64_t));
-    edges.values = (uint32_t *)malloc(capacity * sizeof(uint32_t));
     parent = (uint32_t *)malloc(total * sizeof(uint32_t));
     label = (uint8_t *)malloc(total);
     terminal = (int32_t *)malloc(total * sizeof(int32_t));
-    if (edges.keys == NULL || edges.values == NULL || parent == NULL ||
-        label == NULL || terminal == NULL) {
+    if (parent == NULL || label == NULL || terminal == NULL) {
         goto done;
     }
-    memset(edges.keys, 0xFF, capacity * sizeof(uint64_t));
-    edges.mask = capacity - 1;
     parent[0] = 0;
     label[0] = 0;
     terminal[0] = -1;
@@ -1396,15 +1411,25 @@ static int tc_sp_build_unigram(tc_sp_model *model) {
         }
         piece = tc_sp_piece(model, i, &length);
         for (j = 0; j < length; j++) {
-            uint32_t child;
             uint64_t key = ((uint64_t)node << 8) | piece[j];
-            if (tc_sp_edge_lookup(&edges, key, &child, 1, nodes) == 1) {
+            size_t slot = tc_sp_edge_slot(&edges, key);
+            if (edges.keys[slot] == UINT64_MAX) {
+                if ((size_t)nodes > capacity / 2) {
+                    if (capacity > SIZE_MAX / 2 ||
+                        tc_sp_edge_resize(&edges, capacity * 2) != TC_SP_OK) {
+                        goto done;
+                    }
+                    capacity *= 2;
+                    slot = tc_sp_edge_slot(&edges, key);
+                }
+                edges.keys[slot] = key;
+                edges.values[slot] = nodes;
                 parent[nodes] = node;
                 label[nodes] = piece[j];
                 terminal[nodes] = -1;
                 nodes++;
             }
-            node = child;
+            node = edges.values[slot];
         }
         terminal[node] = (int32_t)i;
     }
@@ -1419,9 +1444,8 @@ static int tc_sp_build_unigram(tc_sp_model *model) {
     by_label = (uint32_t *)malloc((size_t)nodes * sizeof(uint32_t));
     children = (uint32_t *)malloc((size_t)nodes * sizeof(uint32_t));
     order = (uint32_t *)malloc((size_t)nodes * sizeof(uint32_t));
-    renumber = (uint32_t *)malloc((size_t)nodes * sizeof(uint32_t));
     if (child_count == NULL || child_start == NULL || by_label == NULL ||
-        children == NULL || order == NULL || renumber == NULL) {
+        children == NULL || order == NULL) {
         goto done;
     }
     {
@@ -1448,6 +1472,12 @@ static int tc_sp_build_unigram(tc_sp_model *model) {
         uint32_t node = by_label[i];
         children[child_start[parent[node]]++] = node;
     }
+    free(parent);
+    free(by_label);
+    free(child_start);
+    parent = NULL;
+    by_label = NULL;
+    child_start = NULL;
     /* Breadth-first numbering keeps every node's children contiguous. */
     trie->node_count = nodes;
     trie->first = (uint32_t *)malloc(((size_t)nodes + 1) * sizeof(uint32_t));
@@ -1462,20 +1492,21 @@ static int tc_sp_build_unigram(tc_sp_model *model) {
         uint32_t head = 0;
         uint32_t tail = 1;
         order[0] = 0;
-        renumber[0] = 0;
         while (head < tail) {
             uint32_t old = order[head];
             uint32_t c;
             trie->first[head] = tail;
             for (c = child_count[old]; c < child_count[old + 1]; c++) {
-                uint32_t child = children[c];
-                renumber[child] = tail;
-                order[tail++] = child;
+                order[tail++] = children[c];
             }
             head++;
         }
         trie->first[nodes] = nodes;
     }
+    free(child_count);
+    free(children);
+    child_count = NULL;
+    children = NULL;
     for (i = 0; i < nodes; i++) {
         uint32_t old = order[i];
         int32_t id = terminal[old];
@@ -1528,7 +1559,6 @@ done:
     free(children);
     free(by_label);
     free(order);
-    free(renumber);
     return result;
 }
 

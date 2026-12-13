@@ -107,6 +107,12 @@ It passes each intervening ordinary text span to the tokenizer separately.
 
 ### SentencePiece
 
+Native SentencePiece and saved Unigram models build the same immutable
+breadth-first trie. The temporary edge hash starts from the smaller of the
+total piece bytes and an estimate based on the vocabulary size. It grows when
+distinct prefixes need more slots. Sorting and numbering buffers are freed
+as soon as their contents have been consumed.
+
 `tc_sentencepiece.c` is a line-for-line port of the SentencePiece classes in
 `tokenicer/engines/_kernels.py`, which stay in the package as the
 pure-Python fallback and as the test oracle. The Python wrappers in

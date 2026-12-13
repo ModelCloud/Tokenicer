@@ -286,6 +286,25 @@ def test_saved_unigram_keeps_double_precision_scores(tmp_path, byte_fallback):
     ]
 
 
+def test_saved_unigram_keeps_long_branch_ids_when_the_trie_grows(tmp_path):
+    prefix = "prefix中" * 256
+    suffix = "XYZé" * 128
+    early = prefix + suffix
+    late = prefix + "\x00" + suffix
+    vocab = [("<unk>", -20), ("a", -5), (early, -6), (late, -7), (early, -1)]
+    reference = Tokenizer(models.Unigram(vocab, unk_id=0))
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load_serialized(path)
+    if native(EngineConfig()) is not None:
+        assert actual._backend.encode_piece._native is not None
+    texts = (early, late, "a" + early + late + "a", prefix + suffix[:-1], "🦊" + late)
+    with ThreadPoolExecutor(4) as pool:
+        encoded = list(pool.map(actual.encode, texts))
+    assert encoded == [reference.encode(text).ids for text in texts]
+    assert encoded[:2] == [[4], [3]]
+
+
 @pytest.mark.parametrize("scheme", ["always", "first", "never"])
 def test_saved_unigram_metaspace_decode_matches_reference(tmp_path, scheme):
     vocab = [
