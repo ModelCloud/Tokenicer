@@ -13,6 +13,19 @@
   oversized counts, and check thread-local key creation instead of using an
   uninitialized `pthread_key_t`.
 
+## 0.1.6
+
+- Support `Sequence` pre-tokenizers that stack several isolated `Split` stages
+  before `ByteLevel` (DeepSeek V4). The stages fold into one equivalent PCRE2
+  pattern, ordinary added tokens are matched literally, and an empty
+  `Sequence` normalizer is treated as identity. DeepSeek V4 now uses the
+  native engine instead of the serialized fallback, with byte-identical ids.
+- Speed up large-document encode: skip the added-token regex when none of the
+  token prefixes occur, and encode newline-aligned chunks through the native
+  batch path with a new flat batch API. On DeepSeek V4 encode is ~1.7x faster
+  than the `tokenizers` v1 sidecar at 166K chars and 1.11-1.73x from
+  16K-512K chars.
+
 ## 0.1.4
 
 - Cut peak native decode scratch from five bytes per token to three, resuming
