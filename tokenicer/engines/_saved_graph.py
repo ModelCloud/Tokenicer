@@ -25,7 +25,7 @@ from ._saved_text import (
     _host_has_saved_categories,
     _qwen_unicode_span_qualifies,
     _saved_regex_pattern,
-    _wordpiece_decode,
+    _wordpiece_surface,
     decoder,
     normalizer,
     pretokenizer,
@@ -551,7 +551,7 @@ def _native_wordpiece_decoder(pieces, node):
     surfaces = (
         (
             token_id + (first_offset if first else 0),
-            _wordpiece_decode(prefix, cleanup, (piece,), first=first)[0],
+            _wordpiece_surface(prefix, cleanup, piece, first=first),
         )
         for token_id, piece in pieces.items()
         for first in (False, True)

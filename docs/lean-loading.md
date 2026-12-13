@@ -276,10 +276,11 @@ current messages, configuration, and keyword arguments.
   is available. The lean pipeline applies the BERT ASCII cleanup, lowercasing,
   and split rules before that batch.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
-  the continuation prefix on the first decoded token. With a serialized
-  WordPiece decoder, the native table stores each token's first and subsequent
-  forms after spacing and cleanup. The saved graph applies its skip-special
-  rules to normalized added tokens before choosing the first decoded piece.
+  the continuation prefix on the first decoded token. The WordPiece decode
+  table stores each token's first and subsequent forms after spacing and
+  cleanup. The lean loader builds that table on first use. The saved graph
+  applies its skip-special rules to normalized added tokens before choosing
+  the first decoded piece.
   Explicit checkpoint special roles still apply.
   Vocabulary-only BERT uses the serialized backend for ordinary added tokens,
   IDs outside the base vocabulary, and matching flags such as `normalized`, `single_word`, `lstrip`,

@@ -1476,6 +1476,60 @@ def test_direct_wordpiece_processor_keeps_live_vocabulary():
     assert processor.encode("ab") == [9]
 
 
+def test_lean_wordpiece_reconstructs_native_decode_surfaces(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tokenicer import EngineConfig
+    from tokenicer.engines._jit import native
+    from tokenicer.engines.wordpiece import WordPieceProcessor
+
+    if native(EngineConfig()) is None:
+        pytest.skip("native decoder unavailable")
+    vocab = {
+        "[UNK]": 0,
+        "a": 1,
+        "##b": 2,
+        "!": 3,
+        "[SEP]": 4,
+        "'ve": 5,
+        "do not": 6,
+        "## do not": 7,
+        " ' ": 8,
+        "a . b": 9,
+    }
+    reference = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
+    reference.add_special_tokens([AddedToken("[SEP]", normalized=False, special=True)])
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    class IntegerLike:
+        def __index__(self):
+            return 2
+
+    def unexpected_python(*_args):
+        pytest.fail("Lean checkpoint WordPiece used the Python decoder")
+
+    monkeypatch.setattr(WordPieceProcessor, "decode", unexpected_python)
+    for skip in (False, True):
+        ordinary = [1, 2, 3, 5, 6, 7, 8, 9]
+        expected = reference.decode([4, 2, *ordinary], skip_special_tokens=skip)
+        ids = [-1, 4, IntegerLike(), 2**42, *ordinary]
+        assert tokenizer.decode(iter(ids), skip_special_tokens=skip) == expected
+    assert tokenizer.decode([-1, 2**42]) == ""
+    assert tokenizer.decode([]) == ""
+    with pytest.raises(TypeError):
+        tokenizer.decode([2, "a"])
+
+    restored = pickle.loads(pickle.dumps(tokenizer))
+    row = [2, 1, 2, 3]
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(restored.decode, [row] * 16)) == [
+            reference.decode(row, skip_special_tokens=False)
+        ] * 16
+
+
 def test_saved_wordpiece_unicode_uses_checkpoint_tables(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
