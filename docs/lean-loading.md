@@ -239,6 +239,9 @@ current messages, configuration, and keyword arguments.
   alphabetic symbols and decimal digits.
   Saved `Whitespace` uses the same word character set. `WhitespaceSplit` uses
   the Unicode White_Space property on every PCRE2 build.
+  Saved BertNormalizer strips Unicode 8 nonspacing marks, and the separate
+  `StripAccents` stage strips Unicode 9 spacing, enclosing, and nonspacing
+  marks. The saved stages use versioned tables on every Python build.
   Unicode normalizers such as NFC, Lowercase, BertNormalizer, Nmt and
   StripAccents also use the saved pipeline to preserve
   Unicode table and case behavior. The lean wrapper applies checkpoint boundary tokens,
