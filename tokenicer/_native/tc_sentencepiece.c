@@ -2469,6 +2469,32 @@ int tc_sp_segment(const tc_sp_model *model, const uint8_t *data,
     return TC_SP_INDEX;
 }
 
+/* Resolve one whole unknown run. A negative result expands to byte tokens. */
+static int32_t tc_sp_saved_unigram_unknown(const tc_sp_model *model,
+                                            const uint8_t *data,
+                                            const tc_sp_spans *spans, size_t *i,
+                                            size_t start, size_t *end) {
+    while (*i < spans->length && spans->items[*i].id == model->unk_id) {
+        *end = spans->items[(*i)++].end;
+    }
+    int32_t node = -1;
+    for (size_t offset = start; offset < *end; offset++) {
+        node = tc_sp_unigram_step(&model->unigram, node, data[offset]);
+        if (node < 0) {
+            break;
+        }
+    }
+    if (node >= 0 && model->unigram.terminals[node] >= 0) {
+        return model->unigram.terminals[node];
+    }
+    for (size_t offset = start; offset < *end; offset++) {
+        if (model->byte_ids[data[offset]] < 0) {
+            return model->unk_id;
+        }
+    }
+    return -1;
+}
+
 static int tc_sp_saved_unigram_ids(const tc_sp_model *model, const uint8_t *data,
                                     const tc_sp_spans *spans, tc_sp_ids *out) {
     size_t i = 0;
@@ -2476,34 +2502,17 @@ static int tc_sp_saved_unigram_ids(const tc_sp_model *model, const uint8_t *data
         const tc_sp_span *span = &spans->items[i++];
         int32_t id = span->id;
         if (id == model->unk_id) {
-            size_t start = span->start;
+            const size_t start = span->start;
             size_t end = span->end;
-            while (i < spans->length && spans->items[i].id == id) {
-                end = spans->items[i++].end;
-            }
-            int32_t node = -1;
-            for (size_t offset = start; offset < end; offset++) {
-                node = tc_sp_unigram_step(&model->unigram, node, data[offset]);
-                if (node < 0) {
-                    break;
+            id = tc_sp_saved_unigram_unknown(model, data, spans, &i, start, &end);
+            if (id < 0) {
+                if (tc_sp_ids_reserve(out, end - start) != TC_SP_OK) {
+                    return TC_SP_NO_MEMORY;
                 }
-            }
-            if (node >= 0 && model->unigram.terminals[node] >= 0) {
-                id = model->unigram.terminals[node];
-            } else {
-                size_t offset = start;
-                while (offset < end && model->byte_ids[data[offset]] >= 0) {
-                    offset++;
+                for (size_t offset = start; offset < end; offset++) {
+                    out->ids[out->length++] = model->byte_ids[data[offset]];
                 }
-                if (offset == end) {
-                    if (tc_sp_ids_reserve(out, end - start) != TC_SP_OK) {
-                        return TC_SP_NO_MEMORY;
-                    }
-                    for (offset = start; offset < end; offset++) {
-                        out->ids[out->length++] = model->byte_ids[data[offset]];
-                    }
-                    continue;
-                }
+                continue;
             }
         }
         if (tc_sp_ids_push(out, id) != TC_SP_OK) {
@@ -2511,6 +2520,41 @@ static int tc_sp_saved_unigram_ids(const tc_sp_model *model, const uint8_t *data
         }
     }
     return TC_SP_OK;
+}
+
+int tc_sp_saved_unigram_align(const tc_sp_model *model, const uint8_t *data,
+                              size_t length, tc_sp_spans *out) {
+    tc_sp_spans spans = {0};
+    int result = tc_sp_unigram_encode(model, data, length, &spans);
+    size_t char_end = 0;
+    size_t i = 0;
+    while (result == TC_SP_OK && i < spans.length) {
+        const tc_sp_span *span = &spans.items[i++];
+        const size_t start = span->start;
+        size_t end = span->end;
+        int32_t id = span->id;
+        if (id == model->unk_id) {
+            id = tc_sp_saved_unigram_unknown(model, data, &spans, &i, start, &end);
+        }
+        size_t char_start = char_end;
+        for (size_t offset = start; offset < end; offset++) {
+            char_end += (data[offset] & 0xc0u) != 0x80u;
+        }
+        if (id >= 0) {
+            result = tc_sp_spans_push(out, char_start, char_end, id);
+        } else {
+            /* Every byte-fallback ID keeps the whole unknown run's range. */
+            for (size_t offset = start; result == TC_SP_OK && offset < end; offset++) {
+                result = tc_sp_spans_push(out, char_start, char_end,
+                                          model->byte_ids[data[offset]]);
+            }
+        }
+    }
+    tc_sp_spans_free(&spans);
+    if (result != TC_SP_OK) {
+        tc_sp_spans_free(out);
+    }
+    return result;
 }
 
 int tc_sp_saved_unigram_encode_merged_next(const tc_sp_model *model,

@@ -671,6 +671,39 @@ static int tc_abi_saved_unigram_encode_merged_next(
     return tc_abi_encode_saved_unigram(model, text, length, delimiter, out);
 }
 
+static int tc_abi_saved_unigram_encode_aligned(
+        const tokenicer_saved_unigram *model, const uint8_t *text, size_t length,
+        tokenicer_alignment *out) {
+    if (out == NULL) {
+        return -1;
+    }
+    *out = (tokenicer_alignment){0};
+    if (model == NULL || (length && text == NULL)) {
+        return -1;
+    }
+    tc_sp_spans spans = {0};
+    int status = tc_sp_saved_unigram_align(
+        (const tc_sp_model *)model, text, length, &spans);
+    if (status != TC_SP_OK) {
+        return status == TC_SP_INDEX ? -2 : -1;
+    }
+    if (spans.length != 0) {
+        if (spans.length > SIZE_MAX / sizeof(*out->tokens) ||
+            (out->tokens = malloc(spans.length * sizeof(*out->tokens))) == NULL) {
+            tc_sp_spans_free(&spans);
+            return -1;
+        }
+        for (size_t i = 0; i < spans.length; i++) {
+            const tc_sp_span *item = &spans.items[i];
+            out->tokens[i] = (tokenicer_aligned_token){
+                item->start, item->end, 0, (uint32_t)item->id};
+        }
+        out->count = spans.length;
+    }
+    tc_sp_spans_free(&spans);
+    return 0;
+}
+
 static int tc_abi_encode_aligned(const tokenicer_encoder *encoder,
                                  const uint8_t *text, size_t length,
                                  tokenicer_alignment *out) {
@@ -747,6 +780,7 @@ static const TokenicerApi tc_abi = {
     tc_abi_create_guarded,
     tc_abi_saved_unigram_encode_merged_next,
     tc_abi_validate_bpe_splits,
+    tc_abi_saved_unigram_encode_aligned,
 };
 
 const TokenicerApi *tc_abi_table(void) {

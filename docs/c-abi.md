@@ -271,6 +271,12 @@ breaking equal ranks by the leftmost position. The immutable encoder and
 caller-owned splits can be shared across concurrent calls. A match returns
 1, a conflicting merge returns 0, and malformed inputs return -1.
 
+ABI v14 appends `saved_unigram_encode_aligned`. Pass one normalized UTF-8
+piece to obtain the same saved Unigram IDs with half-open Unicode scalar
+offsets in that piece. Byte-fallback IDs from the same unknown run share
+its complete range. The piece index is zero, and `alignment_free` releases
+the result.
+
 ## Fuzzing
 
 `tests/fuzz/fuzz_encoder.c` is a libFuzzer harness over the same table. See

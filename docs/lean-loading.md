@@ -176,6 +176,13 @@ current messages, configuration, and keyword arguments.
   their letter and number categories agree with the saved graph. The
   marks-aware Qwen3.5 split also checks the mark category. This keeps
   offsets relative to the original input.
+- For singular saved Unigram input, the metadata API supports identity
+  normalization or the released Fuyu metaspace prefix and space replacement.
+  This profile requires no pre-tokenizer and accepts literal unnormalized
+  added tokens and ordered single-token template boundaries. The native
+  segmenter returns half-open scalar spans, including one shared range for
+  all byte tokens in an unknown run. A prepended metaspace inherits the
+  first source character's range.
 - Saved graphs with the Qwen split and ByteLevel stages can use the native
   BPE engine when the vocabulary has all byte symbols and the merge table
   can be flattened without changing merge order. Compatible native engines

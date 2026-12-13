@@ -176,6 +176,10 @@ int tc_sp_segment(const tc_sp_model *model, const uint8_t *data,
  */
 int tc_sp_encode_ids(const tc_sp_model *model, const uint8_t *data,
                      size_t length, tc_sp_ids *out);
+/* Align one normalized saved Unigram piece in Unicode scalar coordinates.
+ * `out` must start empty and is reset if alignment fails. */
+int tc_sp_saved_unigram_align(const tc_sp_model *model, const uint8_t *data,
+                              size_t length, tc_sp_spans *out);
 int tc_sp_saved_unigram_encode_merged_next(const tc_sp_model *model,
                                           const uint8_t *data, size_t length,
                                           uint8_t delimiter, tc_sp_ids *out);

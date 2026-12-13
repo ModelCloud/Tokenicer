@@ -704,11 +704,47 @@ static PyObject *TcSavedUnigram_encode_merged_next(TcSpModelObject *self,
     return result;
 }
 
+static PyObject *TcSavedUnigram_encode_aligned(TcSpModelObject *self, PyObject *arg) {
+    Py_ssize_t length;
+    const char *data = PyUnicode_AsUTF8AndSize(arg, &length);
+    if (data == NULL) {
+        return NULL;
+    }
+    tc_sp_spans spans = {0};
+    int status;
+    Py_BEGIN_ALLOW_THREADS
+    status = tc_sp_saved_unigram_align(self->model, (const uint8_t *)data,
+                                       (size_t)length, &spans);
+    Py_END_ALLOW_THREADS
+    if (status != TC_SP_OK) {
+        return tc_sp_raise(status, tc_sp_list_index);
+    }
+    /* There is at most one output ID per input byte. */
+    PyObject *result = PyList_New((Py_ssize_t)spans.length);
+    if (result != NULL) {
+        for (size_t i = 0; i < spans.length; i++) {
+            const tc_sp_span *span = &spans.items[i];
+            PyObject *item = Py_BuildValue("(inn)", (int)span->id,
+                                           (Py_ssize_t)span->start,
+                                           (Py_ssize_t)span->end);
+            if (item == NULL) {
+                Py_CLEAR(result);
+                break;
+            }
+            PyList_SET_ITEM(result, (Py_ssize_t)i, item);
+        }
+    }
+    tc_sp_spans_free(&spans);
+    return result;
+}
+
 static PyMethodDef TcSavedUnigram_methods[] = {
     {"encode_ids", (PyCFunction)TcSpModel_encode_ids, METH_O,
      "Encode pre-tokenized UTF-8 text as saved Unigram token IDs."},
     {"encode_merged_next", (PyCFunction)TcSavedUnigram_encode_merged_next, METH_VARARGS,
      "Split Unicode text before each ASCII delimiter and encode the pieces."},
+    {"encode_aligned", (PyCFunction)TcSavedUnigram_encode_aligned, METH_O,
+     "Encode one normalized piece with Unicode scalar offsets."},
     {NULL, NULL, 0, NULL},
 };
 
