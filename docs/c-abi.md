@@ -263,6 +263,14 @@ and prefixes any following text before the next delimiter. The function
 segments each piece and appends IDs with the saved Unigram model. The output
 buffer and error behavior match `saved_unigram_encode`.
 
+ABI v13 appends `validate_bpe_splits`. Supply one split byte per ranked
+vocabulary entry in creation order. A single-byte entry uses zero and a
+longer entry uses its declared left piece's byte length. Exact-only vocabulary
+entries are omitted. The validator replays merges until two pieces remain,
+breaking equal ranks by the leftmost position. The immutable encoder and
+caller-owned splits can be shared across concurrent calls. A match returns
+1, a conflicting merge returns 0, and malformed inputs return -1.
+
 ## Fuzzing
 
 `tests/fuzz/fuzz_encoder.c` is a libFuzzer harness over the same table. See

@@ -649,7 +649,7 @@ def _bpe_requires_serialized(
 
 
 def _flatten_bpe_vocabulary(
-    vocab, merges, added_ids=(), *, validate_saved_merges=False
+    vocab, merges, added_ids=(), *, validate_saved_merges=False, native_splits=None
 ):
     token_ids: dict[bytes, int] = {}
     vocabulary_bytes: dict[str, bytes] = {}
@@ -670,6 +670,9 @@ def _flatten_bpe_vocabulary(
         # Distinct saved pieces with the same decoded bytes still have distinct IDs.
         return None
 
+    if native_splits is not None:
+        # Only the ranked portion of the native table has declared splits.
+        native_splits.extend(bytes(len(merge_ranks)))
     declared: dict[bytes, tuple[bytes, bytes]] = {}
     requires_pairs = False
     for index, merge in enumerate(merges):
@@ -689,20 +692,33 @@ def _flatten_bpe_vocabulary(
         left = vocabulary_bytes.get(first) if isinstance(first, str) else None
         right = vocabulary_bytes.get(second) if isinstance(second, str) else None
         missing_part = left is None or right is None
-        if validate_saved_merges and (missing_part or first + second not in vocab):
-            # Fall back to the saved interpreter for its validation error.
-            return None
+        saved_piece = None
+        if validate_saved_merges:
+            saved_piece = None if missing_part else vocabulary_bytes.get(first + second)
+            if saved_piece is None:
+                # Fall back to the saved interpreter for its validation error.
+                return None
         if missing_part:
             left, right = _token_bytes(first), _token_bytes(second)
         merged = left + right
+        if merged == saved_piece:
+            merged = saved_piece
         # A merge without a result in the vocabulary cannot emit that token.
         if merged not in token_ids:
+            continue
+        if native_splits is not None:
+            if len(merged) > 256 or merged in merge_ranks:
+                return None
+            native_splits.append(len(left))
+            merge_ranks[merged] = 256 + index
             continue
         requires_pairs |= merged in declared or missing_part
         declared[merged] = left, right
         merge_ranks.setdefault(merged, 256 + index)
     del vocabulary_bytes
-    if requires_pairs or not _can_flatten_bpe_merges(declared, merge_ranks):
+    if native_splits is None and (
+        requires_pairs or not _can_flatten_bpe_merges(declared, merge_ranks)
+    ):
         return None
     return merge_ranks, token_ids
 

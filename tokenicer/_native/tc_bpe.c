@@ -55,6 +55,7 @@ struct tc_bpe {
     uint32_t single[256];
     uint32_t pair[65536];
     uint32_t count;
+    uint32_t ranked_count;
     uint32_t mask;
     size_t blob_len;
     uint32_t max_span;
@@ -143,6 +144,7 @@ tc_bpe *tc_bpe_create(const uint8_t *blob, size_t blob_len,
         return NULL;
     }
     table->count = count;
+    table->ranked_count = ranked_count;
     table->mask = capacity - 1;
     table->blob_len = blob_len;
     table->slots = (uint32_t *)calloc(capacity, sizeof(uint32_t));
@@ -314,6 +316,65 @@ static inline int tc_rank_span(const tc_bpe *table, const uint8_t *key,
         return 1;
     }
     return tc_bpe_find(table, key, length, index_out);
+}
+
+static int tc_bpe_matches_split(const tc_bpe *table, const uint8_t *piece,
+                                size_t length, uint8_t split) {
+    uint16_t offsets[257];
+    uint32_t index;
+    size_t count = length;
+
+    if (!tc_rank_span(table, piece, split, &index) ||
+        !tc_rank_span(table, piece + split, length - split, &index)) {
+        return 0;
+    }
+    for (size_t i = 0; i <= length; i++) {
+        offsets[i] = (uint16_t)i;
+    }
+    while (count > 2) {
+        uint64_t best_rank = (uint64_t)UINT32_MAX + 1;
+        size_t best = 0;
+        for (size_t i = 0; i + 1 < count; i++) {
+            if (tc_rank_span(table, piece + offsets[i],
+                             offsets[i + 2] - offsets[i], &index) &&
+                table->ranks[index] < best_rank) {
+                best_rank = table->ranks[index];
+                best = i;
+            }
+        }
+        /* Merges only join spans. A lost split can never be restored. */
+        if (best_rank > UINT32_MAX ||
+            (offsets[best] < split && offsets[best + 2] > split)) {
+            return 0;
+        }
+        count--;
+        memmove(offsets + best + 1, offsets + best + 2,
+                (count - best) * sizeof(*offsets));
+    }
+    return offsets[1] == split;
+}
+
+int tc_bpe_validate_splits(const tc_bpe *table, const uint8_t *splits,
+                           size_t count) {
+    if (table == NULL || count != table->ranked_count ||
+        (count != 0 && splits == NULL)) {
+        return -1;
+    }
+    for (size_t i = 0; i < count; i++) {
+        uint32_t begin = table->offsets[i];
+        uint32_t length = table->offsets[i + 1] - begin;
+        uint8_t split = splits[i];
+        if (length == 1 && split == 0) {
+            continue;
+        }
+        if (length > 256 || split == 0 || split >= length) {
+            return -1;
+        }
+        if (!tc_bpe_matches_split(table, table->blob + begin, length, split)) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 int tc_bpe_lookup_id(const tc_bpe *table, const uint8_t *key, size_t length,

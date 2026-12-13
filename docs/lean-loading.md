@@ -178,8 +178,10 @@ current messages, configuration, and keyword arguments.
   offsets relative to the original input.
 - Saved graphs with the Qwen split and ByteLevel stages can use the native
   BPE engine when the vocabulary has all byte symbols and the merge table
-  can be flattened without changing merge order. Added-token matching and
-  normalization follow the saved graph. Exact Qwen splits can use the native
+  can be flattened without changing merge order. Compatible native engines
+  replay the declared splits against their own rank tables during setup.
+  Added-token matching and normalization follow the saved graph.
+  Exact Qwen splits can use the native
   scanner for ASCII and for Unicode text when PCRE2 matches the saved graph's
   Unicode categories. On older system PCRE2, the Qwen2/Qwen3 scanner lazily
   checks a shared list of characters whose letter or number categories

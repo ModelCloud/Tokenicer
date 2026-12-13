@@ -43,6 +43,9 @@ void tc_bpe_free(tc_bpe *table);
 int tc_bpe_lookup(const tc_bpe *table, const uint8_t *key, size_t length,
                   uint32_t *rank_out);
 
+int tc_bpe_validate_splits(const tc_bpe *table, const uint8_t *splits,
+                           size_t count);
+
 /* Exact lookup for a validated, nonempty piece. Writes its emitted ID. */
 int tc_bpe_lookup_id(const tc_bpe *table, const uint8_t *key, size_t length,
                      uint32_t *id);
