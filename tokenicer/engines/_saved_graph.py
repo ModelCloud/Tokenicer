@@ -11,7 +11,7 @@ from array import array
 from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import cache, partial
+from functools import cache, cached_property, partial
 from heapq import heappop, heappush
 
 import pcre
@@ -982,6 +982,12 @@ class SavedGraph:
         if self.post_processor is None:
             graph["post_processor"] = None
         return json.dumps(graph, ensure_ascii=False)
+
+    @cached_property
+    def _unigram_alignment_profile(self):
+        from ._saved_offsets import _unigram_alignment_profile
+
+        return _unigram_alignment_profile(self.graph)
 
     def _wordlevel(self, unk):
         def encode(text):

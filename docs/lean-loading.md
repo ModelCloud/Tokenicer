@@ -183,6 +183,11 @@ current messages, configuration, and keyword arguments.
   segmenter returns half-open scalar spans, including one shared range for
   all byte tokens in an unknown run. A prepended metaspace inherits the
   first source character's range.
+- Exported saved Persimmon graphs can use the same singular Unigram metadata
+  path. It accepts the scalar-preserving space replacement and a first-only
+  Metaspace prefix followed by an isolated literal Split. Its word IDs follow
+  the literal split pieces, and normalized added tokens keep their source
+  offsets when their spellings are unchanged by the space replacement.
 - Saved graphs with the Qwen split and ByteLevel stages can use the native
   BPE engine when the vocabulary has all byte symbols and the merge table
   can be flattened without changing merge order. Compatible native engines
