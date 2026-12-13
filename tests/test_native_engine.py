@@ -846,6 +846,57 @@ def test_native_batch_matches_sequential():
         assert encoding.encode_ordinary_batch(texts, threads=threads) == expected
 
 
+def test_native_marks_aware_qwen_scanner_matches_regex():
+    from tokenicer.local_asset import _QWEN4_PRETOKENIZE
+
+    pattern = _QWEN4_PRETOKENIZE.replace(r"\s", r"\p{White_Space}").replace(
+        r"\S", r"\P{White_Space}"
+    )
+    pieces = [
+        "a",
+        "中",
+        "ſ",
+        "s",
+        "1",
+        "Ⅲ",
+        "'",
+        "?",
+        "😀",
+        "\ufe0f",
+        "\u0301",
+        "\u0903",
+        "\u20dd",
+        " ",
+        "\u202f",
+        "\r",
+        "\n",
+        "\t",
+    ]
+    rows = [
+        "\u0301",
+        "a\u0301b \u20ddA",
+        "1\u0301!\r\n😀️",
+        "😀!\u0903中 \u202f'ſ",
+        *("".join(random.Random(index).choices(pieces, k=60)) for index in range(400)),
+    ]
+    ranks = {bytes([value]): value for value in range(256)}
+    reference = pcre.compile(pattern)
+    for text in rows:
+        for piece in reference.findall(text):
+            ranks.setdefault(piece.encode(), len(ranks))
+    encoding = Encoding(
+        "qwen-marks", pat_str=pattern, mergeable_ranks=ranks, special_tokens={}
+    )
+    assert encoding._native_encoder is not None
+    expected = [_reference_encode(text, pattern, ranks) for text in rows]
+    assert [encoding.encode_ordinary(text) for text in rows] == expected
+    assert encoding.encode_ordinary_batch(rows, threads=4) == expected
+
+    long_text = rows[2] * 8000
+    expected_long = _reference_encode(long_text, pattern, ranks)
+    assert encoding.encode_ordinary_batch([long_text], threads=4) == [expected_long]
+
+
 def test_first_special_decodes_share_initialized_backend(monkeypatch):
     from tokenicer.engines import tiktoken
 

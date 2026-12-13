@@ -399,13 +399,16 @@ def _native_bytelevel_bpe(graph, model, vocab):
             pattern = _saved_regex_pattern(split_pattern)
             scan = "unicode"
         else:
-            # Expanded Unicode ranges would hide the exact pattern from the
-            # native scanner. Qualify Unicode spans against the host's
-            # categories for the original Qwen splitter.
-            pattern = _QWEN_PRETOKENIZE.replace(r"\s", r"\p{White_Space}").replace(
+            # Qualify Unicode spans against the categories provided by
+            # the host before using its exact Qwen splitting pattern.
+            pattern = split_pattern.replace(r"\s", r"\p{White_Space}").replace(
                 r"\S", r"\P{White_Space}"
             )
-            scan = "qwen-system" if split_pattern == _QWEN_PRETOKENIZE else "ascii"
+            scan = (
+                "qwen-system"
+                if split_pattern == _QWEN_PRETOKENIZE
+                else "qwen-system-marks"
+            )
     elif (
         not ignore_merges
         and bytelevel.get("add_prefix_space") is False
@@ -1046,6 +1049,10 @@ class SavedGraph:
     def _can_encode_native_span(self, text):
         if self._native_scan == "qwen-system":
             return text.isascii() or _qwen_unicode_span_qualifies(text)
+        if self._native_scan == "qwen-system-marks":
+            return text.isascii() or _qwen_unicode_span_qualifies(
+                text, include_marks=True
+            )
         if self._native_scan == "ascii":
             return text.isascii()
         if self._native_scan == "unicode":

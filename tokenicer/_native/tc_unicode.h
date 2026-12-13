@@ -23,7 +23,7 @@ extern const uint8_t tc_ascii_class[0x80];
 
 typedef struct tc_unicode_classifier tc_unicode_classifier;
 
-tc_unicode_classifier *tc_unicode_create(int unicode_white_space);
+tc_unicode_classifier *tc_unicode_create(int unicode_white_space, int include_marks);
 void tc_unicode_free(tc_unicode_classifier *classifier);
 
 /* Read the next UTF-8 scalar. The caller ensures index < length. */

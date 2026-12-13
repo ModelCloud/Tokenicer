@@ -33,36 +33,43 @@ struct tc_encoder {
 static _Atomic uint64_t tc_encoder_counter = 1;
 
 /*
- * Recognize the two patterns with either raw PCRE2 whitespace semantics or
- * the Unicode White_Space property used by the released tokenizers. Other
- * patterns use PCRE2 directly.
+ * Recognize exact fast-split patterns with either raw PCRE2 whitespace or
+ * the Unicode White_Space property used by the released tokenizers.
  */
 static int tc_fast_pattern_digits(const char *pattern, size_t length,
-                                  int *unicode_white_space) {
+                                  int *unicode_white_space, int *include_marks) {
 #if defined(TC_DISABLE_FAST)
     (void)pattern;
     (void)length;
     (void)unicode_white_space;
+    (void)include_marks;
     return 0;
 #else
-#define TC_FAST_SPLIT_PATTERN(numbers, ws, non_ws) \
-    "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|" numbers \
-    "| ?[^" ws "\\p{L}\\p{N}]+[\\r\\n]*|" ws "*[\\r\\n]+|" ws "+(?!" non_ws ")|" ws "+"
+#define TC_FAST_SPLIT_PATTERN(numbers, ws, non_ws, run, marks) \
+    "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?" run "|" numbers \
+    "| ?[^" ws "\\p{L}" marks "\\p{N}]+[\\r\\n]*|" ws "*[\\r\\n]+|" \
+    ws "+(?!" non_ws ")|" ws "+"
     static const struct {
         const char *pattern;
         int max_digits;
         int unicode_white_space;
+        int include_marks;
     } supported[] = {
-        {TC_FAST_SPLIT_PATTERN("\\p{N}", "\\s", "\\S"), 1, 0},
-        {TC_FAST_SPLIT_PATTERN("\\p{N}{1,3}", "\\s", "\\S"), 3, 0},
-        {TC_FAST_SPLIT_PATTERN("\\p{N}", "\\p{White_Space}", "\\P{White_Space}"), 1, 1},
-        {TC_FAST_SPLIT_PATTERN("\\p{N}{1,3}", "\\p{White_Space}", "\\P{White_Space}"), 3, 1},
+        {TC_FAST_SPLIT_PATTERN("\\p{N}", "\\s", "\\S", "\\p{L}+", ""), 1, 0, 0},
+        {TC_FAST_SPLIT_PATTERN("\\p{N}{1,3}", "\\s", "\\S", "\\p{L}+", ""), 3, 0, 0},
+        {TC_FAST_SPLIT_PATTERN("\\p{N}", "\\p{White_Space}", "\\P{White_Space}",
+                               "\\p{L}+", ""), 1, 1, 0},
+        {TC_FAST_SPLIT_PATTERN("\\p{N}{1,3}", "\\p{White_Space}", "\\P{White_Space}",
+                               "\\p{L}+", ""), 3, 1, 0},
+        {TC_FAST_SPLIT_PATTERN("\\p{N}", "\\p{White_Space}", "\\P{White_Space}",
+                               "[\\p{L}\\p{M}]+", "\\p{M}"), 1, 1, 1},
     };
 #undef TC_FAST_SPLIT_PATTERN
     for (size_t i = 0; i < sizeof(supported) / sizeof(supported[0]); i++) {
         if (length == strlen(supported[i].pattern) &&
             memcmp(pattern, supported[i].pattern, length) == 0) {
             *unicode_white_space = supported[i].unicode_white_space;
+            *include_marks = supported[i].include_marks;
             return supported[i].max_digits;
         }
     }
@@ -125,6 +132,7 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
                               char *errbuf, size_t errcap) {
     tc_encoder *encoder;
     int unicode_white_space = 0;
+    int include_marks = 0;
 
     encoder = (tc_encoder *)calloc(1, sizeof(*encoder));
     if (encoder == NULL) {
@@ -140,8 +148,8 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
     }
     encoder->has_exact_only = ranked_count < count;
     if (!encoder->has_exact_only) {
-        encoder->fast_digits =
-            tc_fast_pattern_digits(pattern, pattern_length, &unicode_white_space);
+        encoder->fast_digits = tc_fast_pattern_digits(
+            pattern, pattern_length, &unicode_white_space, &include_marks);
     }
     encoder->bpe =
         tc_bpe_create(blob, blob_length, offsets, count, ranks, token_ids,
@@ -237,7 +245,7 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
     }
     encoder->dec_blob = tc_bpe_blob(encoder->bpe);
     if (encoder->fast_digits > 0) {
-        encoder->classifier = tc_unicode_create(unicode_white_space);
+        encoder->classifier = tc_unicode_create(unicode_white_space, include_marks);
         if (encoder->classifier == NULL) {
             encoder->fast_digits = 0;
         }

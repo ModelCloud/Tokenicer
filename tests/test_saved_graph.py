@@ -22,7 +22,7 @@ from tokenicer import load
 from tokenicer.engines import Encoding, EngineConfig
 from tokenicer.engines._jit import native
 from tokenicer.lean import _bytes_to_unicode
-from tokenicer.local_asset import _QWEN_PRETOKENIZE, load_serialized
+from tokenicer.local_asset import _QWEN4_PRETOKENIZE, _QWEN_PRETOKENIZE, load_serialized
 
 
 @pytest.mark.parametrize(
@@ -423,7 +423,10 @@ def test_saved_qwen_graph_uses_unicode_white_space(
         assert actual.encode(text) == expected
 
 
-def test_saved_qwen_allows_qualified_unicode_on_old_pcre(tmp_path, monkeypatch):
+@pytest.mark.parametrize("include_marks", [False, True])
+def test_saved_qwen_allows_qualified_unicode_on_old_pcre(
+    tmp_path, monkeypatch, include_marks
+):
     from tokenicer.engines import _saved_graph, _saved_text
 
     backend = native(EngineConfig())
@@ -433,9 +436,10 @@ def test_saved_qwen_allows_qualified_unicode_on_old_pcre(tmp_path, monkeypatch):
     reference = Tokenizer(
         models.BPE({c: b for b, c in _bytes_to_unicode().items()}, [])
     )
+    pattern = _QWEN4_PRETOKENIZE if include_marks else _QWEN_PRETOKENIZE
     reference.pre_tokenizer = pre_tokenizers.Sequence(
         [
-            pre_tokenizers.Split(Regex(_QWEN_PRETOKENIZE), behavior="isolated"),
+            pre_tokenizers.Split(Regex(pattern), behavior="isolated"),
             pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
         ]
     )
@@ -449,12 +453,12 @@ def test_saved_qwen_allows_qualified_unicode_on_old_pcre(tmp_path, monkeypatch):
 
     original_split = saved.pre_tokenize
     saved.pre_tokenize = unexpected
-    for text in ("ascii", "café 世界𐐷!", "isn't 'ſ 世"):
+    for text in ("ascii", "café 世界𐐷!", "isn't 'ſ 世", "a\u0301 ‼️"):
         assert actual.encode(text) == reference.encode(text).ids
 
     saved.pre_tokenize = original_split
-    probe = _saved_text._build_qwen_unicode_guard()
-    for text in ("a\U000105c9x", "é\U00016ea0世界"):
+    probe = _saved_text._build_qwen_unicode_guard(include_marks=include_marks)
+    for text in ("a\U000105c9x", "é\U00016ea0世界", "a\U0001e4ecx"):
         assert actual.encode(text) == reference.encode(text).ids
         assert saved._can_encode_native_span(text) == (probe.search(text) is None)
 
@@ -462,21 +466,22 @@ def test_saved_qwen_allows_qualified_unicode_on_old_pcre(tmp_path, monkeypatch):
 def test_saved_qwen_unicode_probe_fails_closed_and_caches_failure(monkeypatch):
     from tokenicer.engines import _saved_text
 
-    calls = 0
+    calls = []
 
-    def build():
-        nonlocal calls
-        calls += 1
-        raise _saved_text.pcre.error("unsupported Unicode probe")
+    def build(*, include_marks):
+        calls.append(include_marks)
+        if include_marks:
+            raise _saved_text.pcre.error("unsupported mark probe")
+        return _saved_text.pcre.compile(r"(?!)")
 
-    monkeypatch.setattr(
-        _saved_text, "_qwen_unicode_guard", _saved_text._QWEN_UNICODE_UNBUILT
-    )
+    monkeypatch.setattr(_saved_text, "_qwen_unicode_guards", {})
     monkeypatch.setattr(_saved_text, "_build_qwen_unicode_guard", build)
     with ThreadPoolExecutor(4) as pool:
-        qualified = list(pool.map(_saved_text._qwen_unicode_span_qualifies, ["字"] * 8))
+        probe = partial(_saved_text._qwen_unicode_span_qualifies, include_marks=True)
+        qualified = list(pool.map(probe, ["字"] * 8))
     assert qualified == [False] * 8
-    assert calls == 1
+    assert _saved_text._qwen_unicode_span_qualifies("字")
+    assert calls == [True, False]
 
 
 @pytest.mark.parametrize("older_native", [False, True])
