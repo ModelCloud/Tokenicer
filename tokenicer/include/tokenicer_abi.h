@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 11
+#define TOKENICER_ABI_VERSION 12
 #define TOKENICER_UNICODE_GUARD_BYTES (0x110000u / 8u)
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
@@ -424,6 +424,16 @@ typedef struct {
         const uint32_t *token_ids, uint32_t ranked_count,
         const char *alternate, size_t alternate_length,
         const uint8_t *guard_bits, size_t guard_bytes, char *errbuf, size_t errcap);
+    /*
+     * ABI v12: apply saved Split(MergedWithNext) for one ASCII delimiter
+     * byte (0 through 127) to a normalized UTF-8 span and append its saved
+     * Unigram IDs. A delimiter begins a new piece unless it is at offset
+     * zero. Adjacent delimiters start separate pieces. Ownership, failure
+     * rollback and status codes match saved_unigram_encode.
+     */
+    int (*saved_unigram_encode_merged_next)(
+        const tokenicer_saved_unigram *model, const uint8_t *text, size_t length,
+        uint8_t delimiter, tokenicer_buffer *out);
 } TokenicerApi;
 
 #ifdef __cplusplus

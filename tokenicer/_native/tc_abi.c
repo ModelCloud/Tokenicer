@@ -640,19 +640,35 @@ static void tc_abi_saved_unigram_destroy(tokenicer_saved_unigram *model) {
     tc_sp_model_free((tc_sp_model *)model);
 }
 
-static int tc_abi_saved_unigram_encode(const tokenicer_saved_unigram *model,
-                                       const uint8_t *piece, size_t length,
-                                       tokenicer_buffer *out) {
-    if (model == NULL || (length && piece == NULL) || !tc_abi_valid_buffer(out)) {
+static int tc_abi_encode_saved_unigram(const tokenicer_saved_unigram *model,
+                                      const uint8_t *piece, size_t length,
+                                      int delimiter, tokenicer_buffer *out) {
+    if (model == NULL || (length && piece == NULL) || delimiter > 127 ||
+        !tc_abi_valid_buffer(out)) {
         return -1;
     }
     tc_sp_ids ids = {NULL, 0, 0};
-    int status = tc_sp_encode_ids((const tc_sp_model *)model, piece, length, &ids);
+    int status = delimiter < 0
+        ? tc_sp_encode_ids((const tc_sp_model *)model, piece, length, &ids)
+        : tc_sp_saved_unigram_encode_merged_next(
+            (const tc_sp_model *)model, piece, length, (uint8_t)delimiter, &ids);
     int result = status == TC_SP_OK
         ? tc_abi_append_ids(out, (const uint32_t *)ids.ids, ids.length)
         : status == TC_SP_INDEX ? -2 : -1;
     tc_sp_ids_free(&ids);
     return result;
+}
+
+static int tc_abi_saved_unigram_encode(const tokenicer_saved_unigram *model,
+                                      const uint8_t *piece, size_t length,
+                                      tokenicer_buffer *out) {
+    return tc_abi_encode_saved_unigram(model, piece, length, -1, out);
+}
+
+static int tc_abi_saved_unigram_encode_merged_next(
+        const tokenicer_saved_unigram *model, const uint8_t *text, size_t length,
+        uint8_t delimiter, tokenicer_buffer *out) {
+    return tc_abi_encode_saved_unigram(model, text, length, delimiter, out);
 }
 
 static int tc_abi_encode_aligned(const tokenicer_encoder *encoder,
@@ -723,6 +739,7 @@ static const TokenicerApi tc_abi = {
     tc_abi_encode_aligned_chars,
     tc_abi_decode_filtered,
     tc_abi_create_guarded,
+    tc_abi_saved_unigram_encode_merged_next,
 };
 
 const TokenicerApi *tc_abi_table(void) {

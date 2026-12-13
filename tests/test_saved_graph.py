@@ -351,6 +351,48 @@ def test_saved_unigram_runs_simple_decoder_natively(tmp_path, mode):
         actual.decode([0x100000000])
 
 
+@pytest.mark.parametrize("delimiter", [" ", "|"])
+@pytest.mark.parametrize("byte_fallback", [False, True])
+def test_saved_unigram_fuses_literal_split(tmp_path, delimiter, byte_fallback):
+    vocab = [
+        ("<unk>", -10),
+        ("a", -1),
+        ("b", -1),
+        (delimiter, -1),
+        (delimiter + "a", -1),
+        ("ab", -1),
+        ("世", -1),
+    ]
+    vocab.extend((f"<0x{byte:02X}>", -20) for byte in range(256))
+    reference = Tokenizer(models.Unigram(vocab, unk_id=0, byte_fallback=byte_fallback))
+    reference.pre_tokenizer = pre_tokenizers.Split(
+        delimiter, behavior="merged_with_next"
+    )
+    reference.add_special_tokens(
+        [AddedToken("<control>", normalized=False, special=True)]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load_serialized(tmp_path / "tokenizer.json")
+    saved = actual._backend
+    rows = (
+        "",
+        delimiter * 4,
+        delimiter + "ab",
+        delimiter * 2 + "a" + delimiter * 3 + "b" + delimiter,
+        f"世{delimiter}a{delimiter}🦊🌎b{delimiter}",
+        f"a{delimiter}<control>{delimiter}ab",
+        f"a{delimiter}aba{delimiter}🦊{delimiter}" * 120,
+    )
+    expected = [reference.encode(row, add_special_tokens=False).ids for row in rows]
+    with ThreadPoolExecutor(4) as pool:
+        encode = partial(actual.encode, special_tokens=False)
+        assert list(pool.map(encode, rows * 8)) == expected * 8
+    if native(EngineConfig()) is not None:
+        assert saved._unigram_merged_next is not None
+        saved._unigram_merged_next = None
+        assert [actual.encode(row, special_tokens=False) for row in rows] == expected
+
+
 def test_saved_unigram_keeps_composed_byte_fallback_decoder(tmp_path):
     vocab = [("<unk>", -10), ("<0xC3>", -1), ("<0xA9>", -1), ("<0xFF>", -1)]
     reference = Tokenizer(models.Unigram(vocab, unk_id=0, byte_fallback=True))

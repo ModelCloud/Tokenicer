@@ -348,7 +348,11 @@ Unsupported normalizers, pre-tokenizers, or model types raise a descriptive
 
 Saved Unigram graphs use native segmentation for supported score tables. The
 segmenter uses double precision and the graph’s unknown-token and byte-fallback
-rules. Saved Fuse and compatible Metaspace decoders use existing native decode
+rules. A standalone saved `Split(MergedWithNext)` using one literal ASCII
+delimiter can split and segment each normalized span in one native call,
+including OmniASR LLM. Adjacent delimiters, unknown runs and byte fallback
+retain their saved piece boundaries.
+Saved Fuse and compatible Metaspace decoders use existing native decode
 tables, including the Metaspace graphs in XGLM and BigBird-Pegasus. Metaspace
 `always` and `first` remove every marker in the first retained token. For tokens
 with interior or repeated first-token markers, the saved decoder applies that
