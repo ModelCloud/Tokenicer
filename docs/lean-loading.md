@@ -156,9 +156,10 @@ current messages, configuration, and keyword arguments.
   graph when distinct vocabulary entries decode to identical byte strings
   or an added token shares an ID with a different model piece.
   The saved ByteLevel decoder also applies its byte alphabet to added specials.
-  DeepSeek V4-style isolated split sequences use a single native BPE pattern.
-  Where the linked PCRE2 lacks extended classes, the pattern excludes characters
-  from earlier split stages with a lookahead.
+  DeepSeek V4-style isolated split sequences use a single native BPE pattern
+  that preserves numeric, CJK, and unmatched spans. When the linked PCRE2 lacks
+  extended classes, the pattern expresses those boundaries with lookaheads.
+  Other sequences apply their saved split stages in order.
   The loader verifies that its byte-rank representation preserves the exact
   declared merge pairs. Graphs that need pair-specific ranks use the
   serialized backend. BPE graphs with a `Digits` stage also use the serialized

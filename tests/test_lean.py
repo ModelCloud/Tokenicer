@@ -381,31 +381,36 @@ def test_saved_split_advances_after_empty_match(tmp_path, behavior, pattern):
     ]
 
 
-@pytest.mark.parametrize("portable_pattern", [False, True])
+@pytest.mark.parametrize(
+    ("portable_pattern", "literal_newlines"),
+    [(False, False), (False, True), (True, True)],
+)
 def test_saved_sequence_splits_fold_into_native_pattern(
-    tmp_path, monkeypatch, portable_pattern
+    tmp_path, monkeypatch, portable_pattern, literal_newlines
 ):
     """DeepSeek V4 style: digit/CJK/GPT splits plus ByteLevel, non-special added token."""
     from tokenicer import lean
 
     if portable_pattern:
         monkeypatch.setattr(lean, "_pcre2_supports_class_intersection", lambda: False)
-    vocab = {char: byte for byte, char in lean._bytes_to_unicode().items()}
-    vocab["ab"] = len(vocab)
-    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    alphabet = lean._bytes_to_unicode()
+    vocab = {char: byte for byte, char in alphabet.items()}
+    zwj = "".join(alphabet[byte] for byte in "\u200d".encode())
+    merges = [
+        ("a", "b"), (".", "a"), (zwj[0], zwj[1]), (zwj[:2], zwj[2]), (zwj, zwj)
+    ]
+    for left, right in merges:
+        vocab[left + right] = len(vocab)
+    reference = Tokenizer(models.BPE(vocab, merges))
     reference.normalizer = normalizers.Sequence([])
+    split_pattern = r"""[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
+    if literal_newlines:
+        split_pattern = split_pattern.replace(r"\r\n", "\r\n")
     reference.pre_tokenizer = pre_tokenizers.Sequence(
         [
             pre_tokenizers.Split(Regex(r"\p{N}{1,3}"), behavior="isolated"),
-            pre_tokenizers.Split(
-                Regex(r"[一-龥぀-ゟ゠-ヿ]+"), behavior="isolated"
-            ),
-            pre_tokenizers.Split(
-                Regex(
-                    r"""[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"""
-                ),
-                behavior="isolated",
-            ),
+            pre_tokenizers.Split(Regex(r"[一-龥぀-ゟ゠-ヿ]+"), behavior="isolated"),
+            pre_tokenizers.Split(Regex(split_pattern), behavior="isolated"),
             pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
         ]
     )
@@ -424,6 +429,8 @@ def test_saved_sequence_splits_fold_into_native_pattern(
         "abc中文def",
         "e\u0301中文abカタカナab",
         "a\u180e中文\u00a0ab",
+        "?・.a",
+        "\u200d\u200de",
         "12345",
         "  -",
         "\t\t-",
@@ -438,6 +445,32 @@ def test_saved_sequence_splits_fold_into_native_pattern(
     assert [tokenizer.decode(ids) for ids in expected] == [
         reference.decode(ids) for ids in expected
     ]
+
+
+@pytest.mark.parametrize(
+    ("first_split", "second_split"),
+    [("[b]+", "[ab]+"), ("[a]+|[b]+", r"[\p{L}\p{M}]+")],
+)
+def test_saved_sequence_keeps_split_boundaries(tmp_path, first_split, second_split):
+    from tokenicer.lean import _bytes_to_unicode
+
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab["ab"] = len(vocab)
+    reference = Tokenizer(models.BPE(vocab, [("a", "b")]))
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(first_split), behavior="isolated"),
+            pre_tokenizers.Split(Regex(second_split), behavior="isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    tokenizer = load(path)
+
+    for text in ("abba", "ababxyz"):
+        assert tokenizer.encode(text, special_tokens=False) == reference.encode(text).ids
 
 
 def test_large_document_chunks_at_newline_piece_boundaries(tmp_path):

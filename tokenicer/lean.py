@@ -49,6 +49,15 @@ from .local_asset import (
 _GPT2_PATTERN = (
     r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"
 )
+_DEEPSEEK_DIGITS = r"\p{N}{1,3}"
+_DEEPSEEK_CJK = "一-龥぀-ゟ゠-ヿ"
+_DEEPSEEK_PUNCT_WORD = r"""[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+"""
+_DEEPSEEK_SPLITS = (
+    _DEEPSEEK_DIGITS,
+    f"[{_DEEPSEEK_CJK}]+",
+    _DEEPSEEK_PUNCT_WORD
+    + r"|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+)
 
 
 def _bytes_to_unicode() -> dict[int, str]:
@@ -197,26 +206,6 @@ def _pre_tokenizer_stages(node: Any) -> list[Any]:
     return [node]
 
 
-def _isolated_class(pattern: str) -> str | None:
-    """Return the class body when ``pattern`` is exactly ``[class]+``."""
-    if (
-        len(pattern) >= 3
-        and pattern.startswith("[")
-        and pattern.endswith("]+")
-        and not pattern[1:].startswith("^")
-    ):
-        return pattern[1:-2]
-    return None
-
-
-def _split_can_match_empty(pattern: str) -> bool:
-    """Detect zero-width split matches that need the saved engine's advance."""
-    if pcre.search(pattern, "") is not None:
-        return True
-    sample = "aA0 中\t\n-_.$\\"
-    return any(m.start() == m.end() for m in pcre.finditer(pattern, sample))
-
-
 @cache
 def _pcre2_supports_class_intersection() -> bool:
     try:
@@ -226,15 +215,42 @@ def _pcre2_supports_class_intersection() -> bool:
     return True
 
 
-def _combined_split_pattern(stages: list[Any]) -> str | None:
-    """Fold ``Sequence[Split..., ByteLevel(no regex)]`` into one pattern.
+@cache
+def _deepseek_split_pattern(extended: bool) -> str:
+    def within_span(body: str, cjk: bool) -> str:
+        if extended and not cjk:
+            return rf"(?[[{body}]&[^{_DEEPSEEK_CJK}]])"
+        guard = "=" if cjk else "!"
+        return rf"(?:(?{guard}[{_DEEPSEEK_CJK}])[{body}])"
 
-    Sequential isolated splits make every earlier match a boundary.  A later
-    letter run must not swallow characters an earlier ``[class]+`` stage
-    isolates (DeepSeek V4 isolates CJK before its GPT-style letter run), and
-    trailing whitespace before such a boundary behaves as end-of-piece.
-    """
-    if len(stages) < 2:
+    def parts(cjk: bool) -> tuple[str, ...]:
+        letters = within_span(r"\p{L}\p{M}", cjk)
+        punctuation = within_span(r"\p{P}\p{S}", cjk)
+        prefix = within_span(r"^\r\n\p{L}\p{P}\p{S}\p{N}", cjk)
+        gap = within_span(r"^\p{White_Space}\p{L}\p{M}\p{P}\p{S}\p{N}", cjk)
+        words = rf"{prefix}?{letters}+"
+        # The last unmatched character may start a word via its optional prefix.
+        unmatched = rf"(?:{gap}(?!{letters}))+"
+        if cjk:
+            # The third stage also splits punctuation within isolated CJK runs.
+            return words, rf"{punctuation}+", unmatched
+        return (
+            _DEEPSEEK_PUNCT_WORD,
+            words,
+            rf" ?{punctuation}+[\r\n]*",
+            r"\p{White_Space}*[\r\n]+",
+            # Whitespace before either earlier split ends its current span.
+            rf"\p{{White_Space}}+(?:(?!\P{{White_Space}})|(?=\p{{N}})|(?=[{_DEEPSEEK_CJK}]))",
+            r"\p{White_Space}+",
+            unmatched,
+        )
+
+    return "|".join((_DEEPSEEK_DIGITS, *parts(False), *parts(True)))
+
+
+def _combined_split_pattern(stages: list[Any]) -> str | None:
+    """Recognize only the DeepSeek split sequence the native regex mirrors."""
+    if len(stages) != len(_DEEPSEEK_SPLITS) + 1:
         return None
     last = stages[-1]
     if (
@@ -243,49 +259,19 @@ def _combined_split_pattern(stages: list[Any]) -> str | None:
         or last.get("add_prefix_space", False)
     ):
         return None
-    excluded: list[str] = []
-    boundaries: list[str] = []
-    parts: list[str] = []
-    for stage in stages[:-1]:
-        if stage.get("type") != "Split":
-            return None
-        if stage.get("behavior", "Isolated") != "Isolated" or stage.get("invert", False):
-            return None
-        raw_pattern = (stage.get("pattern") or {}).get("Regex")
-        if not isinstance(raw_pattern, str) or not raw_pattern:
-            return None
-        if _split_can_match_empty(raw_pattern):
-            return None
-        pattern = raw_pattern
-        if boundaries:
-            pattern = pattern.replace(
-                r"\s+(?!\S)",
-                r"\s+(?:(?!\S)|" + "|".join(boundaries) + r")",
+    for stage, pattern in zip(stages[:-1], _DEEPSEEK_SPLITS):
+        raw = stage.get("pattern")
+        if (
+            stage.get("type") != "Split"
+            or stage.get("behavior", "Isolated") != "Isolated"
+            or stage.get("invert", False)
+            or raw not in (
+                {"Regex": pattern},
+                {"Regex": pattern.replace(r"\r\n", "\r\n")},
             )
-        isolated = _isolated_class(raw_pattern)
-        if isolated is not None:
-            excluded.append(isolated)
-            boundaries.append(f"(?=[{isolated}])")
-        if r"\p{N}" in raw_pattern:
-            boundaries.append(r"(?=\p{N})")
-        for body in excluded:
-            # Older system PCRE2 can express the subtraction as a lookahead.
-            if _pcre2_supports_class_intersection():
-                letter_run = rf"(?[[\p{{L}}\p{{M}}]&[^{body}]])+"
-            else:
-                letter_run = rf"(?:(?![{body}])[\p{{L}}\p{{M}}])+"
-            pattern = pattern.replace(r"[\p{L}\p{M}]+", letter_run)
-        parts.append(pattern)
-    # Split keeps unmatched text as gap pieces; add the complementary run so
-    # the synthesized pattern truly covers every character (needed for the
-    # native full-coverage fast path).  Cf/control characters land here.
-    combined = "|".join(f"(?:{part})" for part in parts) + (
-        r"|(?:[^\s\p{L}\p{M}\p{P}\p{S}\p{N}]+)"
-    )
-    # Match the Rust regex White_Space set instead of PCRE2's \s.
-    return combined.replace(r"\s", r"\p{White_Space}").replace(
-        r"\S", r"\P{White_Space}"
-    )
+        ):
+            return None
+    return _deepseek_split_pattern(_pcre2_supports_class_intersection())
 
 
 _SPECIAL_TOKEN_FIELDS = (
