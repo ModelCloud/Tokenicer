@@ -140,9 +140,19 @@ static inline int tc_decode_inline_entry(uint64_t entry, const uint8_t *blob,
  * when capacity is too small. On -2, unknown_id receives the first unknown
  * ID if supplied.
  */
+static inline int tc_skip_decode_id(uint32_t id, const uint8_t *skip_bits,
+                                    size_t skip_bytes) {
+    size_t byte = id >> 3;
+    return byte < skip_bytes && (skip_bits[byte] & (1u << (id & 7u)));
+}
+
 int tc_encoder_decode_into(const tc_encoder *encoder, const uint32_t *ids,
                            size_t count, uint8_t *buffer, size_t capacity,
                            size_t *out_len, uint32_t *unknown_id);
+int tc_encoder_decode_filtered(const tc_encoder *encoder, const uint32_t *ids,
+                               size_t count, const uint8_t *skip_bits,
+                               size_t skip_bytes, uint8_t *buffer,
+                               size_t capacity, size_t *out_len);
 
 /*
  * Flat result of a batch encode.  `ids` holds every item back to back;

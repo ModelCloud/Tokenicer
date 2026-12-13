@@ -144,6 +144,12 @@ class _SerializedTokenizer:
             auto_parallel=all(isinstance(text, str) for text in texts),
         )
 
+    def _extra_decode_skip_bits(self, extra):
+        return self._backend._extra_decode_skip_bits(extra)
+
+    def _try_decode_filtered(self, ids, skip_bits):
+        return self._backend._try_decode_filtered(ids, skip_bits)
+
     def decode(self, ids: Sequence[int], *, skip_special_tokens: bool = False) -> str:
         return self._backend.decode(ids, skip_special_tokens=skip_special_tokens)
 

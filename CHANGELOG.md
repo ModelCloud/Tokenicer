@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Match Unicode White_Space and the Han script in the published Kimi rank-file pattern.
+- Filter saved ByteLevel, Fuse, and ByteFallback special IDs during compact native decode without copying the vocabulary. ABI v10 exposes the same optional skip bitset to C consumers.
 - Add ABI v9 ordinary BPE encoding with native Unicode character offsets. The existing ABI prefix is unchanged.
 - Add ABI v8 ordinary BPE encoding with raw byte offsets and pre-tokenizer piece indices. The existing ABI prefix is unchanged.
 - Skip the Unicode 9 assigned-range scan for already-NFC text in saved graphs.

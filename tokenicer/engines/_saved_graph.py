@@ -452,6 +452,21 @@ def _native_bytelevel_decoder(pieces):
     return _native_piece_decoder(pieces.items(), _token_bytes)
 
 
+def _decode_skip_bits(ids, vocab_size):
+    max_id = max(ids, default=-1)
+    if max_id < 0:
+        return b""
+    # Match the native decoder's dense-table bound. A sparse added ID must
+    # not allocate a bitset whose size is unrelated to the vocabulary.
+    if max_id >= vocab_size * 16 + 4096:
+        return None
+    mask = bytearray((max_id + 8) // 8)
+    for number in ids:
+        if number >= 0:
+            mask[number >> 3] |= 1 << (number & 7)
+    return bytes(mask)
+
+
 def _native_piece_decoder(pieces, piece_bytes):
     """Build a native decode table from the effective saved token spellings."""
     from ._jit import native
@@ -910,6 +925,7 @@ class SavedGraph:
         return encode
 
     def _compile_added_tokens(self):
+        self._filtered_decode = None
         self.added_ids = {entry["content"]: entry["id"] for entry in self.entries}
         model_pieces = {value: piece for piece, value in self.vocab.items()}
         added_pieces = {
@@ -972,6 +988,20 @@ class SavedGraph:
         self.special_ids = {
             index for index, token in self.id_to_piece.items() if token in special
         }
+        native_decoder = (
+            self._bytelevel_decoder
+            or self._fused_unigram_decoder
+            or self._byte_fallback_decoder[0]
+            or (self._native_bpe if self._native_decode else None)
+        )
+        if hasattr(native_decoder, "_try_decode_compact_filtered"):
+            byte_fallback, strip = self._byte_fallback_decoder
+            self._filtered_decode = (
+                native_decoder,
+                byte_fallback is not None,
+                strip,
+                _decode_skip_bits(self.special_ids, len(self.id_to_piece)),
+            )
         self.raw_tokens = _AddedTokens(
             (entry for entry in self.entries if not entry.get("normalized")),
             self.normalize,
@@ -1121,6 +1151,30 @@ class SavedGraph:
             output.extend(self._native_bpe.decode_bytes(ids[start:]))
         return output.decode(errors="replace")
 
+    def _extra_decode_skip_bits(self, extra):
+        state = getattr(self, "_filtered_decode", None)
+        if state is None:
+            return None
+        if extra.issubset(self.special_ids):
+            return state[3]
+        return _decode_skip_bits(self.special_ids | extra, len(self.id_to_piece))
+
+    def _try_decode_filtered(self, ids, skip_bits=None):
+        state = getattr(self, "_filtered_decode", None)
+        if state is None or type(ids) not in (list, tuple):
+            return None
+        decoder, strict, strip, graph_skip_bits = state
+        if skip_bits is None:
+            skip_bits = graph_skip_bits
+        if skip_bits is None:
+            return None
+        try:
+            decoded = decoder._try_decode_compact_filtered(ids, skip_bits, strict)
+        except UnicodeDecodeError:
+            # The saved graph replaces every byte in a malformed fallback run.
+            return None
+        return decoded.removeprefix(" ") if strip and decoded is not None else decoded
+
     def _decode_byte_fallback(self, native_decoder, strip, ids, skip, unfiltered):
         if (
             unfiltered
@@ -1179,20 +1233,24 @@ class SavedGraph:
             return self._decode_bpe_suffix(
                 self._bpe_suffix_decoder, ids, skip_special_tokens, unfiltered
             )
+        if not unfiltered and skip_special_tokens is True:
+            decoded = self._try_decode_filtered(ids)
+            if decoded is not None:
+                return decoded
         byte_fallback, strip = self._byte_fallback_decoder
         if byte_fallback is not None:
             return self._decode_byte_fallback(
                 byte_fallback, strip, ids, skip_special_tokens, unfiltered
             )
-        if unfiltered and wordpiece_decoder is None and type(ids) in (list, tuple):
-            if metaspace_decoder is not None and type(ids) is list:
+        if wordpiece_decoder is None and type(ids) in (list, tuple):
+            if unfiltered and metaspace_decoder is not None and type(ids) is list:
                 decoded = metaspace_decoder.decode(ids, None)
                 if decoded is not None:
                     return decoded
             decoder = piece_decoder
             if decoder is None and self._native_decode:
                 decoder = self._native_bpe
-            if try_decode := getattr(decoder, "_try_decode_compact", None):
+            if unfiltered and (try_decode := getattr(decoder, "_try_decode_compact", None)):
                 decoded = try_decode(ids)
                 if decoded is not None:
                     return decoded
