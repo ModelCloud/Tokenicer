@@ -130,6 +130,9 @@ current messages, configuration, and keyword arguments.
 
 ## Supported graphs
 
+- Saved Replace normalizers with a nonempty String pattern use direct Unicode
+  replacement. Empty patterns keep their insertion rules and regular
+  expressions run through PyPcre.
 - A saved Split made entirely of nonempty literal alternatives can exceed
   PCRE2's pattern-size limit. In that case the loader indexes the literals by
   initial character and width, preserving the first matching alternative at

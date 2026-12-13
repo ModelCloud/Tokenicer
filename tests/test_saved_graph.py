@@ -154,6 +154,37 @@ def test_saved_bert_normalizer_matches_reference_for_ascii(
         assert actual(case) == reference.normalize_str(case)
 
 
+@pytest.mark.parametrize("literal", ["aa", " ", "東京", "|tag|", "\n"])
+def test_saved_literal_replace_does_not_build_a_matcher(literal, monkeypatch):
+    from tokenicer.engines import _saved_text
+
+    reference = normalizers.Replace(literal, "▁")
+    texts = ("", "aaaaa", "  a b  ", "東京東京", "|tag||tag|", "a\n\nb")
+
+    def unexpected_spans(_pattern):
+        pytest.fail("saved literal replacement should not compile a matcher")
+
+    monkeypatch.setattr(_saved_text, "_spans", unexpected_spans)
+    actual = _saved_text.normalizer(
+        {"type": "Replace", "pattern": {"String": literal}, "content": "▁"}
+    )
+    assert [actual(text) for text in texts] == [
+        reference.normalize_str(text) for text in texts
+    ]
+
+
+def test_saved_replace_keeps_regex_semantics():
+    from tokenicer.engines._saved_text import normalizer
+
+    reference = normalizers.Replace(Regex("a+"), "▁")
+    node = json.loads(reference.__getstate__())
+    actual = normalizer(node)
+    rows = ("", "aaaa", "a b", "東京 🦊", "a\n\na")
+    assert [actual(text) for text in rows] == [
+        reference.normalize_str(text) for text in rows
+    ]
+
+
 def test_saved_precompiled_normalizer_matches_grapheme_prefix_rules(tmp_path):
     from test_sentencepiece_native import darts
 

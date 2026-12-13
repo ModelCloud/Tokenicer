@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Normalize nonempty literal Replace patterns directly, avoiding a regex match allocation for every occurrence.
 - Preserve published Kimi BPE splits on system PCRE2 builds with different Unicode categories.
 - Add ABI v11 guarded BPE encoder creation with two regex patterns and one shared vocabulary table. The existing ABI prefix is unchanged.
 - Load saved graphs whose ordered literal Split alternatives exceed PCRE2's pattern-size limit, including exported Persimmon fast tokenizers.
