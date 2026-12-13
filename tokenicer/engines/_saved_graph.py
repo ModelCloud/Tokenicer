@@ -4,6 +4,7 @@
 """Tokenicer's interpreter for checkpoint graphs outside the lean fast paths."""
 
 import json
+import math
 import operator
 import random
 import unicodedata
@@ -406,10 +407,6 @@ class _AddedTokens:
 class _SavedUnigram:
     def __init__(self, model, vocabulary):
         rows = model["vocab"]
-        self.trie = _PieceTrie(
-            (piece, (vocabulary[piece], rows[vocabulary[piece]][1]))
-            for piece in vocabulary
-        )
         self.vocabulary = vocabulary
         self.unknown = model.get("unk_id")
         if self.unknown is not None and _id(self.unknown) >= len(rows):
@@ -423,7 +420,58 @@ class _SavedUnigram:
             else ()
         )
 
+        self._rows = rows
+        self._native = self._make_native(rows)
+        self.trie = self._make_trie() if self._native is None else None
+
+    def _make_trie(self):
+        return _PieceTrie(
+            (piece, (token, self._rows[token][1]))
+            for piece, token in self.vocabulary.items()
+        )
+
+    def _make_native(self, rows):
+        from ._jit import native
+        from ._native_kernels import _pack
+        from .config import EngineConfig
+
+        engine = native(EngineConfig())
+        model_type = getattr(engine, "SavedUnigram", None)
+        if model_type is None or not all(
+            (type(score) is int and abs(score) <= 2**53)
+            or (type(score) is float and math.isfinite(score))
+            for _, score in rows
+        ):
+            return None
+        try:
+            blob, offsets = _pack([piece.encode("utf-8") for piece, _ in rows])
+            scores = array("d", (score for _, score in rows))
+            byte_ids = array(
+                "i", (-1 if value is None else value for value in self.byte_ids)
+            )
+            return model_type(
+                blob,
+                offsets,
+                scores,
+                -1 if self.unknown is None else self.unknown,
+                byte_ids,
+            )
+        except (ValueError, OverflowError):
+            return None
+
     def __call__(self, text):
+        if self._native is not None:
+            try:
+                return self._native.encode_ids(text.encode("utf-8"))
+            except UnicodeEncodeError:
+                return self._encode_reference(text, self._make_trie())
+            except IndexError as error:
+                raise ValueError(
+                    "Tokenicer: Unigram unknown token missing from the vocabulary"
+                ) from error
+        return self._encode_reference(text, self.trie)
+
+    def _encode_reference(self, text, trie):
         # Saved graph scores are double precision. SentencePiece model files
         # store float scores, which can choose a different path near a tie.
         length = len(text)
@@ -432,7 +480,7 @@ class _SavedUnigram:
         ids = [None] * (length + 1)
         for start in range(length):
             single = False
-            for end, (token, score) in self.trie.prefix_matches(text, start):
+            for end, (token, score) in trie.prefix_matches(text, start):
                 candidate = scores[start] + score
                 if starts[end] < 0 or candidate > scores[end]:
                     starts[end], scores[end], ids[end] = start, candidate, token

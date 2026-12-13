@@ -978,8 +978,8 @@ typedef struct {
     int32_t *jumps;      /* 256 children per wide node */
     int32_t roots[256];
     uint32_t node_count;
-    float *scores;
-    float unk_score;
+    double *scores;
+    double unk_score;
 } tc_sp_unigram;
 
 struct tc_sp_model {
@@ -1359,38 +1359,16 @@ static int tc_sp_build_unigram(tc_sp_model *model) {
     uint32_t i;
     size_t wide = 0;
     int result = TC_SP_NO_MEMORY;
-    double min_score = 0.0;
-    int have_min = 0;
-
-    trie->scores = (float *)malloc((size_t)(count ? count : 1) * sizeof(float));
-    if (trie->scores == NULL) {
-        return TC_SP_NO_MEMORY;
-    }
     for (i = 0; i < count; i++) {
-        size_t length = model->offsets[i + 1] - model->offsets[i];
-        if (model->types[i] == TC_SP_USER_DEFINED) {
-            /* _float32(0.1 * (len(piece.piece.encode()) - 1)) */
-            trie->scores[i] = (float)(0.1 * ((double)length - 1.0));
-        } else {
-            trie->scores[i] = model->raw_scores[i];
-        }
-        if (model->types[i] == TC_SP_NORMAL) {
-            /* min(): keep the first value unless a later one is smaller. */
-            double score = (double)model->raw_scores[i];
-            if (!have_min) {
-                min_score = score;
-                have_min = 1;
-            } else if (score < min_score) {
-                min_score = score;
+        if (model->types == NULL || tc_sp_eligible(model->types[i])) {
+            size_t length = model->offsets[i + 1] - model->offsets[i];
+            if (length > UINT32_MAX / 2 - total) {
+                return TC_SP_NO_MEMORY;
             }
-        }
-        if (tc_sp_eligible(model->types[i])) {
             total += length;
         }
     }
-    trie->unk_score = (float)(min_score - TC_SP_UNK_PENALTY);
-    if (total > UINT32_MAX / 2 ||
-        tc_sp_capacity(total, &capacity) != TC_SP_OK) {
+    if (tc_sp_capacity(total, &capacity) != TC_SP_OK) {
         return TC_SP_NO_MEMORY;
     }
     edges.keys = (uint64_t *)malloc(capacity * sizeof(uint64_t));
@@ -1413,7 +1391,7 @@ static int tc_sp_build_unigram(tc_sp_model *model) {
         const uint8_t *piece;
         uint32_t node = 0;
         size_t j;
-        if (!tc_sp_eligible(model->types[i])) {
+        if (model->types != NULL && !tc_sp_eligible(model->types[i])) {
             continue;
         }
         piece = tc_sp_piece(model, i, &length);
@@ -1503,7 +1481,7 @@ static int tc_sp_build_unigram(tc_sp_model *model) {
         int32_t id = terminal[old];
         trie->labels[i] = label[old];
         trie->terminals[i] =
-            id >= 0 && model->types[id] != TC_SP_UNUSED ? id : -1;
+            id >= 0 && (model->types == NULL || model->types[id] != TC_SP_UNUSED) ? id : -1;
         trie->jump_base[i] = -1;
         if (i != 0 && trie->first[i + 1] - trie->first[i] >= TC_SP_JUMP_CHILDREN) {
             wide++;
@@ -1552,6 +1530,107 @@ done:
     free(order);
     free(renumber);
     return result;
+}
+
+static int tc_sp_sentencepiece_unigram(tc_sp_model *model) {
+    tc_sp_unigram *trie = &model->unigram;
+    double min_score = 0.0;
+    int have_min = 0;
+
+    trie->scores = malloc((size_t)model->count * sizeof(*trie->scores));
+    if (trie->scores == NULL) {
+        return TC_SP_NO_MEMORY;
+    }
+    for (uint32_t i = 0; i < model->count; i++) {
+        size_t length = model->offsets[i + 1] - model->offsets[i];
+        if (model->types[i] == TC_SP_USER_DEFINED) {
+            trie->scores[i] = (float)(0.1 * ((double)length - 1.0));
+        } else {
+            trie->scores[i] = model->raw_scores[i];
+        }
+        if (model->types[i] == TC_SP_NORMAL &&
+            (!have_min || model->raw_scores[i] < min_score)) {
+            min_score = model->raw_scores[i];
+            have_min = 1;
+        }
+    }
+    trie->unk_score = (float)(min_score - TC_SP_UNK_PENALTY);
+    return tc_sp_build_unigram(model);
+}
+
+tc_sp_model *tc_sp_saved_unigram_create(const uint8_t *blob, size_t blob_length,
+                                       const uint32_t *offsets, uint32_t count,
+                                       const double *scores, int32_t unk_id,
+                                       const int32_t *byte_ids) {
+    tc_sp_model *model;
+
+    if (!count || count >= INT32_MAX || offsets == NULL || scores == NULL ||
+        (blob_length && blob == NULL) || offsets[0] != 0 ||
+        offsets[count] != blob_length || unk_id < -1 || unk_id >= (int32_t)count ||
+        (size_t)count >= SIZE_MAX / sizeof(double)) {
+        return NULL;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (offsets[i + 1] < offsets[i]) {
+            return NULL;
+        }
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        size_t position = offsets[i];
+        size_t end = offsets[i + 1];
+        while (position < end) {
+            size_t width = tc_sp_utf8_width(blob, position, end);
+            if (width == 0) {
+                return NULL;
+            }
+            position += width;
+        }
+    }
+    model = calloc(1, sizeof(*model));
+    if (model == NULL) {
+        return NULL;
+    }
+    model->count = count;
+    model->model_type = TC_SP_MODEL_SAVED_UNIGRAM;
+    model->unk_id = unk_id;
+    model->blob = malloc(blob_length ? blob_length : 1);
+    model->offsets = malloc(((size_t)count + 1) * sizeof(*model->offsets));
+    model->unigram.scores = malloc((size_t)count * sizeof(*scores));
+    if (model->blob == NULL || model->offsets == NULL || model->unigram.scores == NULL) {
+        goto fail;
+    }
+    if (blob_length) {
+        memcpy(model->blob, blob, blob_length);
+    }
+    memcpy(model->offsets, offsets, ((size_t)count + 1) * sizeof(*offsets));
+    memcpy(model->unigram.scores, scores, (size_t)count * sizeof(*scores));
+    double min_score = model->unigram.scores[0];
+    for (uint32_t i = 0; i < count; i++) {
+        double score = model->unigram.scores[i];
+        if (!isfinite(score)) {
+            goto fail;
+        }
+        if (score < min_score) {
+            min_score = score;
+        }
+    }
+    model->unigram.unk_score = min_score - TC_SP_UNK_PENALTY;
+    for (size_t byte = 0; byte < 256; byte++) {
+        int32_t id = -1;
+        if (byte_ids != NULL) {
+            memcpy(&id, (const uint8_t *)byte_ids + byte * sizeof(id), sizeof(id));
+        }
+        if (id < -1 || id >= (int32_t)count) {
+            goto fail;
+        }
+        model->byte_ids[byte] = id;
+    }
+    if (tc_sp_build_unigram(model) == TC_SP_OK) {
+        return model;
+    }
+fail:
+    tc_sp_model_free(model);
+    return NULL;
 }
 
 tc_sp_model *tc_sp_model_create(const uint8_t *blob, size_t blob_length,
@@ -1673,7 +1752,7 @@ tc_sp_model *tc_sp_model_create(const uint8_t *blob, size_t blob_length,
     if (result == TC_SP_OK && model_type == TC_SP_MODEL_BPE) {
         result = tc_sp_build_bpe(model);
     } else if (result == TC_SP_OK && model_type == TC_SP_MODEL_UNIGRAM) {
-        result = tc_sp_build_unigram(model);
+        result = tc_sp_sentencepiece_unigram(model);
     }
     if (result != TC_SP_OK) {
         goto no_memory;
@@ -2207,16 +2286,34 @@ static int tc_sp_bpe_encode(const tc_sp_model *model, const uint8_t *data,
 /* ------------------------------------------------------------------------ */
 
 /* _UnigramEncoder.encode */
+static int32_t tc_sp_unigram_step(const tc_sp_unigram *trie, int32_t node,
+                                  uint8_t byte) {
+    if (node < 0) {
+        return trie->roots[byte];
+    }
+    int32_t base = trie->jump_base[node];
+    if (base >= 0) {
+        return trie->jumps[base + byte];
+    }
+    uint32_t child = trie->first[node];
+    uint32_t stop = trie->first[node + 1];
+    while (child < stop && trie->labels[child] < byte) {
+        child++;
+    }
+    return child == stop || trie->labels[child] != byte ? -1 : (int32_t)child;
+}
+
 static int tc_sp_unigram_encode(const tc_sp_model *model, const uint8_t *data,
                                 size_t size, tc_sp_spans *out) {
     const tc_sp_unigram *trie = &model->unigram;
-    float score_stack[TC_SP_STACK_VITERBI + 1];
+    const int saved = model->model_type == TC_SP_MODEL_SAVED_UNIGRAM;
+    double score_stack[TC_SP_STACK_VITERBI + 1];
     int64_t start_stack[TC_SP_STACK_VITERBI + 1];
     int32_t id_stack[TC_SP_STACK_VITERBI + 1];
-    float *best_score = score_stack;
+    double *best_score = score_stack;
     int64_t *best_start = start_stack;
     int32_t *best_id = id_stack;
-    const float unk_score = trie->unk_score;
+    const double unk_score = trie->unk_score;
     const int32_t unk_id = model->unk_id;
     size_t starts_at = 0;
     size_t frontier = 0;
@@ -2232,7 +2329,7 @@ static int tc_sp_unigram_encode(const tc_sp_model *model, const uint8_t *data,
         if (size >= SIZE_MAX / sizeof(int64_t)) {
             return TC_SP_NO_MEMORY;
         }
-        best_score = (float *)malloc((size + 1) * sizeof(float));
+        best_score = malloc((size + 1) * sizeof(*best_score));
         best_start = (int64_t *)malloc((size + 1) * sizeof(int64_t));
         best_id = (int32_t *)malloc((size + 1) * sizeof(int32_t));
         if (best_score == NULL || best_start == NULL || best_id == NULL) {
@@ -2246,12 +2343,12 @@ static int tc_sp_unigram_encode(const tc_sp_model *model, const uint8_t *data,
         best_id[pos] = -1;
     }
     while (starts_at < size) {
-        float score_here = best_score[starts_at];
+        double score_here = best_score[starts_at];
         size_t char_length;
         size_t key_pos = starts_at;
         int has_single_node = 0;
         int32_t node = -1;
-        if (fabsf(score_here) > TC_SP_RENORMALIZE) {
+        if (!saved && fabs(score_here) > TC_SP_RENORMALIZE) {
             for (pos = starts_at; pos <= frontier; pos++) {
                 if (best_start[pos] >= 0) {
                     best_score[pos] = (float)(best_score[pos] - score_here);
@@ -2261,39 +2358,26 @@ static int tc_sp_unigram_encode(const tc_sp_model *model, const uint8_t *data,
         }
         char_length = tc_sp_utf8_width(data, starts_at, size);
         if (!char_length) {
+            if (saved) {
+                result = TC_SP_INDEX;
+                goto done;
+            }
             char_length = 1;
         }
         while (key_pos < size) {
             uint8_t target = data[key_pos];
             int32_t piece_id;
-            if (key_pos == starts_at) {
-                node = trie->roots[target];
-                if (node < 0) {
-                    break;
-                }
-            } else {
-                int32_t base = trie->jump_base[node];
-                if (base >= 0) {
-                    node = trie->jumps[base + target];
-                    if (node < 0) {
-                        break;
-                    }
-                } else {
-                    uint32_t lo = trie->first[node];
-                    uint32_t stop = trie->first[node + 1];
-                    while (lo < stop && trie->labels[lo] < target) {
-                        lo++;
-                    }
-                    if (lo == stop || trie->labels[lo] != target) {
-                        break;
-                    }
-                    node = (int32_t)lo;
-                }
+            node = tc_sp_unigram_step(trie, node, target);
+            if (node < 0) {
+                break;
             }
             piece_id = trie->terminals[node];
             key_pos++;
             if (piece_id >= 0) {
-                float candidate = (float)(trie->scores[piece_id] + score_here);
+                double candidate = trie->scores[piece_id] + score_here;
+                if (!saved) {
+                    candidate = (float)candidate;
+                }
                 if (key_pos > frontier) {
                     frontier = key_pos;
                 }
@@ -2309,11 +2393,18 @@ static int tc_sp_unigram_encode(const tc_sp_model *model, const uint8_t *data,
         }
         if (!has_single_node) {
             size_t end = starts_at + char_length;
-            float candidate = (float)(unk_score + score_here);
+            double candidate = unk_score + score_here;
+            if (!saved) {
+                candidate = (float)candidate;
+            }
             if (end > frontier) {
                 frontier = end;
             }
             if (best_start[end] == -1 || candidate > best_score[end]) {
+                if (saved && unk_id < 0) {
+                    result = TC_SP_INDEX;
+                    goto done;
+                }
                 best_score[end] = candidate;
                 best_start[end] = (int64_t)starts_at;
                 best_id[end] = unk_id;
@@ -2371,10 +2462,55 @@ int tc_sp_segment(const tc_sp_model *model, const uint8_t *data,
     if (model->model_type == TC_SP_MODEL_BPE) {
         return tc_sp_bpe_encode(model, data, length, out);
     }
-    if (model->model_type == TC_SP_MODEL_UNIGRAM) {
+    if (model->model_type == TC_SP_MODEL_UNIGRAM ||
+        model->model_type == TC_SP_MODEL_SAVED_UNIGRAM) {
         return tc_sp_unigram_encode(model, data, length, out);
     }
     return TC_SP_INDEX;
+}
+
+static int tc_sp_saved_unigram_ids(const tc_sp_model *model, const uint8_t *data,
+                                    const tc_sp_spans *spans, tc_sp_ids *out) {
+    size_t i = 0;
+    while (i < spans->length) {
+        const tc_sp_span *span = &spans->items[i++];
+        int32_t id = span->id;
+        if (id == model->unk_id) {
+            size_t start = span->start;
+            size_t end = span->end;
+            while (i < spans->length && spans->items[i].id == id) {
+                end = spans->items[i++].end;
+            }
+            int32_t node = -1;
+            for (size_t offset = start; offset < end; offset++) {
+                node = tc_sp_unigram_step(&model->unigram, node, data[offset]);
+                if (node < 0) {
+                    break;
+                }
+            }
+            if (node >= 0 && model->unigram.terminals[node] >= 0) {
+                id = model->unigram.terminals[node];
+            } else {
+                size_t offset = start;
+                while (offset < end && model->byte_ids[data[offset]] >= 0) {
+                    offset++;
+                }
+                if (offset == end) {
+                    if (tc_sp_ids_reserve(out, end - start) != TC_SP_OK) {
+                        return TC_SP_NO_MEMORY;
+                    }
+                    for (offset = start; offset < end; offset++) {
+                        out->ids[out->length++] = model->byte_ids[data[offset]];
+                    }
+                    continue;
+                }
+            }
+        }
+        if (tc_sp_ids_push(out, id) != TC_SP_OK) {
+            return TC_SP_NO_MEMORY;
+        }
+    }
+    return TC_SP_OK;
 }
 
 /* _Vocab.encode_ids over the segmented pieces. */
@@ -2387,6 +2523,11 @@ int tc_sp_encode_ids(const tc_sp_model *model, const uint8_t *data,
     size_t i;
     int result = tc_sp_segment(model, data, length, &spans);
     if (result != TC_SP_OK) {
+        tc_sp_spans_free(&spans);
+        return result;
+    }
+    if (model->model_type == TC_SP_MODEL_SAVED_UNIGRAM) {
+        result = tc_sp_saved_unigram_ids(model, data, &spans, out);
         tc_sp_spans_free(&spans);
         return result;
     }

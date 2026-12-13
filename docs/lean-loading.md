@@ -243,6 +243,10 @@ current messages, configuration, and keyword arguments.
 Unsupported normalizers, pre-tokenizers, or model types raise a descriptive
 `ValueError` instead of silently producing different ids.
 
+Saved Unigram graphs use native segmentation for supported score tables. The
+segmenter uses double precision and the graph’s unknown-token and byte-fallback
+rules. Normalization, boundary processing, and decoding follow the saved graph.
+
 Standalone and checkpoint-local serialized BPE, WordPiece, Unigram, and
 WordLevel graphs use TokeNicer's local graph engine and share the same
 checkpoint interface for batching and chat. Existing pickles that embed an
