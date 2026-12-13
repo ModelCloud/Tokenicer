@@ -18,7 +18,7 @@ from tokenicer import load
 from tokenicer.engines import EngineConfig
 from tokenicer.engines._jit import native
 from tokenicer.lean import _bytes_to_unicode
-from tokenicer.local_asset import _QWEN_PRETOKENIZE
+from tokenicer.local_asset import _QWEN_PRETOKENIZE, load_serialized
 
 
 @pytest.mark.parametrize(
@@ -125,6 +125,11 @@ def test_saved_qwen_graph_runs_native_bpe_with_normalization_and_added_tokens(tm
     if native(EngineConfig()) is not None:
         assert actual._backend._backend._native_bpe is not None
         assert actual._backend._backend._native_decode
+        serialized = load_serialized(
+            tmp_path / "tokenizer.json", require_native_bpe=True
+        )
+        assert serialized.encode("abc") == [257]
+        assert serialized.decode([257]) == "abc"
     for text in (
         "abc abc",
         "  abc isn't 1!",
@@ -232,3 +237,12 @@ def test_saved_bytelevel_bpe_merges_across_dropped_symbols(tmp_path):
         assert actual._backend._backend._native_bpe is not None
     for text in ("axb", "a😀b", "x"):
         assert actual.encode(text) == reference.encode(text).ids
+
+
+def test_serialized_native_bpe_requirement_rejects_wordlevel(tmp_path):
+    reference = Tokenizer(models.WordLevel({"hello": 0}))
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    assert load_serialized(path).encode("hello") == [0]
+    with pytest.raises(NotImplementedError, match="native BPE is unavailable"):
+        load_serialized(path, require_native_bpe=True)
