@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add ABI v9 ordinary BPE encoding with native Unicode character offsets. The existing ABI prefix is unchanged.
 - Add ABI v8 ordinary BPE encoding with raw byte offsets and pre-tokenizer piece indices. The existing ABI prefix is unchanged.
 - Skip the Unicode 9 assigned-range scan for already-NFC text in saved graphs.
 - Decode compact saved ByteLevel token lists without a separate Python validation pass when no special-token filtering is needed.

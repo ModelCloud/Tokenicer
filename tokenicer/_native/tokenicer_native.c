@@ -409,7 +409,8 @@ static PyObject *TcEncoder_encode_ordinary(TcEncoderObject *self,
     return list;
 }
 
-static PyObject *TcEncoder_encode_aligned(TcEncoderObject *self, PyObject *row) {
+static PyObject *tc_encoder_encode_aligned(TcEncoderObject *self, PyObject *row,
+                                           int character_offsets) {
     Py_ssize_t length;
     if (!PyUnicode_Check(row)) {
         PyErr_SetString(PyExc_TypeError, "text must be str");
@@ -425,9 +426,13 @@ static PyObject *TcEncoder_encode_aligned(TcEncoderObject *self, PyObject *row) 
     }
     tokenicer_alignment alignment;
     int result;
+    int project = character_offsets && !PyUnicode_IS_ASCII(row);
     Py_BEGIN_ALLOW_THREADS
-    result = tc_encode_aligned(self->encoder, (const uint8_t *)text,
-                                (size_t)length, &alignment);
+    result = project
+                 ? tc_encode_aligned_chars(self->encoder, (const uint8_t *)text,
+                                           (size_t)length, &alignment)
+                 : tc_encode_aligned(self->encoder, (const uint8_t *)text,
+                                     (size_t)length, &alignment);
     Py_END_ALLOW_THREADS
     if (result != 0) {
         return tc_error_from_code(result);
@@ -450,6 +455,14 @@ static PyObject *TcEncoder_encode_aligned(TcEncoderObject *self, PyObject *row) 
     }
     tc_alignment_free(&alignment);
     return list;
+}
+
+static PyObject *TcEncoder_encode_aligned(TcEncoderObject *self, PyObject *row) {
+    return tc_encoder_encode_aligned(self, row, 0);
+}
+
+static PyObject *TcEncoder_encode_aligned_chars(TcEncoderObject *self, PyObject *row) {
+    return tc_encoder_encode_aligned(self, row, 1);
 }
 
 static PyObject *TcEncoder_encode_single_piece(TcEncoderObject *self,
@@ -1498,6 +1511,8 @@ static PyMethodDef TcEncoder_methods[] = {
      "Greedily segment pre-tokenized WordPiece words."},
     {"encode_aligned", (PyCFunction)TcEncoder_encode_aligned, METH_O,
      "Encode ordinary text as (id, byte start, byte end, piece index) rows."},
+    {"encode_aligned_chars", (PyCFunction)TcEncoder_encode_aligned_chars, METH_O,
+     "Encode ordinary text as (id, character start, character end, piece index) rows."},
     {"encode_single_piece", (PyCFunction)TcEncoder_encode_single_piece,
      METH_VARARGS, "Merge one already-split UTF-8 piece."},
     {"encode_batch", (PyCFunction)TcEncoder_encode_batch, METH_VARARGS,

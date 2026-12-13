@@ -100,6 +100,67 @@ def test_encoding_exposes_ordinary_byte_alignments():
         removed.encode_ordinary_aligned("a!b")
 
 
+def test_native_aligned_encode_projects_utf8_fragments_and_gaps():
+    from tokenicer.engines.tiktoken import _pack_vocabulary
+
+    pattern = r"[^!🫧]+"
+    ranks = {
+        b"a": 0,
+        b"\xc3": 1,
+        b"\xa9": 2,
+        b"\xe6\xbc": 3,
+        b"\xa2": 4,
+        b"\xf0\x9f": 5,
+        b"\x99\x82a": 6,
+        b"\xe6": 7,
+        b"\xbc": 8,
+        b"\xf0": 9,
+        b"\x9f": 10,
+        b"\x99": 11,
+        b"\x82": 12,
+        b"\x99\x82": 13,
+    }
+    encoder = native(EngineConfig()).Encoder(pattern, *_pack_vocabulary(ranks))
+    text = "🫧a!é漢🙂a"
+    expected = [
+        (0, 1, 2, 0),
+        (1, 3, 4, 1),
+        (2, 3, 4, 1),
+        (3, 4, 5, 1),
+        (4, 4, 5, 1),
+        (5, 5, 6, 1),
+        (6, 5, 7, 1),
+    ]
+    with ThreadPoolExecutor(8) as pool:
+        assert (
+            list(pool.map(encoder.encode_aligned_chars, [text] * 64)) == [expected] * 64
+        )
+    assert encoder.encode_aligned_chars("a!a") == encoder.encode_aligned("a!a")
+    assert encoder.encode_aligned_chars("🫧!") == []
+    assert encoder.encode_aligned_chars("") == []
+    with pytest.raises(UnicodeEncodeError):
+        encoder.encode_aligned_chars("\ud800")
+
+
+def test_native_character_alignment_handles_overlapping_regex_matches():
+    from tokenicer.engines.tiktoken import _pack_vocabulary
+
+    # Resetting the match start inside a lookbehind subroutine can repeat an
+    # earlier part of the subject. It is permitted by the native matcher.
+    pattern = r"éa|(?<=(?&word))x(?(DEFINE)(?<word>\Kéa))"
+    ranks = {b"\xc3": 0, b"\xa9": 1, b"a": 2, b"x": 3}
+    encoder = native(EngineConfig()).Encoder(pattern, *_pack_vocabulary(ranks))
+    assert encoder.encode_aligned_chars("éax") == [
+        (0, 0, 1, 0),
+        (1, 0, 1, 0),
+        (2, 1, 2, 0),
+        (0, 0, 1, 1),
+        (1, 0, 1, 1),
+        (2, 1, 2, 1),
+        (3, 2, 3, 1),
+    ]
+
+
 def test_aligned_encoding_does_not_bypass_the_bytelevel_prefix():
     from tokenicer.lean import _ByteLevelPrefixEncoding
 

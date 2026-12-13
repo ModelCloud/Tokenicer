@@ -955,7 +955,16 @@ _PROBE = textwrap.dedent(
                 api->encode_aligned(encoder, NULL, 0, &out) == 0 &&
                 out.tokens == NULL && out.count == 0 &&
                 api->encode_aligned(encoder, NULL, 1, &out) == -1 &&
-                api->encode_aligned(encoder, NULL, 0, NULL) == -1;
+                api->encode_aligned(encoder, NULL, 0, NULL) == -1 &&
+                api->encode_aligned_chars(encoder, invalid, sizeof(invalid), &out) == -2 &&
+                out.tokens == NULL && out.count == 0 &&
+                api->encode_aligned_chars(NULL, text, sizeof(text), &out) == -1 &&
+                out.tokens == NULL && out.count == 0 &&
+                api->encode_aligned_chars(encoder, text, sizeof(text), &out) == 0 &&
+                out.count == 4 && out.tokens[0].start == 0 && out.tokens[0].end == 2 &&
+                out.tokens[1].start == 3 && out.tokens[1].end == 4 &&
+                out.tokens[2].start == 3 && out.tokens[2].end == 4 &&
+                out.tokens[3].start == 4 && out.tokens[3].end == 5;
         }
         api->alignment_free(&out);
         api->alignment_free(&out);
@@ -987,7 +996,7 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
@@ -1001,7 +1010,7 @@ _PROBE = textwrap.dedent(
             api->pair_bpe_create != NULL, api->pair_bpe_destroy != NULL,
             api->pair_bpe_segment != NULL, api->pair_bpe_encode != NULL,
             api->create_exact != NULL, api->encode_aligned != NULL,
-            api->alignment_free != NULL);
+            api->alignment_free != NULL, api->encode_aligned_chars != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -1534,12 +1543,12 @@ def test_abi_saved_unigram_preserves_score_precision(probe):
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 8
-    assert len(present) == 27
+    assert version == native(EngineConfig()).abi_version() == 9
+    assert len(present) == 28
     assert all(present), present
 
 
-def test_abi_reports_raw_offsets_and_clears_failed_alignment(probe):
+def test_abi_reports_byte_and_character_offsets_and_clears_failed_alignment(probe):
     assert probe.aligned_bpe(tokenicer.abi())
 
 
