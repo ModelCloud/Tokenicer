@@ -256,7 +256,11 @@ def test_qwen4_checkpoint_uses_compatibility_graph(tmp_path):
     actual = load(tmp_path)
     if native(EngineConfig()) is not None:
         assert actual._backend._backend._native_bpe is not None
+        graph = actual._backend._backend
+        assert graph._exact_only_spans.search("ab")
+        assert graph._exact_only_spans.search("漢字") is None
     assert actual.encode("ab") == [256]
+    assert actual.encode("abc") == [ord("a"), ord("b"), ord("c")]
     for text in ("ab ab", "e\u0301 你好 😀"):
         ids = reference.encode(text, add_special_tokens=False).ids
         assert actual.encode(text, special_tokens=False) == ids
