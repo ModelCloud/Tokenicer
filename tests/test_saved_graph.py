@@ -194,3 +194,26 @@ def test_saved_bytelevel_decoder_runs_native_for_distinct_ids_and_added_tokens()
     assert tokenizer.decode(ids, skip_special_tokens=True) == "\x00é\x00"
     assert tokenizer.decode([2], skip_special_tokens=False) == "\ufffd"
     assert tokenizer.decode([], skip_special_tokens=False) == ""
+
+
+def test_saved_bytelevel_bpe_runs_native_after_digits_split(tmp_path):
+    vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
+    vocab.update({"ab": 256, "12": 257})
+    reference = Tokenizer(models.BPE(vocab, [("a", "b"), ("1", "2")]))
+    reference.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Digits(individual_digits=True),
+            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=True),
+        ]
+    )
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    actual = load(tmp_path)
+    if native(EngineConfig()) is not None:
+        assert actual._backend._backend._native_bpe is not None
+    for text in ("ab12", "ab\t中文😀12", "12 ab12 123\n"):
+        ids = reference.encode(text, add_special_tokens=False).ids
+        assert 257 not in ids
+        assert actual.encode(text, special_tokens=False) == ids
+        assert actual.decode(ids) == reference.decode(ids, skip_special_tokens=False)
