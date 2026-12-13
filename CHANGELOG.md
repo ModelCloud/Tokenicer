@@ -3,6 +3,15 @@
 ## Unreleased
 
 - Reduce memory pressure during concurrent BPE string decode by using CPython’s strict UTF-8 conversion for valid output and retrying malformed output with replacement.
+- Reject non-UTF-8 subjects before the pre-tokenizer runs. PCRE2's JIT match
+  does not validate UTF-8, so a C-ABI `encode` of truncated or overlong bytes
+  could read past the subject. PyPcre ABI v3 (0.9.x) validates the subject in
+  `for_each_match`; when an older ABI is bound, Tokenicer validates it first.
+  `encode` and `encode_batch` now return `-2` for invalid UTF-8 in either
+  case; `encode_single_piece` still accepts arbitrary bytes.
+- Harden the SentencePiece normalizer, heap growth, and resegment stack against
+  oversized counts, and check thread-local key creation instead of using an
+  uninitialized `pthread_key_t`.
 
 ## 0.1.4
 

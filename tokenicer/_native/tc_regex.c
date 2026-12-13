@@ -19,6 +19,7 @@ struct tc_regex {
 };
 
 static const PyPcreApi *tc_api;
+static int tc_api_version;
 
 int tc_regex_bind_api(const void *api) {
     const PyPcreApi *candidate = (const PyPcreApi *)api;
@@ -31,7 +32,12 @@ int tc_regex_bind_api(const void *api) {
         return -1;
     }
     tc_api = candidate;
+    tc_api_version = candidate->version;
     return 0;
+}
+
+int tc_regex_abi_version(void) {
+    return tc_api_version;
 }
 
 tc_regex *tc_regex_create(const char *pattern, size_t length, char *errbuf,

@@ -165,6 +165,10 @@ Rules the implementation guarantees:
   with `batch_free`.
 - `decode` never writes past `capacity`; `-3` means "grow and retry", and
   `*out_len` holds the exact byte length the ids need, so one grow suffices.
+- `encode` and `encode_batch` require valid UTF-8 text: the pre-tokenizer is
+  a UTF pattern, so a subject that is not valid UTF-8 is rejected with `-2`
+  before matching. `encode_single_piece` is the byte-oriented entry point and
+  accepts arbitrary bytes.
 - Every allocation is owned by exactly one handle and released by the matching
   free function.
 
@@ -173,6 +177,10 @@ Rules the implementation guarantees:
 An encoder is immutable after `create`, and a SentencePiece processor after
 `sp_create`; either may be shared by any number of threads. Match state and piece caches are per thread, keyed by the encoder's
 identity. No call requires the GIL.
+
+Destroying a handle is not synchronized with concurrent calls on it: every
+thread must stop using an encoder or processor before `destroy`/`sp_destroy`
+runs, the same ownership rule as any other C object.
 
 ## Versioning
 
