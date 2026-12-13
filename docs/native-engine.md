@@ -343,6 +343,9 @@ compact integers reads each ID and copies its bytes in one pass. The
 decoder borrows list items only while holding the list lock and falls
 back to the general decoder for unsupported IDs or insufficient output
 space. Each thread reuses up to 1 MiB of byte and ID scratch storage.
+For Python string decode with replacement errors, the native binding first
+uses CPython's strict UTF-8 decoder, which can pre-size the Unicode output.
+A Unicode decoding error triggers a retry with replacement.
 Larger buffers are released after the request. Native decoding accepts integer index objects such as NumPy integer scalars.
 It raises `OverflowError` for IDs
 outside the unsigned 32-bit range and identifies an unknown in-range ID in

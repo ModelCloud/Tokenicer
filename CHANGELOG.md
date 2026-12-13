@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reduce memory pressure during concurrent BPE string decode by using CPython’s strict UTF-8 conversion for valid output and retrying malformed output with replacement.
+
 ## 0.1.4
 
 - Cut peak native decode scratch from five bytes per token to three, resuming
