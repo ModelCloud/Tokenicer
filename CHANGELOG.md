@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Skip the Unicode 9 assigned-range scan for already-NFC text in saved graphs.
 - Use Unicode White_Space for saved regex escapes and run exact Qwen splits natively on Unicode text.
 - Preserve saved split boundaries in DeepSeek V4-style BPE and keep native encoding available on older system PCRE2 builds, including macOS PCRE2 10.42.
 - Run native BPE per piece for eligible saved byte-level BPE graphs.

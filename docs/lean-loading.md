@@ -242,7 +242,9 @@ current messages, configuration, and keyword arguments.
   `[CLS]`/`[SEP]`, `<s>`/`</s>`, and T5's trailing `</s>`. A template
   uses its declared token ID lists, including IDs outside the model vocabulary.
 - NFC/NFKC/NFD/NFKD, lowercase, strip, prepend, and simple replace
-  normalizers. Strip honors the checkpoint’s left and right flags.
+  normalizers. Saved NFC returns already-NFC text after CPython's normalization
+  check. Text requiring normalization still uses the graph's Unicode 9 rules.
+  Strip honors the checkpoint’s left and right flags.
 - Padding and truncation use the checkpoint's configured side. An explicit
   checkpoint padding token overrides the graph's padding ID during batching
   and when skipping special tokens during decode. Vocabulary-only WordPiece
