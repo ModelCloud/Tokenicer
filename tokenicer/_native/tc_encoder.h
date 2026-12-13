@@ -53,6 +53,11 @@ int tc_encode_ordinary(const tc_encoder *encoder, const uint8_t *text,
 int tc_encode_ordinary_growing(const tc_encoder *encoder, const uint8_t *text,
                                size_t length, tc_buffer *out);
 
+int tc_encode_wordpiece(const tc_encoder *encoder, const uint8_t *text,
+                        size_t length, const uint8_t *prefix, size_t prefix_length,
+                        size_t max_chars, uint32_t unknown, uint32_t *output,
+                        size_t capacity, size_t *out_len);
+
 int tc_encode_single_piece(const tc_encoder *encoder, const uint8_t *piece,
                            size_t length, tc_buffer *out);
 

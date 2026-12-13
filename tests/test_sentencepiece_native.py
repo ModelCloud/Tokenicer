@@ -572,3 +572,24 @@ def test_runtime_imports_neither_cython_nor_setuptools():
         """
     )
     subprocess.run([sys.executable, "-c", script], cwd=root, check=True, timeout=600)
+
+
+def test_native_decode_known_pieces_without_python_fallback(monkeypatch):
+    proto = ModelProto()
+    proto.trainer_spec.unk_id = 0
+    proto.pieces.add(piece="<unk>", score=0.0, type=UNKNOWN)
+    proto.pieces.add(piece="<control>", score=0.0, type=CONTROL)
+    proto.pieces.add(piece="▁hello", score=-1.0, type=NORMAL)
+    proto.pieces.add(piece="▁world", score=-1.0, type=NORMAL)
+    native_sp, python_sp = _processors(proto.SerializeToString())
+    pieces = ["▁hello", "▁world".encode(), "<control>", "<unk>"]
+    expected = python_sp.DecodePieces(pieces)
+    assert native_sp.DecodePieces(["▁hello", "🦄"]) == python_sp.DecodePieces(
+        ["▁hello", "🦄"]
+    )
+
+    def reject_fallback(*args):
+        pytest.fail("known pieces should use native decode")
+
+    monkeypatch.setattr(_kernels._Vocab, "decode_ids", reject_fallback)
+    assert native_sp.DecodePieces(pieces) == expected

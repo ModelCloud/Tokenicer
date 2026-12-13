@@ -122,6 +122,27 @@ class WordPieceProcessor:
             default=0,
         )
 
+    def _build_native_wordpiece(self):
+        from ._jit import native
+        from .config import EngineConfig
+        from .tiktoken import _pack_vocabulary
+
+        if (
+            not self.vocab
+            or not isinstance(self.prefix, str)
+            or type(self.max_input_chars_per_word) is not int
+            or not 0 <= self.max_input_chars_per_word < 2**31
+        ):
+            return None
+        backend = native(EngineConfig())
+        if not hasattr(getattr(backend, "Encoder", None), "encode_wordpieces"):
+            return None
+        try:
+            token_ids = {piece.encode(): index for piece, index in self.vocab.items()}
+            return backend.Encoder(".", *_pack_vocabulary(token_ids))
+        except (ValueError, OverflowError):
+            return None
+
     def _normalize(self, text: str) -> str:
         if self.clean_text:
             text = _clean_text(text)
@@ -176,17 +197,35 @@ class WordPieceProcessor:
             start = end
         return output
 
-    def encode_ordinary(self, text: str) -> list[int]:
-        ids: list[int] = []
-        for word in self._pre_tokenize(self._normalize(text)):
-            for piece in self._wordpiece(word):
-                token_id = self.vocab.get(piece)
-                if token_id is None:
-                    raise ValueError(
-                        f"WordPiece error: Missing {self.unk_token} token from the vocabulary"
-                    )
-                ids.append(token_id)
+    def _wordpiece_ids(self, word: str) -> list[int]:
+        ids = []
+        for piece in self._wordpiece(word):
+            token_id = self.vocab.get(piece)
+            if token_id is None:
+                raise ValueError(
+                    f"WordPiece error: Missing {self.unk_token} token from the vocabulary"
+                )
+            ids.append(token_id)
         return ids
+
+    def _wordpieces_ids(self, words: Sequence[str], native_wordpiece) -> list[int]:
+        if native_wordpiece is not None:
+            words = tuple(words)
+            try:
+                ids = native_wordpiece.encode_wordpieces(
+                    words,
+                    self.prefix,
+                    self.max_input_chars_per_word,
+                    self.unk_id if self.unk_id is not None else 0xFFFFFFFF,
+                )
+            except UnicodeEncodeError:
+                ids = None
+            if ids is not None:
+                return ids
+        return [index for word in words for index in self._wordpiece_ids(word)]
+
+    def encode_ordinary(self, text: str) -> list[int]:
+        return self._wordpieces_ids(self._pre_tokenize(self._normalize(text)), None)
 
     def encode(
         self,

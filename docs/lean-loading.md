@@ -99,6 +99,10 @@ ID iterators, including on model-only SentencePiece checkpoints.
   `BertTokenizerFast`, `vocab.txt` takes precedence over sibling SentencePiece
   model files.
   When both CLS and SEP are present, it inserts them around each input by default.
+- `vocab.json` and `merges.txt`: legacy Salesforce CTRL checkpoints declared
+  by `model_type: "ctrl"` or `tokenizer_class: "CTRLTokenizer"`. The loader
+  preserves ranked symbol pairs, word-final merge markers, continuation
+  markers, and the original newline and unknown-token handling.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /
   `add_eos_token`.
 
@@ -131,8 +135,10 @@ current messages, configuration, and keyword arguments.
 - Saved graphs with the Qwen split and ByteLevel stages can use the native
   BPE engine when the vocabulary has all byte symbols and the merge table
   can be flattened without changing merge order. Added-token matching and
-  normalization follow the saved graph. ASCII spans use the native scanner.
-  Other spans use saved pre-tokenization with native BPE per piece. The
+  normalization follow the saved graph. Exact Qwen splits can use the native
+  scanner for ASCII and for Unicode text when PCRE2 matches the saved graph's
+  Unicode categories. Other spans use saved pre-tokenization with native BPE
+  per piece. Both paths use the Unicode White_Space property. The
   ByteLevel decoder uses the native table for representable ID lists and
   tuples. Qwen4 checkpoints can load their published graph from
   `tokenizer-compat/`. The saved graph handles exact vocabulary matches
@@ -195,6 +201,8 @@ current messages, configuration, and keyword arguments.
   On non-ASCII content, the saved WordPiece graph provides its Unicode
   normalization and boundary rules. Eligible vocabulary-only BERT checkpoints
   build an equivalent content pipeline on demand for non-ASCII input.
+  The saved pipeline batches pre-tokenized words through the native BPE vocabulary
+  engine for greedy WordPiece segmentation when JIT is available.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
   the continuation prefix on the first decoded token. With a serialized
   WordPiece graph, the saved decoder applies its own skip-special rules to
@@ -242,6 +250,10 @@ current messages, configuration, and keyword arguments.
 
 Unsupported normalizers, pre-tokenizers, or model types raise a descriptive
 `ValueError` instead of silently producing different ids.
+
+Saved Unigram graphs use native segmentation for supported score tables. The
+segmenter uses double precision and the graph’s unknown-token and byte-fallback
+rules. Normalization, boundary processing, and decoding follow the saved graph.
 
 Standalone and checkpoint-local serialized BPE, WordPiece, Unigram, and
 WordLevel graphs use TokeNicer's local graph engine and share the same

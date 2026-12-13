@@ -22,6 +22,7 @@ from typing import Any
 
 import pcre
 
+from .engines._ctrl import _CtrlBPE
 from .engines.config import RuntimeConfig
 from .engines.sentencepiece import (
     ModelProto,
@@ -1290,7 +1291,7 @@ class LeanTokenizer:
             return None
 
         backend = self._backend
-        if isinstance(backend, _SerializedTokenizer):
+        if isinstance(backend, (_SerializedTokenizer, _CtrlBPE)):
             return backend._token_to_id(token)
         if isinstance(backend, WordPieceProcessor):
             return backend.special_tokens.get(token, backend.vocab.get(token))
@@ -1694,6 +1695,36 @@ def _sentencepiece_checkpoint(
     return SentencePieceProcessor(model_proto=payload, runtime=runtime)
 
 
+def _legacy_ctrl(checkpoint, config):
+    vocab = checkpoint / "vocab.json"
+    merges = checkpoint / "merges.txt"
+    if not vocab.is_file() or not merges.is_file():
+        return None
+    model_config_path = checkpoint / "config.json"
+    model_config = (
+        _parse_json_object(model_config_path.read_bytes(), model_config_path)
+        if model_config_path.is_file()
+        else {}
+    )
+    declared = config.get("tokenizer_class", model_config.get("tokenizer_class"))
+    auto_map = config.get("auto_map") or model_config.get("auto_map")
+    if isinstance(auto_map, (tuple, list)) or (
+        isinstance(auto_map, dict) and "AutoTokenizer" in auto_map
+    ):
+        return None
+    if declared != "CTRLTokenizer" and (
+        declared is not None or model_config.get("model_type") != "ctrl"
+    ):
+        return None
+    config.setdefault("unk_token", "<unk>")
+    return _CtrlBPE(
+        _parse_json_object(vocab.read_bytes(), vocab),
+        merges,
+        _token_content(config["unk_token"]),
+        split_special_tokens=bool(config.get("split_special_tokens", False)),
+    )
+
+
 def load(
     path: str | os.PathLike[str],
     *,
@@ -1704,8 +1735,8 @@ def load(
 
     This is the single loading entry point.  A directory is read as a
     checkpoint (``tokenizer.json``, ``tokenizer.model`` or ``spiece.model``,
-    ``tokenizer_config.json``); the legacy Qwen2/Dream ``vocab.json`` +
-    ``merges.txt`` layout is also accepted.  A file path is read as a
+    ``tokenizer_config.json``); the legacy Qwen2/Dream and CTRL ``vocab.json`` +
+    ``merges.txt`` layouts are also accepted.  A file path is read as a
     serialized tokenizer graph.  A graph whose model type the lean engines do
     not implement is loaded with the serialized backend. BPE graphs with
     ordinary added tokens also use that backend for content tokenization.
@@ -1747,6 +1778,11 @@ def load(
         qwen_vocab = root / "vocab.json"
         qwen_merges = root / "merges.txt"
         legacy_qwen = qwen_vocab.is_file() and qwen_merges.is_file()
+    legacy_ctrl = (
+        _legacy_ctrl(checkpoint, config)
+        if is_directory and not graph_exists and not legacy_qwen
+        else None
+    )
     model_file = None
     for candidate in (
         "tokenizer.model",
@@ -1762,6 +1798,7 @@ def load(
     if (
         not graph_exists
         and not legacy_qwen
+        and legacy_ctrl is None
         and model_file is None
         and vocab_file is None
     ):
@@ -1809,6 +1846,9 @@ def load(
         backend = _load_serialized_content(graph, content)
         if wordpiece_extras:
             backend._register_special_tokens(wordpiece_extras)
+        normalizer = None
+    elif legacy_ctrl is not None:
+        backend = legacy_ctrl
         normalizer = None
     elif legacy_qwen:
         from .local_asset import load_qwen_bpe
