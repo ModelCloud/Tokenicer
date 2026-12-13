@@ -642,7 +642,7 @@ def _saved_precompiled(blob):
     return normalize
 
 
-def normalizer(node):
+def normalizer(node, *, duplicate_empty_prefix=True):
     if node is None:
         return str
     kind = node["type"]
@@ -684,7 +684,11 @@ def normalizer(node):
         replacement = node["content"]
         if literal == "":
             return lambda text: (
-                replacement * 2 + replacement.join(text) + replacement if text else text
+                replacement * (2 if duplicate_empty_prefix else 1)
+                + replacement.join(text)
+                + replacement
+                if text
+                else text
             )
         if isinstance(literal, str) and isinstance(replacement, str):
             literal.encode("utf-8")

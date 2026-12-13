@@ -885,8 +885,13 @@ class SavedGraph:
                         wordpiece._wordpieces_ids, native_wordpiece=native_wordpiece
                     )
         self.cache_pieces = not bool(model.get("dropout"))
-        self.normalize = normalizer(graph.get("normalizer"))
-        self.pre_tokenize = pretokenizer(graph.get("pre_tokenizer"))
+        pre_tokenizer = graph.get("pre_tokenizer")
+        # A standalone Replace can normalize the whole segment directly.
+        # Normalizer sequences and pre-tokenizers retain their slice behavior.
+        self.normalize = normalizer(
+            graph.get("normalizer"), duplicate_empty_prefix=pre_tokenizer is not None
+        )
+        self.pre_tokenize = pretokenizer(pre_tokenizer)
         self.decode_pieces = decoder(graph.get("decoder"))
         self.entries = [
             dict(entry, id=_id(entry["id"])) for entry in graph.get("added_tokens", ())

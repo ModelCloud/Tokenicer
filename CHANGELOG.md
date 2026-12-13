@@ -16,6 +16,7 @@
 - Preserve the reference mark sets for saved BERT normalization and `StripAccents`.
 - Normalize saved BERT ASCII inputs using bulk string cleanup and lowercasing.
 - Preserve adjacent saved added tokens and their offsets when `rstrip` consumes whitespace at the start of the next match.
+- Insert one replacement per boundary for a top-level saved empty-literal Replace without a pre-tokenizer.
 - Decode compact saved ByteLevel token lists without a separate Python validation pass when no special-token filtering is needed.
 - Use Unicode White_Space for saved regex escapes and run exact Qwen splits natively on Unicode text.
 - Run saved Qwen2.5 and Qwen3 spans through the native scanner on older system PCRE2 when their characters have the same letter and number categories as the saved graph.

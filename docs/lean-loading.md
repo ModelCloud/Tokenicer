@@ -261,7 +261,9 @@ current messages, configuration, and keyword arguments.
   Graphs that need pair-specific or unsupported merge rules use the saved
   interpreter.
   Versioned regex Replace and empty-literal Replace normalizers use the
-  serialized pipeline to preserve its match boundaries. Sparse saved
+  serialized pipeline to preserve match boundaries. A top-level empty-literal
+  Replace inserts one replacement at each boundary of nonempty input when
+  the graph has no pre-tokenizer. Sparse saved
   standalone Split graphs also use that pipeline when a lean encode
   encounters an unknown symbol, including older graphs with a saved
   ByteLevel decoder and no version field.
