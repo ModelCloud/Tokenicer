@@ -4,6 +4,7 @@
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from threading import Barrier, Event
 
 import pytest
@@ -102,6 +103,84 @@ def test_saved_unigram_keeps_double_precision_scores(tmp_path, byte_fallback):
     assert [actual.decode(ids) for ids in encoded] == [
         reference.decode(ids, skip_special_tokens=False) for ids in encoded
     ]
+
+
+@pytest.mark.parametrize("scheme", ["always", "first", "never"])
+def test_saved_unigram_metaspace_decode_matches_reference(tmp_path, scheme):
+    vocab = [
+        ("<unk>", -10),
+        ("▁hello", -1),
+        ("▁", -1),
+        ("", -1),
+        ("▁marked▁twice", -1),
+        ("inside▁mark", -1),
+        (" space", -1),
+        ("<0x61>", -1),
+    ]
+    reference = Tokenizer(models.Unigram(vocab, unk_id=0, byte_fallback=True))
+    reference.decoder = decoders.Metaspace(prepend_scheme=scheme)
+    reference.add_special_tokens([AddedToken("<special>", special=True)])
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+    if scheme != "never":
+        assert actual._backend._backend._metaspace_unigram_decoder is None
+    for skip in (True, False):
+        for ids in ([4, 1], [2, 1], [5, 1], [3, 1], [6, 1], [8, 1], [7, 0], []):
+            assert actual.decode(ids, skip_special_tokens=skip) == reference.decode(
+                ids, skip_special_tokens=skip
+            )
+
+
+@pytest.mark.parametrize("mode", ["always", "never", "fuse"])
+def test_saved_unigram_runs_simple_decoder_natively(tmp_path, mode):
+    vocab = [
+        ("<unk>", -10),
+        ("▁hello", -1),
+        ("▁", -1),
+        ("", -1),
+        (" space", -1),
+        ("<0x61>", -1),
+        ("🦊", -1),
+    ]
+    reference = Tokenizer(models.Unigram(vocab, unk_id=0, byte_fallback=True))
+    reference.decoder = (
+        decoders.Fuse() if mode == "fuse" else decoders.Metaspace(prepend_scheme=mode)
+    )
+    reference.add_special_tokens([AddedToken("<special>", special=True)])
+    reference.add_tokens([AddedToken("é")])
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+    if native(EngineConfig()) is not None:
+        saved = actual._backend._backend
+        assert (
+            saved._fused_unigram_decoder
+            if mode == "fuse"
+            else saved._metaspace_unigram_decoder
+        ) is not None
+    rows = ([7, 1, 6], [5, 0, 8], [1000, 1], [3, 1], [4, 1], [2, 1], [])
+    for skip in (False, True):
+        expected = [reference.decode(ids, skip_special_tokens=skip) for ids in rows]
+        with ThreadPoolExecutor(4) as pool:
+            decode = partial(actual.decode, skip_special_tokens=skip)
+            assert list(pool.map(decode, rows)) == expected
+        assert [
+            actual.decode(iter(ids), skip_special_tokens=skip) for ids in rows
+        ] == expected
+    with pytest.raises(OverflowError):
+        actual.decode([0x100000000])
+
+
+def test_saved_unigram_keeps_composed_byte_fallback_decoder(tmp_path):
+    vocab = [("<unk>", -10), ("<0xC3>", -1), ("<0xA9>", -1), ("<0xFF>", -1)]
+    reference = Tokenizer(models.Unigram(vocab, unk_id=0, byte_fallback=True))
+    reference.decoder = decoders.Sequence([decoders.ByteFallback(), decoders.Fuse()])
+    reference.save(str(tmp_path / "tokenizer.json"))
+    actual = load(tmp_path)
+    saved = actual._backend._backend
+    assert saved._fused_unigram_decoder is None
+    assert saved._metaspace_unigram_decoder is None
+    for row in ([1, 2], [1, 3, 2], [0, 1, 2, 0]):
+        assert actual.decode(row) == reference.decode(row, skip_special_tokens=False)
 
 
 def test_saved_unigram_preserves_surrogate_introduced_by_normalizer():

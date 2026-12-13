@@ -272,7 +272,12 @@ Unsupported normalizers, pre-tokenizers, or model types raise a descriptive
 
 Saved Unigram graphs use native segmentation for supported score tables. The
 segmenter uses double precision and the graph’s unknown-token and byte-fallback
-rules. Normalization, boundary processing, and decoding follow the saved graph.
+rules. Saved Fuse and compatible Metaspace decoders use existing native decode
+tables, including the Metaspace graphs in XGLM and BigBird-Pegasus. Metaspace
+`always` and `first` remove every marker in the first retained token. For tokens
+with interior or repeated first-token markers, the saved decoder applies that
+rule directly. Normalization, special-token filtering, and composed decoder
+stages continue to follow the saved graph.
 
 Standalone and checkpoint-local serialized BPE, WordPiece, Unigram, and
 WordLevel graphs use TokeNicer's local graph engine and share the same
