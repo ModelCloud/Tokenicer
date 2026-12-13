@@ -241,7 +241,7 @@ def test_saved_qwen_offsets_match_reference(tmp_path, exact, include_marks):
 
 
 @pytest.mark.parametrize("include_marks", [False, True])
-def test_saved_qwen_offsets_refuse_source_changes_and_unqualified_scanner(
+def test_saved_qwen_offsets_refuse_reordered_nfc_and_unqualified_scanner(
     tmp_path, monkeypatch, include_marks
 ):
     if native(EngineConfig()) is None:
@@ -252,10 +252,10 @@ def test_saved_qwen_offsets_refuse_source_changes_and_unqualified_scanner(
     path = tmp_path / "tokenizer.json"
     reference = _qwen_graph(path, exact=False, include_marks=include_marks)
     actual = load_serialized(path)
-    with pytest.raises(NotImplementedError, match="NFC changes"):
-        actual.encode_with_offsets(["ab"], ["e\u0301"], is_pretokenized=True)
-    with pytest.raises(NotImplementedError, match="NFC changes"):
-        actual.encode_with_offsets("A", "e\u0301")
+    with pytest.raises(NotImplementedError, match="NFC"):
+        actual.encode_with_offsets(["ab"], ["a\u0315\u0300"], is_pretokenized=True)
+    with pytest.raises(NotImplementedError, match="NFC"):
+        actual.encode_with_offsets("A", "\u0344")
     assert actual.encode_with_offsets("é").offsets == reference.encode("é").offsets
     monkeypatch.setattr(
         _saved_graph, "_qwen_unicode_span_qualifies", lambda *_args, **_kwargs: False
@@ -264,6 +264,30 @@ def test_saved_qwen_offsets_refuse_source_changes_and_unqualified_scanner(
         actual.encode_with_offsets("é")
     assert actual.encode_with_offsets(" A").offsets == reference.encode(" A").offsets
     assert actual.encode("e\u0301") == reference.encode("e\u0301").ids
+
+
+def test_saved_qwen_offsets_remap_nfc_contractions(tmp_path):
+    if native(EngineConfig()) is None:
+        pytest.skip("requires native BPE")
+    path = tmp_path / "tokenizer.json"
+    reference = _qwen_graph(path, exact=False)
+    reference.add_tokens([AddedToken("à", normalized=True, lstrip=True, rstrip=True)])
+    reference.save(str(path))
+    actual = load_serialized(path)
+    for text, pair, words in (
+        (" Cafe\u0301 noir é 🫧", None, False),
+        ("e\u0301 <mask> a\u0300  b", "K \u1100\u1161\u11a8", False),
+        (["", "e\u0301", "a\u0300 b"], ["\u1100\u1161", "K"], True),
+    ):
+        for specials in (False, True):
+            expected = reference.encode(
+                text, pair, is_pretokenized=words, add_special_tokens=specials
+            )
+            row = actual.encode_with_offsets(
+                text, pair, is_pretokenized=words, special_tokens=specials
+            )
+            for field in _METADATA_FIELDS:
+                assert getattr(row, field) == getattr(expected, field), field
 
 
 @pytest.mark.parametrize(

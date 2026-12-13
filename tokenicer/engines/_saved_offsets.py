@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import repeat
 
-from ._saved_text import SPACE
+from ._saved_text import SPACE, _nfc_source_offsets
 
 _CONTINUATION_BYTES = bytes(range(0x80, 0xC0))
 _TRIM_CHARS = SPACE + "Ġ"
@@ -53,18 +53,33 @@ def _rows(backend, align, raw_offsets, text):
     )
     piece_index = 0
     for raw, raw_id, raw_start in backend.raw_tokens.split(text):
+        origins = None
         if raw_id is None:
-            if normalize is not None and normalize(raw) != raw:
-                raise NotImplementedError(
-                    "Tokenicer: offsets are unavailable when NFC changes the input"
-                )
-            subparts = backend.normalized_tokens.split(raw)
+            normalized = normalize(raw) if normalize is not None else raw
+            if normalized != raw:
+                origins = _nfc_source_offsets(raw, normalized)
+                if origins is None:
+                    raise NotImplementedError(
+                        "Tokenicer: offsets are unavailable for this NFC alignment"
+                    )
+                origins = memoryview(origins)
+            subparts = backend.normalized_tokens.split(normalized)
         else:
             subparts = ((raw, raw_id, 0),)
         for part, token_id, part_start in subparts:
-            position = raw_start + part_start
+            part_origins = (
+                origins[part_start : part_start + len(part)]
+                if origins is not None
+                else None
+            )
+            position = raw_start if part_origins is not None else raw_start + part_start
             if token_id is not None:
-                yield token_id, part, position, position + len(part), piece_index
+                start, end = (
+                    (part_origins[0], part_origins[-1] + 1)
+                    if part_origins is not None
+                    else (0, len(part))
+                )
+                yield token_id, part, position + start, position + end, piece_index
                 piece_index += 1
             else:
                 non_ascii = check_ascii and not (source_is_ascii or part.isascii())
@@ -108,6 +123,8 @@ def _rows(backend, align, raw_offsets, text):
                         )
                         byte_cursor = end
                         start, end = char_start, char_cursor
+                    if part_origins is not None:
+                        start, end = part_origins[start], part_origins[end - 1] + 1
                     piece_index = first_piece + split + 1
                     yield (
                         number,
