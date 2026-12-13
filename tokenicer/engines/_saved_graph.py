@@ -13,7 +13,7 @@ from heapq import heappop, heappush
 
 import pcre
 
-from ._saved_text import SPACE, decoder, normalizer, pretokenizer
+from ._saved_text import BYTE_DECODER, SPACE, decoder, normalizer, pretokenizer
 from .wordpiece import WordPieceProcessor
 
 _PIECE_CACHE_LIMIT = 4096
@@ -245,6 +245,54 @@ class _BPE:
         return merged_ids
 
 
+def _native_qwen_bpe(graph, model, bpe):
+    # Keep saved normalization and added-token matching. Only replace the
+    # content stage for the exact Qwen split and byte-alphabet pipeline.
+    from ..lean import _flatten_bpe_vocabulary, _pre_tokenizer_stages
+    from ..local_asset import _QWEN_PRETOKENIZE
+    from ._jit import native
+    from .config import EngineConfig
+    from .tiktoken import _pack_vocabulary
+
+    if bpe.unk is not None or any((bpe.byte_fallback, bpe.dropout, bpe.prefix, bpe.suffix)):
+        return None
+    stages = _pre_tokenizer_stages(graph.get("pre_tokenizer"))
+    if len(stages) != 2:
+        return None
+    split, bytelevel = stages
+    # Qwen4 includes combining marks in letter spans. Saved pre-tokenization
+    # handles those spans and ignore_merges before the native BPE step.
+    qwen4_pattern = _QWEN_PRETOKENIZE.replace(
+        r"\p{L}+", r"[\p{L}\p{M}]+"
+    ).replace(r"[^\s\p{L}\p{N}]", r"[^\s\p{L}\p{M}\p{N}]")
+    split_pattern = (split.get("pattern") or {}).get("Regex")
+    if (
+        split.get("type") != "Split"
+        or split_pattern not in (_QWEN_PRETOKENIZE, qwen4_pattern)
+        or split.get("behavior") != "Isolated"
+        or split.get("invert", False)
+        or bytelevel.get("type") != "ByteLevel"
+        or bytelevel.get("add_prefix_space", True)
+        or bytelevel.get("use_regex", True)
+        or not BYTE_DECODER.keys() <= bpe.vocab.keys()
+    ):
+        return None
+    backend = native(EngineConfig())
+    if backend is None:
+        return None
+    tables = _flatten_bpe_vocabulary(bpe.vocab, model.get("merges", ()))
+    if tables is None:
+        return None
+    ranks, token_ids = tables
+    pattern = _QWEN_PRETOKENIZE.replace(r"\s", r"\p{White_Space}").replace(
+        r"\S", r"\P{White_Space}"
+    )
+    try:
+        return backend.Encoder(pattern, *_pack_vocabulary(ranks, token_ids))
+    except (ValueError, OverflowError):
+        return None
+
+
 class _PieceTrie:
     def __init__(self, entries):
         self.root = {}
@@ -413,6 +461,8 @@ class SavedGraph:
                 kind = "WordLevel"
         if kind not in ("BPE", "WordPiece", "WordLevel", "Unigram"):
             raise ValueError(f"Tokenicer: unsupported saved model type {kind!r}")
+        self._native_bpe = None
+        self._bpe_ignore_merges = False
         if kind == "Unigram":
             self.vocab = {entry[0]: index for index, entry in enumerate(model["vocab"])}
             self.encode_piece = _SavedUnigram(model, self.vocab)
@@ -421,7 +471,12 @@ class SavedGraph:
                 piece: _id(token_id) for piece, token_id in model["vocab"].items()
             }
             if kind == "BPE":
-                self.encode_piece = _BPE(model, self.vocab)
+                bpe = _BPE(model, self.vocab)
+                self._bpe_ignore_merges = bpe.ignore_merges
+                self._native_bpe = _native_qwen_bpe(graph, model, bpe)
+                self.encode_piece = (
+                    bpe if self._native_bpe is None else self._encode_native_byte_piece
+                )
             elif kind == "WordLevel":
                 self.encode_piece = self._wordlevel(model.get("unk_token", "<unk>"))
             elif kind == "WordPiece":
@@ -492,16 +547,25 @@ class SavedGraph:
 
     def _compile_added_tokens(self):
         self.added_ids = {entry["content"]: entry["id"] for entry in self.entries}
-        self.id_to_piece = {value: piece for piece, value in self.vocab.items()}
-        self.id_to_piece.update(
-            (
-                entry["id"],
+        model_pieces = {value: piece for piece, value in self.vocab.items()}
+        added_pieces = {
+            entry["id"]: (
                 self.normalize(entry["content"])
                 if entry.get("normalized")
-                else entry["content"],
+                else entry["content"]
             )
             for entry in self.entries
+        }
+        self._native_decode = (
+            self._native_bpe is not None
+            and (self.graph.get("decoder") or {}).get("type") == "ByteLevel"
+            and all(
+                number not in model_pieces or model_pieces[number] == piece
+                for number, piece in added_pieces.items()
+            )
         )
+        self.id_to_piece = model_pieces
+        self.id_to_piece.update(added_pieces)
         special = {
             entry["content"] for entry in self.entries if entry.get("special", False)
         }
@@ -539,6 +603,12 @@ class SavedGraph:
             else 0
         )
 
+    def _encode_native_byte_piece(self, piece):
+        if self._bpe_ignore_merges and (token_id := self.vocab.get(piece)) is not None:
+            return [token_id]
+        raw = bytes(BYTE_DECODER[char] for char in piece)
+        return self._native_bpe.encode_single_piece(raw)
+
     def _content(self, text):
         if not isinstance(text, str):
             raise TypeError("Tokenicer: text must be a string")
@@ -557,6 +627,12 @@ class SavedGraph:
             for part, token_id in self.normalized_tokens.split(self.normalize(raw)):
                 if token_id is not None:
                     ids.append(token_id)
+                elif (
+                    self._native_bpe is not None
+                    and not self._bpe_ignore_merges
+                    and part.isascii()
+                ):
+                    ids.extend(self._native_bpe.encode_ordinary(part))
                 else:
                     for piece in self.pre_tokenize(part, first):
                         if not piece:
@@ -609,6 +685,18 @@ class SavedGraph:
         return EncodingRow(ids)
 
     def decode(self, ids: Iterable[int], *, skip_special_tokens):
+        if self._native_decode and type(ids) in (list, tuple):
+            # Validate and skip specials exactly once before attempting the
+            # native decode. Added and absent IDs still use saved graph rules.
+            ids = [
+                number for number in map(_id, ids)
+                if not skip_special_tokens or number not in self.special_ids
+            ]
+            skip_special_tokens = False
+            try:
+                return self._native_bpe.decode_str(ids)
+            except KeyError:
+                pass
         tokens = []
         for value in ids:
             index = _id(value)
