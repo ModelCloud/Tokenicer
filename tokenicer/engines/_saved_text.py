@@ -20,8 +20,9 @@ import pcre
 from ._kernels import _Normalizer
 from ._saved_unicode9 import (
     ASSIGNED,
+    BERT_NONSPACING,
     CONTROL,
-    NONSPACING,
+    MARK,
     PUNCTUATION,
     SCRIPT_STARTS,
     SCRIPT_VALUES,
@@ -548,14 +549,25 @@ def _normalize_unicode(form, text):
     return "".join(output)
 
 
-def _remove_accents(text):
-    return "".join(char for char in text if not _in_ranges(NONSPACING, char))
+def _remove_marks(marks, text):
+    if text.isascii():
+        return text
+    return "".join(char for char in text if not _in_ranges(marks, char))
+
+
+_BERT_ASCII_CLEAN = dict.fromkeys((*range(32), 127))
+_BERT_ASCII_CLEAN.update(dict.fromkeys(map(ord, "\t\n\r"), ord(" ")))
 
 
 def _bert(node, text):
     lower = node.get("lowercase", True)
+    clean = node.get("clean_text", True)
+    if text.isascii():
+        if clean:
+            text = text.translate(_BERT_ASCII_CLEAN)
+        return text.lower() if lower else text
     strip = node.get("strip_accents")
-    if node.get("clean_text", True):
+    if clean:
         text = "".join(
             " " if char in SPACE else char
             for char in text
@@ -564,7 +576,7 @@ def _bert(node, text):
     if node.get("handle_chinese_chars", True):
         text = _tokenize_chinese_chars(text)
     if lower if strip is None else strip:
-        text = _remove_accents(_normalize_unicode("NFD", text))
+        text = _remove_marks(BERT_NONSPACING, _normalize_unicode("NFD", text))
     if lower:
         text = "".join(character.lower() for character in text)
     return text
@@ -648,9 +660,7 @@ def normalizer(node):
     if kind == "Lowercase":
         return lambda text: "".join(character.lower() for character in text)
     if kind == "StripAccents":
-        return lambda text: "".join(
-            char for char in text if unicodedata.category(char) != "Mn"
-        )
+        return partial(_remove_marks, MARK)
     if kind == "Nmt":
         return lambda text: text.translate(_NMT_REPLACEMENTS)
     if kind == "BertNormalizer":

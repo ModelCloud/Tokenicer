@@ -12,6 +12,8 @@
 - Skip the Unicode 9 assigned-range scan for already-NFC text in saved graphs.
 - Match Unicode word boundaries for saved `single_word` added tokens, including superscript numbers and enclosed letters.
 - Match saved `Whitespace` and `WhitespaceSplit` Unicode properties on bundled and older system PCRE2.
+- Preserve the reference mark sets for saved BERT normalization and `StripAccents`.
+- Normalize saved BERT ASCII inputs using bulk string cleanup and lowercasing.
 - Preserve adjacent saved added tokens and their offsets when `rstrip` consumes whitespace at the start of the next match.
 - Decode compact saved ByteLevel token lists without a separate Python validation pass when no special-token filtering is needed.
 - Use Unicode White_Space for saved regex escapes and run exact Qwen splits natively on Unicode text.

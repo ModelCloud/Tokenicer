@@ -102,6 +102,58 @@ def test_saved_split_preserves_order_for_large_literal_alternation(tmp_path):
         assert list(pool.map(tokenizer.encode, rows * 10)) == expected * 10
 
 
+@pytest.mark.parametrize(
+    "accent_normalizer",
+    [
+        normalizers.BertNormalizer(
+            clean_text=False,
+            handle_chinese_chars=False,
+            strip_accents=True,
+            lowercase=False,
+        ),
+        normalizers.StripAccents(),
+    ],
+)
+def test_saved_accent_normalizers_keep_reference_mark_boundaries(
+    tmp_path, accent_normalizer
+):
+    texts = ("a\u0301b", "a\u093eb", "a\u0488b", "a\U0001e013b", "a\U0001e4ecb", "é")
+    normalized = [accent_normalizer.normalize_str(text) for text in texts]
+    vocab = {
+        piece: index
+        for index, piece in enumerate(dict.fromkeys(("[UNK]", *normalized)))
+    }
+    reference = Tokenizer(models.WordLevel(vocab, "[UNK]"))
+    reference.normalizer = accent_normalizer
+    path = tmp_path / "tokenizer.json"
+    reference.save(str(path))
+    actual = load_serialized(path)
+    for text in texts:
+        assert actual.encode(text) == reference.encode(text).ids
+
+
+@pytest.mark.parametrize("clean", [False, True])
+@pytest.mark.parametrize("lower", [False, True])
+@pytest.mark.parametrize("strip", [None, False, True])
+@pytest.mark.parametrize("chinese", [False, True])
+def test_saved_bert_normalizer_matches_reference_for_ascii(
+    clean, lower, strip, chinese
+):
+    from tokenicer.engines._saved_text import normalizer
+
+    node = {
+        "clean_text": clean,
+        "lowercase": lower,
+        "strip_accents": strip,
+        "handle_chinese_chars": chinese,
+    }
+    reference = normalizers.BertNormalizer(**node)
+    actual = normalizer({"type": "BertNormalizer", **node})
+    text = "".join(map(chr, range(128)))
+    for case in ("", text, text[::-1], text * 64):
+        assert actual(case) == reference.normalize_str(case)
+
+
 def test_saved_precompiled_normalizer_matches_grapheme_prefix_rules(tmp_path):
     from test_sentencepiece_native import darts
 
