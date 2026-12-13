@@ -467,9 +467,11 @@ class _UnicodeContent:
 
 def _needs_saved_unicode(graph, backend):
     if getattr(backend, "_lean_splits", False):
-        # A synthesized multi-stage pattern already applies the saved Unicode
-        # classes and the White_Space translation, so the native engine owns it.
-        return False
+        from .engines._saved_text import _host_has_saved_categories
+
+        # The compact native pattern uses the host's Unicode categories.
+        # Older PCRE2 builds need the saved stages' explicit category tables.
+        return not _host_has_saved_categories()
     if isinstance(backend, WordPieceProcessor):
         return True
     if not isinstance(backend, Encoding):

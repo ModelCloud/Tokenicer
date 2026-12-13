@@ -390,14 +390,21 @@ def test_saved_sequence_splits_fold_into_native_pattern(
 ):
     """DeepSeek V4 style: digit/CJK/GPT splits plus ByteLevel, non-special added token."""
     from tokenicer import lean
+    from tokenicer.engines import _saved_text
 
     if portable_pattern:
         monkeypatch.setattr(lean, "_pcre2_supports_class_intersection", lambda: False)
+        monkeypatch.setattr(_saved_text, "_host_has_saved_categories", lambda: False)
     alphabet = lean._bytes_to_unicode()
     vocab = {char: byte for byte, char in alphabet.items()}
     zwj = "".join(alphabet[byte] for byte in "\u200d".encode())
     merges = [
-        ("a", "b"), (".", "a"), (zwj[0], zwj[1]), (zwj[:2], zwj[2]), (zwj, zwj)
+        ("a", "b"),
+        (".", "a"),
+        (zwj[0], zwj[1]),
+        (zwj[:2], zwj[2]),
+        (zwj, zwj),
+        (alphabet[ord(" ")], alphabet[0xF0]),
     ]
     for left, right in merges:
         vocab[left + right] = len(vocab)
@@ -424,6 +431,7 @@ def test_saved_sequence_splits_fold_into_native_pattern(
     assert type(tokenizer._backend).__name__ == "Encoding"
     if portable_pattern:
         assert "(?[[" not in tokenizer._backend._pat_str
+        assert tokenizer._unicode_content is not None
     texts = [
         "",
         "abc中文def",
@@ -431,6 +439,8 @@ def test_saved_sequence_splits_fold_into_native_pattern(
         "a\u180e中文\u00a0ab",
         "?・.a",
         "\u200d\u200de",
+        " \U00011f04",
+        "  \U00011f50",
         "12345",
         "  -",
         "\t\t-",

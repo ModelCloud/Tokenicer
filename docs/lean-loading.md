@@ -159,6 +159,8 @@ current messages, configuration, and keyword arguments.
   DeepSeek V4-style isolated split sequences use a single native BPE pattern
   that preserves numeric, CJK, and unmatched spans. When the linked PCRE2 lacks
   extended classes, the pattern expresses those boundaries with lookaheads.
+  If PCRE2 uses different Unicode categories, non-ASCII input uses the saved
+  stages with their explicit Unicode tables and native BPE for eligible pieces.
   Other sequences apply their saved split stages in order.
   The loader verifies that its byte-rank representation preserves the exact
   declared merge pairs. Graphs that need pair-specific ranks use the
