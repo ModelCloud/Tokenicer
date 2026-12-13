@@ -52,6 +52,8 @@ _GPT2_PATTERN = (
 )
 _DEEPSEEK_DIGITS = r"\p{N}{1,3}"
 _DEEPSEEK_CJK = "一-龥぀-ゟ゠-ヿ"
+# Unassigned Unicode 16 code points within the checkpoint's CJK ranges.
+_DEEPSEEK_CJK_GAP = "\u3040\u3097\u3098"
 _DEEPSEEK_PUNCT_WORD = r"""[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+"""
 _DEEPSEEK_SPLITS = (
     _DEEPSEEK_DIGITS,
@@ -222,7 +224,7 @@ def _deepseek_split_pattern(extended: bool, host_categories: bool) -> str | None
         "letters": r"[\p{L}\p{M}]",
         "punctuation": r"[\p{P}\p{S}]",
         "prefix": r"[^\r\n\p{L}\p{P}\p{S}\p{N}]",
-        "gap": r"[^\p{White_Space}\p{L}\p{M}\p{P}\p{S}\p{N}]",
+        "gap": rf"[^\p{{White_Space}}\p{{L}}\p{{M}}\p{{P}}\p{{S}}\p{{N}}{_DEEPSEEK_CJK}]+",
         "number": r"[\p{N}]",
     }
     definitions = ""
@@ -248,10 +250,11 @@ def _deepseek_split_pattern(extended: bool, host_categories: bool) -> str | None
         letters = within_span(classes["letters"], cjk)
         punctuation = within_span(classes["punctuation"], cjk)
         prefix = within_span(classes["prefix"], cjk)
-        gap = within_span(classes["gap"], cjk)
         words = rf"{prefix}?{letters}+"
-        # The last unmatched character may start a word via its optional prefix.
-        unmatched = rf"(?:{gap}(?!{letters}))+"
+        # Match the gap as a class run so long inputs stay within PCRE2's match
+        # budget. Backtrack one character if a word can consume it as a prefix.
+        gap = rf"[{_DEEPSEEK_CJK_GAP}]+" if cjk else classes["gap"]
+        unmatched = rf"{gap}(?!{letters})"
         if cjk:
             # The third stage also splits punctuation within isolated CJK runs.
             return words, rf"{punctuation}+", unmatched

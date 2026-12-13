@@ -454,6 +454,10 @@ def test_saved_sequence_splits_fold_into_native_pattern(
     if portable_pattern and not pattern_too_large:
         assert "(?[[" not in tokenizer._backend._pat_str
         assert "(?(DEFINE)" in tokenizer._backend._pat_str
+        interpreted = lean.pcre.compile("(*NO_JIT)" + tokenizer._backend._pat_str)
+        for gap, letter in (("\x00", "a"), ("\u3040", "あ")):
+            text = gap * 2_000_000 + letter
+            assert interpreted.match(text).end() == len(text) - 2
     texts = [
         "",
         "abc中文def",
