@@ -1347,7 +1347,7 @@ def test_saved_byte_fallback_build_packs_pieces_in_one_pass():
     descriptor = json.loads(decoder.__getstate__())
     pieces = Vocabulary({0: "▁café", 1: "<0xC3>", 2: "<0xA9>"})
     decoder, strip = _native_byte_fallback_decoder(pieces, descriptor)
-    assert decoder._try_decode_compact_strict([0, 1, 2]) == " caféé"
+    assert decoder.decode_str([0, 1, 2], "strict") == " caféé"
     assert not strip
     assert traversals == ["items"]
 
