@@ -18,6 +18,7 @@ import pcre
 
 from ._saved_text import (
     BYTE_DECODER,
+    BYTE_PATTERN,
     SPACE,
     _host_has_saved_categories,
     _saved_regex_pattern,
@@ -280,6 +281,7 @@ def _native_bytelevel_bpe(graph, model, bpe):
     if tables is None:
         return None, None
 
+    bytelevel = stages[-1]
     # These Qwen splits cover the subject and need no Python gap handling.
     # Use the same Unicode category tables as saved pre-tokenization.
     split_pattern = _qwen_bytelevel_split(stages)
@@ -301,8 +303,40 @@ def _native_bytelevel_bpe(graph, model, bpe):
                 r"\S", r"\P{White_Space}"
             )
             scan = "ascii"
+    elif (
+        not bpe.ignore_merges
+        and bytelevel.get("add_prefix_space") is False
+        and bytelevel.get("use_regex", True) is True
+    ):
+        if len(stages) == 1:
+            scan = "bytelevel"
+            pattern = _saved_regex_pattern(BYTE_PATTERN)
+        elif len(stages) == 2 and stages[0] == {
+            "type": "Digits",
+            "individual_digits": True,
+        }:
+            scan = "bytelevel"
+            # The Digits stage isolates numbers before ByteLevel. A number
+            # cannot absorb a space, and whitespace immediately before it is
+            # trailing whitespace in the preceding fragment.
+            pattern = _saved_regex_pattern(
+                BYTE_PATTERN.replace(r" ?\p{N}+", r"\p{N}").replace(
+                    r"(?!\S)", r"(?!(?!\p{N})\S)"
+                )
+            )
     try:
-        return backend.Encoder(pattern, *_pack_vocabulary(*tables)), scan
+        packed = _pack_vocabulary(*tables)
+    except OverflowError:
+        return None, None
+    try:
+        return backend.Encoder(pattern, *packed), scan
+    except (ValueError, OverflowError):
+        if scan != "bytelevel":
+            return None, None
+    try:
+        # A host regex limit can reject expanded Unicode category ranges
+        # without affecting the native encoder's per-piece capability.
+        return backend.Encoder(r"(?!)", *packed), None
     except (ValueError, OverflowError):
         return None, None
 
@@ -711,6 +745,20 @@ class SavedGraph:
             raw = raw.translate(None, self._missing_bytes)
         return self._native_bpe.encode_single_piece(raw)
 
+    def _can_encode_native_span(self, text):
+        if self._native_scan == "ascii":
+            return text.isascii()
+        if self._native_scan == "unicode":
+            return True
+        if self._native_scan != "bytelevel":
+            return False
+        if not self._missing_bytes:
+            return True
+        # Absent bytes are removed after splitting, so they cannot be
+        # removed from the subject passed to native pre-tokenization.
+        raw = str.encode(text)
+        return len(raw.translate(None, self._missing_bytes)) == len(raw)
+
     def _content(self, text):
         if not isinstance(text, str):
             raise TypeError("Tokenicer: text must be a string")
@@ -729,9 +777,7 @@ class SavedGraph:
             for part, token_id in self.normalized_tokens.split(self.normalize(raw)):
                 if token_id is not None:
                     ids.append(token_id)
-                elif self._native_scan == "unicode" or (
-                    self._native_scan == "ascii" and part.isascii()
-                ):
+                elif self._can_encode_native_span(part):
                     ids.extend(self._native_bpe.encode_ordinary(part))
                 elif self._wordpiece_batch is not None:
                     ids.extend(self._wordpiece_batch(self.pre_tokenize(part, first)))

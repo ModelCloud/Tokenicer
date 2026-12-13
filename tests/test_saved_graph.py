@@ -324,27 +324,50 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
         tokenizer.decode([3, -1], skip_special_tokens=False)
 
 
-def test_saved_bytelevel_bpe_runs_native_after_digits_split(tmp_path):
+@pytest.mark.parametrize("digits", [False, True])
+def test_saved_bytelevel_bpe_runs_native_after_pretokenization(tmp_path, digits):
     vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
-    vocab.update({"ab": 256, "12": 257})
-    reference = Tokenizer(models.BPE(vocab, [("a", "b"), ("1", "2")]))
-    reference.pre_tokenizer = pre_tokenizers.Sequence(
-        [
-            pre_tokenizers.Digits(individual_digits=True),
-            pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=True),
-        ]
+    alphabet = _bytes_to_unicode()
+    del vocab[alphabet[0]]
+    space, tab = alphabet[32], alphabet[9]
+    vocab.update({"ab": 256, "12": 257, space + "1": 258, tab + space: 259})
+    reference = Tokenizer(
+        models.BPE(vocab, [("a", "b"), ("1", "2"), (space, "1"), (tab, space)])
+    )
+    bytelevel = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=True)
+    reference.pre_tokenizer = (
+        pre_tokenizers.Sequence(
+            [pre_tokenizers.Digits(individual_digits=True), bytelevel]
+        )
+        if digits
+        else bytelevel
     )
     reference.decoder = decoders.ByteLevel()
     reference.save(str(tmp_path / "tokenizer.json"))
 
-    actual = load(tmp_path)
-    if native(EngineConfig()) is not None:
-        assert actual._backend._backend._native_bpe is not None
-    for text in ("ab12", "ab\t中文😀12", "12 ab12 123\n"):
+    actual = load_serialized(
+        tmp_path / "tokenizer.json",
+        require_native_pretokenization=native(EngineConfig()) is not None,
+    )
+    backend = actual._backend
+    fallback_parts = []
+    pretokenize = backend.pre_tokenize
+
+    def track_fallback(text, first):
+        fallback_parts.append(text)
+        return pretokenize(text, first)
+
+    backend.pre_tokenize = track_fallback
+    texts = ("ab12", "ab\t中文😀12", "12 ab12 123\n", "a\t 1", "a\t Ⅵ", "a\x00b")
+    for text in texts:
         ids = reference.encode(text, add_special_tokens=False).ids
-        assert 257 not in ids
+        if digits:
+            assert 257 not in ids
         assert actual.encode(text, special_tokens=False) == ids
         assert actual.decode(ids) == reference.decode(ids, skip_special_tokens=False)
+    if native(EngineConfig()) is not None:
+        assert backend._native_bpe is not None
+        assert fallback_parts == ["a\x00b"]
 
 
 def test_saved_bytelevel_bpe_merges_across_dropped_symbols(tmp_path):
@@ -360,6 +383,11 @@ def test_saved_bytelevel_bpe_merges_across_dropped_symbols(tmp_path):
         assert actual._backend._backend._native_bpe is not None
     for text in ("axb", "a😀b", "x"):
         assert actual.encode(text) == reference.encode(text).ids
+    with pytest.raises(NotImplementedError, match="native pre-tokenization"):
+        load_serialized(
+            tmp_path / "tokenizer.json",
+            require_native_pretokenization=True,
+        )
 
 
 def test_serialized_native_bpe_requirement_rejects_wordlevel(tmp_path):
