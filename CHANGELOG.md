@@ -4,6 +4,7 @@
 
 - Preserve published Kimi BPE splits on system PCRE2 builds with different Unicode categories.
 - Add ABI v11 guarded BPE encoder creation with two regex patterns and one shared vocabulary table. The existing ABI prefix is unchanged.
+- Load saved graphs whose ordered literal Split alternatives exceed PCRE2's pattern-size limit, including exported Persimmon fast tokenizers.
 - Match Unicode White_Space and the Han script in the published Kimi rank-file pattern.
 - Filter saved ByteLevel, Fuse, and ByteFallback special IDs during compact native decode without copying the vocabulary. ABI v10 exposes the same optional skip bitset to C consumers.
 - Add ABI v9 ordinary BPE encoding with native Unicode character offsets. The existing ABI prefix is unchanged.

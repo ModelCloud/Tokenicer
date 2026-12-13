@@ -63,6 +63,45 @@ def test_saved_whitespace_pre_tokenizers_match_unicode_properties(
         assert actual.encode(text) == reference.encode(text).ids
 
 
+def test_saved_split_preserves_order_for_large_literal_alternation(tmp_path):
+    ordinary = [
+        "[UNK]",
+        "a",
+        "ab",
+        "b",
+        "ba",
+        "X",
+        "東京",
+        "東京駅",
+        "|tag|",
+        "A+B",
+        "word",
+    ]
+    branches = [r"a", r"ab", r"ba", r"東京", r"東京駅", r"\|tag\|", r"A\+B"]
+    branches.extend(f"unused{index:06d}" for index in range(24000))
+    vocab = {piece: index for index, piece in enumerate(ordinary + ["unused023999"])}
+    reference = Tokenizer(models.WordLevel(vocab, "[UNK]"))
+    reference.pre_tokenizer = pre_tokenizers.Split(
+        Regex("|".join(branches)), behavior="isolated"
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    rows = [
+        "abX",
+        "baab",
+        "東京駅",
+        "X|tag|A+B",
+        "unused023999",
+        "word",
+        "",
+    ]
+    expected = [reference.encode(row).ids for row in rows]
+    assert expected[:4] == [[1, 0], [4, 1, 3], [6, 0], [5, 8, 9]]
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(tokenizer.encode, rows * 10)) == expected * 10
+
+
 def test_saved_precompiled_normalizer_matches_grapheme_prefix_rules(tmp_path):
     from test_sentencepiece_native import darts
 
