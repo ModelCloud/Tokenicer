@@ -305,6 +305,12 @@ with interior or repeated first-token markers, the saved decoder applies that
 rule directly. Normalization, special-token filtering, and composed decoder
 stages continue to follow the saved graph.
 
+A saved `BPEDecoder` can reconstruct IDs through the native decoder when
+every effective token spelling is nonempty and NUL-free and each end marker
+occurs only once at the end of its token. Unknown and skipped special IDs are
+removed before applying the final-marker rule. The last retained token drops
+its marker while earlier markers produce spaces.
+
 A saved decoder that replaces `▁` with an ASCII space, applies ByteFallback,
 and fuses the results uses a native token table for valid UTF-8. The native
 path also supports a final stage that removes one leading ASCII space.
