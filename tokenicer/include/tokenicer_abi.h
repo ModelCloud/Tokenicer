@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 12
+#define TOKENICER_ABI_VERSION 13
 #define TOKENICER_UNICODE_GUARD_BYTES (0x110000u / 8u)
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
@@ -434,6 +434,16 @@ typedef struct {
     int (*saved_unigram_encode_merged_next)(
         const tokenicer_saved_unigram *model, const uint8_t *text, size_t length,
         uint8_t delimiter, tokenicer_buffer *out);
+    /*
+     * ABI v13: check the byte boundary of each declared rank merge using
+     * leftmost rank replay. Splits are parallel to merge-ranked vocabulary
+     * rows, omitting exact-only rows, and zero for single-byte rows.
+     * Ranked pieces may be up to 256 bytes. The caller owns the immutable
+     * splits during the call. Returns 1 for a match, 0 for a conflicting
+     * merge, and -1 for invalid input.
+     */
+    int (*validate_bpe_splits)(const tokenicer_encoder *encoder,
+                               const uint8_t *splits, size_t count);
 } TokenicerApi;
 
 #ifdef __cplusplus

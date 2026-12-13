@@ -702,6 +702,12 @@ static tokenicer_encoder *tc_abi_create_guarded(
     return encoder;
 }
 
+static int tc_abi_validate_bpe_splits(const tokenicer_encoder *encoder,
+                                      const uint8_t *splits, size_t count) {
+    return tc_encoder_validate_bpe_splits((const tc_encoder *)encoder,
+                                          splits, count);
+}
+
 /*
  * The table is immutable and lives for the lifetime of the shared object.
  * Keeping it out of the module state means a consumer can cache the pointer
@@ -740,6 +746,7 @@ static const TokenicerApi tc_abi = {
     tc_abi_decode_filtered,
     tc_abi_create_guarded,
     tc_abi_saved_unigram_encode_merged_next,
+    tc_abi_validate_bpe_splits,
 };
 
 const TokenicerApi *tc_abi_table(void) {

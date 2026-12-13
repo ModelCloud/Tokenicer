@@ -1009,7 +1009,7 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
@@ -1025,7 +1025,8 @@ _PROBE = textwrap.dedent(
             api->create_exact != NULL, api->encode_aligned != NULL,
             api->alignment_free != NULL, api->encode_aligned_chars != NULL,
             api->decode_filtered != NULL, api->create_guarded != NULL,
-            api->saved_unigram_encode_merged_next != NULL);
+            api->saved_unigram_encode_merged_next != NULL,
+            api->validate_bpe_splits != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -1199,7 +1200,40 @@ _PROBE = textwrap.dedent(
         return PyBool_FromLong(ok);
     }
 
+    static PyObject *probe_validate_bpe_splits(PyObject *self, PyObject *capsule) {
+        const uint8_t blob[] = {'a', 'a', 'a', 'a', 'a', 'a', 'b'};
+        const uint32_t offsets[] = {0, 1, 3, 6, 7};
+        const uint32_t ranks[] = {0, 2, 1, 0};
+        const uint32_t ids[] = {0, 1, 2, 3};
+        const uint8_t leftmost[] = {0, 1, 2};
+        const uint8_t rightmost[] = {0, 1, 1};
+        const uint8_t bad[] = {0, 1, 3};
+        const TokenicerApi *api = get_api(capsule);
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        tokenicer_encoder *encoder = api->create_exact(
+            ".", 1, blob, sizeof(blob), offsets, 4, ranks, ids, 3, NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "split validation encoder creation failed");
+            return NULL;
+        }
+        int ok;
+        Py_BEGIN_ALLOW_THREADS
+        ok = api->validate_bpe_splits(encoder, leftmost, 3) == 1 &&
+             api->validate_bpe_splits(encoder, rightmost, 3) == 0 &&
+             api->validate_bpe_splits(encoder, bad, 3) == -1 &&
+             api->validate_bpe_splits(encoder, leftmost, 2) == -1 &&
+             api->validate_bpe_splits(encoder, NULL, 3) == -1 &&
+             api->validate_bpe_splits(NULL, leftmost, 3) == -1;
+        Py_END_ALLOW_THREADS
+        api->destroy(encoder);
+        return PyBool_FromLong(ok);
+    }
+
     static PyMethodDef methods[] = {
+        {"validate_bpe_splits", probe_validate_bpe_splits, METH_O, "Check declared BPE splits."},
         {"guarded_bpe", probe_guarded_bpe, METH_O, "Select an alternate regex by Unicode scalar."},
         {"wordpiece", probe_wordpiece, METH_O, "segment a WordPiece word"},
         {"decode_copy_width", probe_decode_copy_width, METH_O, "Decode with bounded output."},
@@ -1641,9 +1675,13 @@ def test_abi_saved_unigram_preserves_score_precision(probe):
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 12
-    assert len(present) == 31
+    assert version == native(EngineConfig()).abi_version() == 13
+    assert len(present) == 32
     assert all(present), present
+
+
+def test_abi_validates_bpe_splits_and_argument_bounds(probe):
+    assert probe.validate_bpe_splits(tokenicer.abi())
 
 
 def test_abi_selects_guarded_regex_for_encoding_and_alignment(probe):

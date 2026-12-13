@@ -364,8 +364,16 @@ def _native_bytelevel_bpe(graph, model, vocab):
     backend = native(EngineConfig())
     if backend is None:
         return None, None
+    native_splits = (
+        bytearray()
+        if "" not in vocab and hasattr(backend.Encoder, "_validate_bpe_splits")
+        else None
+    )
     tables = _flatten_bpe_vocabulary(
-        vocab, model.get("merges", ()), validate_saved_merges=True
+        vocab,
+        model.get("merges", ()),
+        validate_saved_merges=True,
+        native_splits=native_splits,
     )
     if tables is None:
         return None, None
@@ -437,16 +445,22 @@ def _native_bytelevel_bpe(graph, model, vocab):
     except OverflowError:
         return None, None
     try:
-        return backend.Encoder(pattern, *packed), scan
+        encoder = backend.Encoder(pattern, *packed)
     except (ValueError, OverflowError):
         if scan != "bytelevel" and not (native_scan and ignore_merges):
             return None, None
-    try:
-        # A host regex limit can reject expanded Unicode category ranges
-        # without affecting the native encoder's per-piece capability.
-        return backend.Encoder(r"(?!)", *packed), None
-    except (ValueError, OverflowError):
+        try:
+            # A host regex limit can reject expanded Unicode category ranges
+            # without affecting the native encoder's per-piece capability.
+            encoder = backend.Encoder(r"(?!)", *packed)
+        except (ValueError, OverflowError):
+            return None, None
+        scan = None
+    if native_splits is not None and not encoder._validate_bpe_splits(
+        bytes(native_splits)
+    ):
         return None, None
+    return encoder, scan
 
 
 def _native_bytelevel_decoder(pieces):

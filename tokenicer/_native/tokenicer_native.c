@@ -1601,7 +1601,28 @@ done:
 }
 #endif
 
+static PyObject *TcEncoder_validate_bpe_splits(TcEncoderObject *self,
+                                               PyObject *splits) {
+    if (!PyBytes_Check(splits)) {
+        PyErr_SetString(PyExc_TypeError, "BPE splits must be immutable bytes");
+        return NULL;
+    }
+    const uint8_t *data = (const uint8_t *)PyBytes_AS_STRING(splits);
+    size_t count = (size_t)PyBytes_GET_SIZE(splits);
+    int result;
+    Py_BEGIN_ALLOW_THREADS
+    result = tc_encoder_validate_bpe_splits(self->encoder, data, count);
+    Py_END_ALLOW_THREADS
+    if (result < 0) {
+        PyErr_SetString(PyExc_ValueError, "invalid BPE split table");
+        return NULL;
+    }
+    return PyBool_FromLong(result);
+}
+
 static PyMethodDef TcEncoder_methods[] = {
+    {"_validate_bpe_splits", (PyCFunction)TcEncoder_validate_bpe_splits, METH_O,
+     "Validate saved merge splits against the ranked vocabulary."},
     {"encode_ordinary", (PyCFunction)TcEncoder_encode_ordinary, METH_VARARGS,
      "Encode ordinary text, treating special-token spellings as text."},
     {"encode_wordpieces", (PyCFunction)TcEncoder_encode_wordpieces, METH_VARARGS,

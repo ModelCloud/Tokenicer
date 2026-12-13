@@ -553,6 +553,85 @@ def test_native_saved_bpe_still_rejects_missing_merge_token():
         SavedGraph(graph, apply_batch_defaults=False)
 
 
+@pytest.mark.parametrize("merge_rightmost", [False, True])
+def test_saved_bpe_native_rank_validation_respects_leftmost_ties(
+    tmp_path, monkeypatch, merge_rightmost
+):
+    from tokenicer import lean
+
+    backend = native(EngineConfig())
+    if backend is None or not hasattr(backend.Encoder, "_validate_bpe_splits"):
+        pytest.skip("native BPE split validation unavailable")
+    final = ("a", "aa") if merge_rightmost else ("aa", "a")
+    reference = Tokenizer(models.BPE({"a": 0, "aa": 1, "aaa": 2}, [("a", "a"), final]))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    def unexpected(*args):
+        pytest.fail("saved native BPE should validate ranks without Python replay")
+
+    monkeypatch.setattr(lean, "_can_flatten_bpe_merges", unexpected)
+    tokenizer = load(tmp_path)
+    saved = tokenizer._backend._backend
+    assert (saved._native_bpe is None) == merge_rightmost
+    for text in ("a", "aa", "aaa", "aaaa", "aaaaaaa"):
+        assert tokenizer.encode(text) == reference.encode(text).ids
+
+
+def test_native_bpe_splits_match_rank_replay_concurrently():
+    from random import Random
+
+    from tokenicer.engines._kernels import _byte_pair_merge_small
+    from tokenicer.engines.tiktoken import _pack_vocabulary
+
+    backend = native(EngineConfig())
+    if backend is None or not hasattr(backend.Encoder, "_validate_bpe_splits"):
+        pytest.skip("native BPE split validation unavailable")
+    random = Random(328)
+    pieces = [b"a", b"b", b"aa", b"ab", b"ba", b"aaa", b"aba", b"aaba", b"aaaa"]
+    ids = {piece: i for i, piece in enumerate(pieces)}
+    for _ in range(8):
+        ranks = {piece: random.randrange(len(pieces)) for piece in pieces}
+        encoder = backend.Encoder(r"(?!)", *_pack_vocabulary(ranks, ids))
+        cases = [
+            bytes((0, 0, 1, 1, 1, *cuts))
+            for cuts in ((1, 1, 1, 1), (2, 2, 2, 2), (2, 1, 3, 3), (1, 2, 3, 3))
+        ]
+        expected = [
+            all(
+                piece[:split] in ranks
+                and piece[split:] in ranks
+                and _byte_pair_merge_small(
+                    piece, ranks, minimum_parts=2, output_ids=ids
+                )
+                == [ids[piece[:split]], ids[piece[split:]]]
+                for piece, split in zip(pieces[2:], cuts[2:])
+            )
+            for cuts in cases
+        ]
+        with ThreadPoolExecutor(4) as pool:
+            assert list(pool.map(encoder._validate_bpe_splits, cases)) == expected
+
+
+def test_native_bpe_splits_accept_maximum_ranked_span():
+    from tokenicer.engines.tiktoken import _pack_vocabulary
+
+    backend = native(EngineConfig())
+    if backend is None or not hasattr(backend.Encoder, "_validate_bpe_splits"):
+        pytest.skip("native BPE split validation unavailable")
+    lengths = [1 << power for power in range(9)]
+    ranks = {b"a" * length: rank for rank, length in enumerate(lengths)}
+    cuts = bytes(length // 2 for length in lengths)
+    encoder = backend.Encoder(r"(?!)", *_pack_vocabulary(ranks))
+    assert encoder._validate_bpe_splits(cuts)
+
+    ranks[b"a" * 257] = len(ranks)
+    encoder = backend.Encoder(r"(?!)", *_pack_vocabulary(ranks))
+    with pytest.raises(ValueError, match="invalid BPE split table"):
+        encoder._validate_bpe_splits(cuts + b"\x01")
+
+
 def test_saved_qwen_graph_runs_native_bpe_with_normalization_and_added_tokens(tmp_path):
     vocab = {char: byte for byte, char in _bytes_to_unicode().items()}
     vocab.update({"ab": 256, "abc": 257})

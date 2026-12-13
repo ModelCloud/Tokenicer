@@ -27,6 +27,7 @@
 - Use the native scanner for the marks-aware Qwen3.5 split. On older system PCRE2, qualify Unicode spans and structured offsets against the saved letter, mark, and number categories.
 - Preserve saved split boundaries in DeepSeek V4-style BPE and keep native encoding available on older system PCRE2 builds, including macOS PCRE2 10.42.
 - Run native BPE per piece for eligible saved byte-level BPE graphs.
+- Validate saved ByteLevel BPE ranks in the native encoder during startup. ABI v13 appends the split validator.
 - Run native pre-tokenization and BPE for eligible saved ByteLevel and
   individual-digit ByteLevel spans.
 - Add character offsets and sequence metadata to the explicit saved ByteLevel
