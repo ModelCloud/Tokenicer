@@ -1785,8 +1785,12 @@ def test_native_decode_peak_memory_is_bounded():
     del output
     gc.collect()
     retained = heap() - before
-    # Three bytes per token of output scratch; five would mean the old reserve.
-    assert peak - before <= count * 4, peak - before
+    # CPython 3.13 and 3.14 decode compact lists without materializing ids, so
+    # the peak is the three-byte scratch. Older builds also copy four bytes of
+    # ids per token before decoding.
+    inline = (3, 13) <= sys.version_info[:2] < (3, 15)
+    bound = count * (4 if inline else 8)
+    assert peak - before <= bound, peak - before
     assert retained <= (1 << 20), retained
 
 
