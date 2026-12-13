@@ -1525,9 +1525,51 @@ def test_lean_wordpiece_reconstructs_native_decode_surfaces(tmp_path, monkeypatc
     restored = pickle.loads(pickle.dumps(tokenizer))
     row = [2, 1, 2, 3]
     with ThreadPoolExecutor(4) as pool:
-        assert list(pool.map(restored.decode, [row] * 16)) == [
+        assert list(pool.map(restored.decode, (iter(row) for _ in range(16)))) == [
             reference.decode(row, skip_special_tokens=False)
         ] * 16
+
+
+def test_lean_wordpiece_short_cold_decode_defers_native_table(tmp_path, monkeypatch):
+    from tokenicer import EngineConfig
+    from tokenicer.engines import _saved_graph
+    from tokenicer.engines._jit import native
+    from tokenicer.engines.wordpiece import (
+        _SHORT_COLD_DECODE_IDS,
+        WordPieceProcessor,
+    )
+
+    if native(EngineConfig()) is None:
+        pytest.skip("native decoder unavailable")
+
+    reference = Tokenizer(models.WordPiece({"[UNK]": 0, "a": 1, "##b": 2}))
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+    builder = _saved_graph._native_wordpiece_decoder
+    builds = []
+
+    def count_build(*args):
+        builds.append(None)
+        return builder(*args)
+
+    monkeypatch.setattr(_saved_graph, "_native_wordpiece_decoder", count_build)
+    short = [2, 1] * (_SHORT_COLD_DECODE_IDS // 2)
+    long = [*short, 2]
+    expected_short = reference.decode(short, skip_special_tokens=False)
+    assert tokenizer.decode(short) == expected_short
+    assert tokenizer.decode(tuple(short)) == expected_short
+    assert builds == []
+    assert tokenizer.decode(long) == reference.decode(long, skip_special_tokens=False)
+    assert builds == [None]
+
+    def unexpected_python(*_args):
+        pytest.fail("A warm WordPiece table did not serve the short row")
+
+    monkeypatch.setattr(WordPieceProcessor, "decode", unexpected_python)
+    assert tokenizer.decode(short) == expected_short
+    assert builds == [None]
 
 
 def test_saved_wordpiece_unicode_uses_checkpoint_tables(tmp_path):

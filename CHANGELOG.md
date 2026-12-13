@@ -66,6 +66,7 @@
 - Run native pair-ranked segmentation for eligible saved end-of-word BPE graphs, including OpenAI GPT.
 - Batch greedy WordPiece segmentation in native code for lean BERT checkpoint and vocabulary-only loads, with faster ASCII cleanup and pre-tokenization.
 - Reconstruct lean BERT checkpoint WordPiece decode text in native code using a lazily built table for first and subsequent token forms.
+- Defer the native WordPiece table on short cold decode requests.
 
 ## 0.1.6
 

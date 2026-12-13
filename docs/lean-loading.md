@@ -281,7 +281,8 @@ current messages, configuration, and keyword arguments.
   Decoding keeps special tokens unless `skip_special_tokens=True` and preserves
   the continuation prefix on the first decoded token. The WordPiece decode
   table stores each token's first and subsequent forms after spacing and
-  cleanup. The lean loader builds that table on first use. The saved graph
+  cleanup. The lean loader defers that table while decoding lists or tuples
+  of up to 32 IDs. Once built, it also serves shorter rows. The saved graph
   applies its skip-special rules to normalized added tokens before choosing
   the first decoded piece.
   Explicit checkpoint special roles still apply.

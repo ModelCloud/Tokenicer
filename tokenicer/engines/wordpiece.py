@@ -297,6 +297,7 @@ class WordPieceProcessor:
 
 _ASCII_BERT_CLEAN = dict.fromkeys((*range(32), 127), None)
 _ASCII_BERT_CLEAN.update(dict.fromkeys(b"\t\n\r", ord(" ")))
+_SHORT_COLD_DECODE_IDS = 32
 
 
 @cache
@@ -346,6 +347,10 @@ class _CheckpointWordPieceProcessor(WordPieceProcessor):
             return ""
         tables = self._native_decode
         if tables is None:
+            # Keep short cold rows from paying to build the full vocabulary
+            # table. On BERT-base the direct path handles 32 IDs in ~6 µs.
+            if type(ids) in (list, tuple) and len(ids) <= _SHORT_COLD_DECODE_IDS:
+                return super().decode(ids)
             from ._saved_graph import _native_wordpiece_decoder
 
             with self._native_decode_lock:
