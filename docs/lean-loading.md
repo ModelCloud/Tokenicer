@@ -388,8 +388,9 @@ path also supports a final stage that removes one leading ASCII space.
 Metaspace with `prepend_scheme: never` followed by ByteFallback uses the same
 native table, including for the legacy XVERSE decoder with
 `add_prefix_space: false`. Malformed byte runs use the saved decoder's per-byte
-replacement rule. A graph with empty token spellings keeps its original decoder
-because empty tokens can separate two byte runs.
+replacement rule. Table construction detects empty spellings while packing the
+vocabulary. A graph with an empty spelling keeps its original decoder because
+an empty token can separate two byte runs.
 
 Standalone and checkpoint-local serialized BPE, WordPiece, Unigram, and
 WordLevel graphs use TokeNicer's local graph engine and share the same
