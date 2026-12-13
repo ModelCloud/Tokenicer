@@ -57,6 +57,8 @@ int tc_encode_ordinary_growing(const tc_encoder *encoder, const uint8_t *text,
 
 int tc_encode_aligned(const tc_encoder *encoder, const uint8_t *text,
                        size_t length, tokenicer_alignment *out);
+int tc_encode_aligned_chars(const tc_encoder *encoder, const uint8_t *text,
+                             size_t length, tokenicer_alignment *out);
 void tc_alignment_free(tokenicer_alignment *out);
 
 int tc_encode_wordpiece(const tc_encoder *encoder, const uint8_t *text,

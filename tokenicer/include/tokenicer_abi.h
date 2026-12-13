@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 8
+#define TOKENICER_ABI_VERSION 9
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
 #ifdef __cplusplus
@@ -389,6 +389,14 @@ typedef struct {
     int (*encode_aligned)(const tokenicer_encoder *encoder, const uint8_t *text,
                           size_t length, tokenicer_alignment *out);
     void (*alignment_free)(tokenicer_alignment *out);
+    /*
+     * ABI v9: as encode_aligned, with zero-based Unicode scalar offsets in
+     * the original input. Tokens splitting a scalar overlap in character
+     * coordinates. Result ownership and status codes match encode_aligned.
+     */
+    int (*encode_aligned_chars)(const tokenicer_encoder *encoder,
+                                const uint8_t *text, size_t length,
+                                tokenicer_alignment *out);
 } TokenicerApi;
 
 #ifdef __cplusplus

@@ -911,6 +911,47 @@ int tc_encode_aligned(const tc_encoder *encoder, const uint8_t *text,
     return 0;
 }
 
+static size_t tc_alignment_scalar_at(const uint8_t *text, size_t length,
+                                     size_t byte, size_t *cursor,
+                                     size_t *scalar) {
+    /* Keep the cursor at the first byte of the current scalar. Adjacent tokens
+     * can share that scalar when BPE splits its UTF-8 representation. */
+    while (*cursor < byte) {
+        size_t next = *cursor + 1;
+        while (next < length && (text[next] & 0xc0u) == 0x80u) {
+            next++;
+        }
+        if (next > byte) {
+            break;
+        }
+        *cursor = next;
+        (*scalar)++;
+    }
+    return *scalar;
+}
+
+static void tc_alignment_project_scalars(const uint8_t *text, size_t length,
+                                         tokenicer_alignment *alignment) {
+    size_t cursor = 0;
+    size_t scalar = 0;
+    for (size_t index = 0; index < alignment->count; index++) {
+        tokenicer_aligned_token *token = &alignment->tokens[index];
+        token->start = tc_alignment_scalar_at(text, length, token->start,
+                                              &cursor, &scalar);
+        token->end = 1 + tc_alignment_scalar_at(text, length, token->end - 1,
+                                               &cursor, &scalar);
+    }
+}
+
+int tc_encode_aligned_chars(const tc_encoder *encoder, const uint8_t *text,
+                             size_t length, tokenicer_alignment *out) {
+    int result = tc_encode_aligned(encoder, text, length, out);
+    if (result == 0) {
+        tc_alignment_project_scalars(text, length, out);
+    }
+    return result;
+}
+
 void tc_alignment_free(tokenicer_alignment *out) {
     if (out != NULL) {
         free(out->tokens);
