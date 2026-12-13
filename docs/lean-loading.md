@@ -213,6 +213,10 @@ current messages, configuration, and keyword arguments.
   ByteLevel alphabets, or standalone Split stages over literal Unicode model
   tokens use the serialized backend. Strip uses Unicode White_Space. Prepend
   leaves empty segments empty, and regex replacement text is literal.
+  When a saved ByteLevel graph qualifies for native BPE, the loader validates
+  and builds the native table before constructing any Python merge table.
+  Graphs that need pair-specific or unsupported merge rules use the saved
+  interpreter.
   Versioned regex Replace and empty-literal Replace normalizers use the
   serialized pipeline to preserve its match boundaries. Sparse saved
   standalone Split graphs also use that pipeline when a lean encode

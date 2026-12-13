@@ -260,7 +260,7 @@ class _BPE:
         return merged_ids
 
 
-def _native_bytelevel_bpe(graph, model, bpe):
+def _native_bytelevel_bpe(graph, model, vocab):
     # ByteLevel is the final stage, so every produced piece uses the byte
     # alphabet. Earlier stages and the saved added-token rules still run.
     from ..lean import _flatten_bpe_vocabulary, _pre_tokenizer_stages
@@ -269,7 +269,15 @@ def _native_bytelevel_bpe(graph, model, bpe):
     from .config import EngineConfig
     from .tiktoken import _pack_vocabulary
 
-    if bpe.unk is not None or any((bpe.byte_fallback, bpe.dropout, bpe.prefix, bpe.suffix)):
+    if model.get("unk_token") is not None or any(
+        model.get(name)
+        for name in (
+            "byte_fallback",
+            "dropout",
+            "continuing_subword_prefix",
+            "end_of_word_suffix",
+        )
+    ):
         return None, None
     stages = _pre_tokenizer_stages(graph.get("pre_tokenizer"))
     if (
@@ -280,7 +288,9 @@ def _native_bytelevel_bpe(graph, model, bpe):
     backend = native(EngineConfig())
     if backend is None:
         return None, None
-    tables = _flatten_bpe_vocabulary(bpe.vocab, model.get("merges", ()))
+    tables = _flatten_bpe_vocabulary(
+        vocab, model.get("merges", ()), validate_saved_merges=True
+    )
     if tables is None:
         return None, None
 
@@ -288,15 +298,17 @@ def _native_bytelevel_bpe(graph, model, bpe):
     # These Qwen splits cover the subject and need no Python gap handling.
     # Use the same Unicode category tables as saved pre-tokenization.
     split_pattern = _qwen_bytelevel_split(stages)
-    native_scan = split_pattern is not None and BYTE_DECODER.keys() <= bpe.vocab.keys()
+    native_scan = split_pattern is not None and BYTE_DECODER.keys() <= vocab.keys()
+    ignore_merges = model.get("ignore_merges", False)
     ranks, token_ids = tables
     ranked_count = len(ranks)
-    if native_scan and bpe.ignore_merges:
+    if native_scan and ignore_merges:
         # Only include spellings that ByteLevel can actually emit.
         exact_only = [
-            raw for raw in token_ids
+            raw
+            for raw in token_ids
             if raw not in ranks
-            and "".join(BYTE_ENCODER[byte] for byte in raw) in bpe.vocab
+            and "".join(BYTE_ENCODER[byte] for byte in raw) in vocab
         ]
         if exact_only:
             abi_version = getattr(backend, "abi_version", None)
@@ -307,7 +319,7 @@ def _native_bytelevel_bpe(graph, model, bpe):
     pattern = r"(?!)"
     scan = None
     if native_scan:
-        if bpe.ignore_merges or _host_has_saved_categories():
+        if ignore_merges or _host_has_saved_categories():
             pattern = _saved_regex_pattern(split_pattern)
             scan = "unicode"
         else:
@@ -318,7 +330,7 @@ def _native_bytelevel_bpe(graph, model, bpe):
             )
             scan = "ascii"
     elif (
-        not bpe.ignore_merges
+        not ignore_merges
         and bytelevel.get("add_prefix_space") is False
         and bytelevel.get("use_regex", True) is True
     ):
@@ -347,7 +359,7 @@ def _native_bytelevel_bpe(graph, model, bpe):
     try:
         return backend.Encoder(pattern, *packed), scan
     except (ValueError, OverflowError):
-        if scan != "bytelevel" and not (native_scan and bpe.ignore_merges):
+        if scan != "bytelevel" and not (native_scan and ignore_merges):
             return None, None
     try:
         # A host regex limit can reject expanded Unicode category ranges
@@ -701,13 +713,14 @@ class SavedGraph:
                 piece: _id(token_id) for piece, token_id in model["vocab"].items()
             }
             if kind == "BPE":
-                bpe = _BPE(model, self.vocab)
-                self._bpe_ignore_merges = bpe.ignore_merges
+                self._bpe_ignore_merges = model.get("ignore_merges", False)
                 self._native_bpe, self._native_scan = _native_bytelevel_bpe(
-                    graph, model, bpe
+                    graph, model, self.vocab
                 )
                 self.encode_piece = (
-                    bpe if self._native_bpe is None else self._encode_native_byte_piece
+                    _BPE(model, self.vocab)
+                    if self._native_bpe is None
+                    else self._encode_native_byte_piece
                 )
                 if self._native_bpe is not None:
                     self._missing_bytes = bytes(
