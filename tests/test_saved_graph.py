@@ -848,10 +848,15 @@ def test_qwen4_checkpoint_uses_compatibility_graph(tmp_path, monkeypatch, older_
         assert graph._native_bpe.encode_batch([block * 12_000], 4) == [expected]
     assert actual.encode("ab") == [256]
     assert actual.encode("abc") == [ord("a"), ord("b"), ord("c")]
-    for text in ("ab ab", "e\u0301 你好 😀", "中"):
-        ids = reference.encode(text, add_special_tokens=False).ids
+    for text in ("ab ab", "e\u0301 你好 😀", "中", "a\U000105c9x", "ab\U0001e4ec"):
+        expected = reference.encode(text, add_special_tokens=False)
+        ids = expected.ids
         assert actual.encode(text, special_tokens=False) == ids
         assert actual.decode(ids) == reference.decode(ids, skip_special_tokens=False)
+        if not older_native and backend is not None:
+            aligned = actual._backend.encode_with_offsets(text, special_tokens=False)
+            assert aligned.ids == ids
+            assert aligned.offsets == expected.offsets
     assert actual.decode([256]) == "ab"
     assert actual.decode([257]) == "中"
 

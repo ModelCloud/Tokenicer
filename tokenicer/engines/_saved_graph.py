@@ -364,6 +364,7 @@ def _native_bytelevel_bpe(graph, model, vocab):
     backend = native(EngineConfig())
     if backend is None:
         return None, None
+    abi_version = getattr(backend, "abi_version", None)
     native_splits = (
         bytearray()
         if "" not in vocab and hasattr(backend.Encoder, "_validate_bpe_splits")
@@ -395,17 +396,25 @@ def _native_bytelevel_bpe(graph, model, vocab):
             and "".join(BYTE_ENCODER[byte] for byte in raw) in vocab
         ]
         if exact_only:
-            abi_version = getattr(backend, "abi_version", None)
             if abi_version is not None and abi_version() >= 7:
                 ranks.update(dict.fromkeys(exact_only, 0))
             else:
                 native_scan = False
     pattern = r"(?!)"
+    ascii_pattern = None
     scan = None
     if native_scan:
-        if ignore_merges or _host_has_saved_categories():
+        host_categories_match = _host_has_saved_categories()
+        if ignore_merges or host_categories_match:
             pattern = _saved_regex_pattern(split_pattern)
             scan = "unicode"
+            if (
+                ignore_merges and not host_categories_match
+                and abi_version is not None and abi_version() >= 11
+            ):
+                ascii_pattern = split_pattern.replace(r"\s", r"\p{White_Space}").replace(
+                    r"\S", r"\P{White_Space}"
+                )
         else:
             # Qualify Unicode spans against the categories provided by
             # the host before using its exact Qwen splitting pattern.
@@ -445,7 +454,18 @@ def _native_bytelevel_bpe(graph, model, vocab):
     except OverflowError:
         return None, None
     try:
-        encoder = backend.Encoder(pattern, *packed)
+        if ascii_pattern is not None:
+            # Keep the saved Unicode splitter for every non-ASCII subject.
+            # This also preserves the existing aligned-encoding coverage.
+            non_ascii = bytes(16) + b"\xff" * (0x110000 // 8 - 16)
+            try:
+                encoder = backend.Encoder(
+                    ascii_pattern, *packed[:4], ranked_count, pattern, non_ascii
+                )
+            except (ValueError, OverflowError):
+                encoder = backend.Encoder(pattern, *packed)
+        else:
+            encoder = backend.Encoder(pattern, *packed)
     except (ValueError, OverflowError):
         if scan != "bytelevel" and not (native_scan and ignore_merges):
             return None, None
