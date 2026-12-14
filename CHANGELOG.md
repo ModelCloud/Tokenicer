@@ -86,6 +86,28 @@
 - Reconstruct lean BERT checkpoint WordPiece decode text in native code using a lazily built table for first and subsequent token forms.
 - Defer the native WordPiece table on short cold decode requests.
 
+## 0.1.7
+
+- Load saved graphs whose ordered literal `Split` alternatives exceed PCRE2's
+  pattern-size limit through an ordered lookup instead of a compiled pattern.
+  Exported Persimmon fast tokenizers now encode natively: an 8 KiB multilingual
+  row drops from 687 ms to 1.43 ms in GPT-QModel's qualification probe.
+- Decode every saved Unigram vocabulary ID when several rows share a token
+  spelling, and build the native trie with less peak memory. Fuyu's exported
+  tokenizer now encodes plain text through the native Unigram engine at
+  4.3-167 us versus 16-1453 us for the Rust provider.
+- Align saved Unigram pieces natively so Fuyu's metadata (offsets, masks, word
+  and sequence ids) matches the reference encoding.
+- Validate saved ByteLevel BPE ranks in the native encoder, and pack native
+  ByteFallback decode tables in one vocabulary pass instead of rebuilding them.
+- Decode saved Metaspace plus ByteFallback graphs natively.
+- Use the fast scanner for saved Qwen4 exact-only BPE.
+- Extend the published C ABI from v4 to v12: guarded BPE creation with shared
+  vocabulary tables, raw-byte and Unicode offsets with piece indices, a
+  special-ID skip bitset for compact decode, native Unigram and WordPiece
+  segmentation, and whole-piece BPE entries. The existing ABI prefix is
+  unchanged, so older consumers keep working.
+
 ## 0.1.6
 
 - Support `Sequence` pre-tokenizers that stack several isolated `Split` stages
