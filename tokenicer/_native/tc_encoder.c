@@ -149,10 +149,8 @@ tc_encoder *tc_encoder_create(const char *pattern, size_t pattern_length,
         return NULL;
     }
     encoder->has_exact_only = ranked_count < count;
-    if (!encoder->has_exact_only) {
-        encoder->fast_digits = tc_fast_pattern_digits(
-            pattern, pattern_length, &unicode_white_space, &include_marks);
-    }
+    encoder->fast_digits = tc_fast_pattern_digits(
+        pattern, pattern_length, &unicode_white_space, &include_marks);
     encoder->bpe =
         tc_bpe_create(blob, blob_length, offsets, count, ranks, token_ids,
                       ranked_count);
@@ -869,9 +867,15 @@ static int tc_encode_ordinary_impl(const tc_encoder *encoder, const uint8_t *tex
     tc_regex *regex = tc_encoder_select_regex(encoder, text, length);
     if (encoder->fast_digits > 0 && regex == encoder->regex) {
         size_t saved = out->length;
-        result = tc_scan_for_each(encoder->classifier, text, length,
-                                  encoder->fast_digits,
-                                  tc_encode_piece, &context);
+        if (encoder->has_exact_only) {
+            result = tc_scan_for_each(encoder->classifier, text, length,
+                                      encoder->fast_digits,
+                                      tc_encode_exact_piece, &context);
+        } else {
+            result = tc_scan_for_each(encoder->classifier, text, length,
+                                      encoder->fast_digits,
+                                      tc_encode_piece, &context);
+        }
         if (result == 0) {
             return context.error;
         }

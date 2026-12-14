@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run qualified saved Qwen4 BPE spans through the C scanner with exact-only pieces enabled.
+
 - Decode saved Metaspace `never` and ByteFallback graphs such as XVERSE in C.
 - Reduce native Unigram trie construction memory by growing its edge table with the number of distinct prefixes.
 - Decode every saved Unigram vocabulary ID when multiple rows share a token spelling.

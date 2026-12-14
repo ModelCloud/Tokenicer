@@ -841,6 +841,23 @@ def test_segmented_native_batch_uses_exact_whole_pieces():
     ]
 
 
+def test_marks_aware_scanner_preserves_exact_only_pieces():
+    from tokenicer.engines.tiktoken import _pack_vocabulary
+    from tokenicer.local_asset import _QWEN4_PRETOKENIZE
+
+    pattern = _QWEN4_PRETOKENIZE.replace(r"\s", r"\p{White_Space}").replace(
+        r"\S", r"\P{White_Space}"
+    )
+    ranks = {bytes([value]): value for value in range(256)}
+    ranks.update({b"abc": 256, b" abc": 257})
+    backend = native(EngineConfig())
+    engine = backend.Encoder(pattern, *_pack_vocabulary(ranks), 256)
+    block = "abc abc abcd a\u0301\n"
+    expected = [256, 257, 32, 97, 98, 99, 100, 32, 97, 204, 129, 10]
+    assert engine.encode_ordinary(block) == expected
+    assert engine.encode_batch([block * 8000], 4) == [expected * 8000]
+
+
 def test_native_matches_reference_pretokenization():
     ranks = {bytes([value]): value for value in range(256)}
     ranks[b"hello"] = 300
