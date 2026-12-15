@@ -89,6 +89,34 @@ native decode tables.
 `vocab.json`/`merges.txt` Moses tokenizers. The optional `sacremoses`
 dependency is imported only when a Moses helper is called.
 
+`tokenicer.legacy_sentencepiece` exposes literal decode helpers for providers
+that use a SentencePiece model directly:
+
+- `literal_decode_model(processor)` returns the serialized model bytes and its
+  pieces when no denormalizer is configured.
+- `literal_piece_types(processor)` returns the model bytes and a mask of pieces
+  eligible for literal decode.
+- `literal_piece_ids(processor, spellings)` maps allowed ordinary piece
+  spellings to their SentencePiece IDs.
+- `literal_token_ids()`, `literal_decode_ids()`, `literal_decode_tokens()`, and
+  `literal_decode_spellings()` select and decode ordinary IDs while rejecting
+  added, special, or reloaded-model cases.
+- `sentencepiece_bpe_merges()` builds the ordered BPE merge list used by
+  SentencePiece-to-BPE compatibility conversions.
+
+`tokenicer.legacy_text` exposes `is_clean_character()`,
+`clean_control_characters()`, `extra_space_keep_mask()`,
+`collapse_extra_spaces()`, and `roformer_spans()` for legacy BERT-family and
+RoFormer providers.
+
+`tokenicer.legacy_bpe` also exposes `ctrl_words()` and
+`blenderbot_small_words()` for the original CTRL and Blenderbot Small word
+rules. `tokenicer.legacy_moses` adds `biogpt_words()`, `xlm_words()`, and
+`xlm_japanese_tokenizer()` for the released BioGPT and XLM tokenizers.
+
+`tokenicer.legacy_translation` exposes `split_language_prefix()` for Marian
+`>>lang<<` prefixes and `normalize_language_code()` for PLBART language codes.
+
 ## Chat template integration
 
 `tokenicer.chat.render_chat_result()` returns the tokenizer's raw

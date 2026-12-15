@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
@@ -60,6 +61,70 @@ def moses_detokenize(tokens, language="en"):
     return moses_tools(language)[2].detokenize(tokens)
 
 
+def biogpt_words(text, *, bypass_tokenizer=False):
+    """Return BioGPT's pre-tokenized words for ``text``."""
+    if bypass_tokenizer:
+        return text.split()
+    return moses_tokenize(text, "en", aggressive_dash_splits=True)
+
+
+def xlm_japanese_tokenizer():
+    """Construct the KyTea wrapper used by the released XLM Japanese tokenizer."""
+    try:
+        import Mykytea
+    except ImportError as error:
+        raise ImportError(
+            "XLM Japanese tokenization requires the Mykytea package."
+        ) from error
+    return Mykytea.Mykytea(f"-model {Path.home()}/local/share/kytea/model.bin")
+
+
+def xlm_words(
+    text,
+    language="en",
+    *,
+    bypass_tokenizer=False,
+    ja_word_tokenizer=None,
+    do_lowercase_and_remove_accent=True,
+):
+    """Return XLM's language-specific pre-tokenized words for ``text``."""
+    if bypass_tokenizer:
+        return text.split()
+    normalizer, tokenizer, _ = moses_tools(language)
+    if language == "zh":
+        try:
+            import rjieba
+        except ImportError as error:
+            raise ImportError(
+                "XLM Chinese tokenization requires the rjieba package."
+            ) from error
+        words = normalizer.normalize(" ".join(rjieba.cut(text))).split()
+    else:
+        text = normalizer.normalize(text)
+        if language == "th":
+            try:
+                from pythainlp.tokenize import word_tokenize
+            except ImportError as error:
+                raise ImportError(
+                    "XLM Thai tokenization requires the pythainlp package."
+                ) from error
+            words = word_tokenize(text)
+        elif language == "ja":
+            if ja_word_tokenizer is None:
+                ja_word_tokenizer = xlm_japanese_tokenizer()
+            words = ja_word_tokenizer.getWS(text)
+        else:
+            if language == "ro":
+                text = text.translate(ROMANIAN_TRANSLATION)
+            words = tokenizer.tokenize(text, escape=False)
+    if do_lowercase_and_remove_accent:
+        normalized = unicodedata.normalize("NFD", " ".join(words).lower())
+        words = "".join(
+            char for char in normalized if unicodedata.category(char) != "Mn"
+        ).split()
+    return words
+
+
 class MosesBPE:
     """Word-level BPE over a legacy ``vocab.json``/``merges.txt`` pair."""
 
@@ -92,8 +157,11 @@ class MosesBPE:
 __all__ = [
     "MosesBPE",
     "ROMANIAN_TRANSLATION",
+    "biogpt_words",
     "moses_detokenize",
     "moses_normalize",
     "moses_tokenize",
     "moses_tools",
+    "xlm_japanese_tokenizer",
+    "xlm_words",
 ]

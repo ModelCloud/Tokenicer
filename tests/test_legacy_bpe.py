@@ -7,7 +7,13 @@ import pytest
 
 from tokenicer.engines import EngineConfig
 from tokenicer.engines._jit import native
-from tokenicer.legacy_bpe import EndOfWordBPE, NativeWordBPE, native_bpe_decoder
+from tokenicer.legacy_bpe import (
+    EndOfWordBPE,
+    NativeWordBPE,
+    blenderbot_small_words,
+    ctrl_words,
+    native_bpe_decoder,
+)
 
 
 _MERGES = "#version: 0.2\na b\nab c</w>\nb c</w>\n"
@@ -61,3 +67,16 @@ def test_native_bpe_decoder_uses_optional_token_prefix():
     assert spaced.decode_str([2, 0, 1]) == " ab a b"
     assert native_bpe_decoder({-1: "a"}) is None
     assert native_bpe_decoder({0: "a", 10000: "b"}) is None
+
+
+def test_ctrl_and_blenderbot_small_word_rules():
+    assert ctrl_words("one two\nthree") == ["one", "two\n", "three"]
+    assert list(blenderbot_small_words("Hello, world!\nFoo'\n")) == [
+        "hello",
+        ",",
+        "world",
+        "!",
+        "__newln__",
+        "foo",
+        "'",
+    ]

@@ -15,8 +15,28 @@ from copy import deepcopy
 from functools import lru_cache
 from itertools import chain
 
+import pcre
+
 
 _WORD_CACHE_SIZE = 16384
+_CTRL_WORDS = pcre.compile(r"\S+\n?")
+_BLENDERBOT_BEFORE_PUNCT = str.maketrans(
+    {char: " " + char for char in ".,!?()"}
+    | {"'": " ' ", "\n": " __newln__ "}
+)
+
+
+def ctrl_words(text):
+    """Return the original CTRL word split for ``text``."""
+    return _CTRL_WORDS.findall(text)
+
+
+def blenderbot_small_words(text):
+    """Yield Blenderbot Small words using its published punctuation rules."""
+    for word in _CTRL_WORDS.findall(text):
+        if word.endswith("'\n"):
+            word = word[:-1]
+        yield from word.lower().translate(_BLENDERBOT_BEFORE_PUNCT).split()
 
 
 class EndOfWordBPE:
@@ -164,5 +184,7 @@ def native_bpe_decoder(decoder, *, token_prefix=b""):
 __all__ = [
     "EndOfWordBPE",
     "NativeWordBPE",
+    "blenderbot_small_words",
+    "ctrl_words",
     "native_bpe_decoder",
 ]
