@@ -86,6 +86,12 @@
 - Reconstruct lean BERT checkpoint WordPiece decode text in native code using a lazily built table for first and subsequent token forms.
 - Defer the native WordPiece table on short cold decode requests.
 
+## 0.1.9
+
+- Adapt Tokenicer's `Encoder.decode_str` entry point to the compact decoder
+  protocol on CPython 3.12, so providers can use native ByteLevel decoding
+  before the CPython 3.13 vectorcall entry points exist.
+
 ## 0.1.8
 
 - Add framework-neutral provider runtime helpers for saved-graph encoding,

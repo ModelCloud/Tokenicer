@@ -12,6 +12,7 @@ encoding or native decoding state.
 from __future__ import annotations
 
 import json
+import sys
 from array import array
 from functools import partial
 from itertools import islice
@@ -59,8 +60,6 @@ def _is_bytelevel_decoder(decoder):
 
 
 def _supports_compact_decode():
-    import sys
-
     return (
         sys.implementation.name == "cpython"
         and sys.byteorder == "little"
@@ -109,22 +108,72 @@ class _CompactDecode:
         return None if decoded is None else decoded[0]
 
 
+class _ScalarDecode:
+    """Adapt Tokenicer's ``Encoder.decode_str`` to the compact decoder protocol.
+
+    CPython 3.12 builds expose the UTF-8 decode entry point but not the inline
+    compact/small-batch methods (those need the 3.13 vectorcall API).
+    ``decode_str`` returns the same text for the IDs in the decode table and
+    raises for an ID outside it, so the adapter validates the container and
+    bounds first and reports an unknown ID as "not compact-decodable".
+    """
+
+    __slots__ = ("_decode", "_limit")
+
+    def __init__(self, decode, limit):
+        self._decode = decode
+        self._limit = limit
+
+    def _try_decode_compact(self, ids):
+        if type(ids) not in (list, tuple):
+            return None
+        limit = self._limit
+        for token_id in ids:
+            if type(token_id) is not int or not 0 <= token_id < limit:
+                return None
+        try:
+            return self._decode(ids)
+        except (KeyError, OverflowError, TypeError, ValueError):
+            return None
+
+
 def _native_decoder_builder():
-    if not _supports_compact_decode():
+    if sys.implementation.name != "cpython" or sys.byteorder != "little":
+        return None
+    if _supports_compact_decode():
+        try:
+            from .engines._saved_graph import _native_bytelevel_decoder as build
+        except ImportError:
+            build = _released_bytelevel_decoder
+
+        def build_compact(pieces):
+            decoder = build(pieces)
+            batch = getattr(decoder, "decode_small_batch", None)
+            if batch is None:
+                return decoder
+            return _CompactDecode(getattr(decoder, "_try_decode_compact", None), batch)
+
+        return build_compact
+    if sys.version_info[:2] != (3, 12):
         return None
     try:
         from .engines._saved_graph import _native_bytelevel_decoder as build
     except ImportError:
-        build = _released_bytelevel_decoder
+        return None
 
-    def build_compact(pieces):
+    def build_scalar(pieces):
         decoder = build(pieces)
-        batch = getattr(decoder, "decode_small_batch", None)
-        if batch is None:
+        if decoder is None or hasattr(decoder, "_try_decode_compact"):
             return decoder
-        return _CompactDecode(getattr(decoder, "_try_decode_compact", None), batch)
+        decode = getattr(decoder, "decode_str", None)
+        if decode is None:
+            return None
+        limit = getattr(pieces, "size", None)
+        if limit is None:
+            limit = max(pieces) + 1 if pieces else 0
+        return _ScalarDecode(decode, limit)
 
-    return build_compact
+    return build_scalar
 
 
 class _DecodeVocabulary:
@@ -836,6 +885,7 @@ __all__ = [
     "_OwnedByteFallbackDecode",
     "_OwnedDecode",
     "_OwnedDelimiterDecode",
+    "_ScalarDecode",
     "_byte_fallback_descriptor",
     "_build_calibration_encoder",
     "_build_decode_table",
