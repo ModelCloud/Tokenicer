@@ -1,0 +1,74 @@
+# Provider runtime helpers
+
+Downstream tokenizer providers can use Tokenicer's runtime state and asset
+helpers without reimplementing tokenizer behavior. These modules are
+framework-neutral: they do not import `transformers` or `tokenizers`.
+
+## Saved-graph encoding
+
+`tokenicer.runtime.SavedGraphEncoder` verifies a checkpoint's saved graph
+against a provider's own encoder before reusing it. Verification covers probe
+rows and the triggering row; provider vocabulary mutations retire the
+snapshot.
+
+```python
+from tokenicer.runtime import SavedGraphEncoder
+
+encoder = SavedGraphEncoder()
+ids = encoder.calibration_encode_ids(provider_tokenizer, text, add_special_tokens=False)
+plain_ids = encoder.plain_encode_ids(provider_tokenizer, text)
+```
+
+The provider tokenizer only needs the fast-tokenizer shape used by
+`SavedGraphEncoder`: a `_tokenizer` backend exposing `to_str`, `encode`,
+`get_vocab_size`, and `get_added_tokens_decoder`. Set
+`_retire_saved_graph_on_token_mutation = True` on providers that retire the
+snapshot before public vocabulary changes.
+
+## Native decode state
+
+`tokenicer.runtime` also provides the state objects used by providers for
+compact native decode:
+
+- `_OwnedDecode`, `_DecodeVocabulary`, and `_native_decoder_builder` for
+  ByteLevel BPE decode.
+- `_OwnedByteFallbackDecode` and `owned_byte_fallback_decode` for Metaspace
+  ByteFallback graphs, including vocabulary-volume gating.
+- `_OwnedDelimiterDecode` and `owned_delimiter_decode` for BPE suffix and
+  XGLM Metaspace boundaries.
+- `OwnedQwenDecode` for scalar ASCII calibration rows on Qwen ByteLevel BPE
+  graphs.
+
+The backend is duck-typed. Pass `builders=None` to explicitly disable native
+ByteFallback construction, or `calibration_builder=None` to disable Qwen
+calibration encoding.
+
+## Asset and metadata helpers
+
+`tokenicer.local_asset` provides:
+
+- `serialized_graph_profile(path)` to identify `qwen` and
+  `classic_bytelevel` saved graphs.
+- `bind_bytelevel_bpe(vocabulary, ranks, byte_decoder)` to bind exact
+  pair-ranked encode and ByteLevel decode tables for legacy assets.
+- `fast_tokenizer_file(files, compatibility=...)` to choose the newest
+  compatible versioned tokenizer graph.
+- `prepare_serialized_tokenizer_file(source, cache_dir=None)` to cache a
+  normalized copy of legacy Metaspace graphs without modifying the source.
+- `normalize_legacy_metaspace(metadata)` for in-place graph normalization.
+
+`tokenicer.metadata.special_token_overrides()` computes special-token
+overrides from checkpoint metadata with caller values taking precedence.
+
+`tokenicer.bytelevel` exposes `bytes_to_unicode()`, `get_pairs()`, and
+`decode_mixed_bytelevel_tokens()` for ByteLevel BPE providers and Python
+fallbacks.
+
+## Chat template integration
+
+`tokenicer.chat.render_chat_result()` returns the tokenizer's raw
+`apply_chat_template()` result so providers can preserve structured batches.
+An optional `eligibility(tokenizer, options)` callback can veto the compiled
+simple-template fast path while leaving the provider's method authoritative.
+`render_chat()` and `encode_chat()` accept `compile_template` as an alias for
+`compile`.

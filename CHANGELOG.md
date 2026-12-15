@@ -86,6 +86,14 @@
 - Reconstruct lean BERT checkpoint WordPiece decode text in native code using a lazily built table for first and subsequent token forms.
 - Defer the native WordPiece table on short cold decode requests.
 
+## 0.1.8
+
+- Add framework-neutral provider runtime helpers for saved-graph encoding,
+  owned ByteLevel, ByteFallback, delimiter and Qwen decode state, graph
+  qualification, special-token metadata, ByteLevel BPE tables and mixed
+  added-token decoding, versioned graph selection, legacy Metaspace cache
+  preparation, and raw chat-template results.
+
 ## 0.1.7
 
 - Load saved graphs whose ordered literal `Split` alternatives exceed PCRE2's

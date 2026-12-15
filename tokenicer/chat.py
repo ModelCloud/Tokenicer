@@ -49,7 +49,9 @@ def _try_compile(compiler, source):
         return None
 
 
-def _plain_text(tokenizer, conversation, compiler, options):
+def _plain_text(tokenizer, conversation, compiler, options, eligibility=None):
+    if eligibility is not None and not eligibility(tokenizer, options):
+        return None
     load_source = getattr(tokenizer, "_chat_template_source", None)
     source = (
         load_source()
@@ -109,26 +111,68 @@ def _call_keywords(method):
     return names, variadic
 
 
-def render_chat(tokenizer, conversation, *, compile=None, **options):
+def render_chat_result(
+    tokenizer,
+    conversation,
+    *,
+    compile=None,
+    compile_template=None,
+    eligibility=None,
+    **options,
+):
+    """Return the tokenizer's chat-template result without forcing text.
+
+    Provider integrations use this when a tokenizer can return a structured
+    batch instead of a string.  ``eligibility(tokenizer, options)`` may veto
+    the simple-template fast path while leaving the tokenizer's own
+    ``apply_chat_template`` authoritative.
+    """
+    if compile_template is not None:
+        if compile is not None:
+            raise TypeError("render_chat() received both compile and compile_template")
+        compile = compile_template
+    apply = getattr(tokenizer, "apply_chat_template", None)
+    if apply is None:
+        raise TypeError("render_chat expects an object with apply_chat_template()")
+    text_result = options.get("tokenize") is False or (
+        "tokenize" not in options
+        and getattr(tokenizer, "_chat_template_source", None) is not None
+    )
+    if (
+        compile is not None
+        and text_result
+        and options.keys() <= {"add_generation_prompt", "tokenize"}
+    ):
+        rendered = _plain_text(
+            tokenizer, conversation, compile, options, eligibility=eligibility
+        )
+        if isinstance(rendered, str):
+            return rendered
+    return apply(conversation, **options)
+
+
+def render_chat(tokenizer, conversation, *, compile=None, compile_template=None, **options):
     """Render a conversation with the tokenizer's own chat template.
 
     ``compile`` is an optional ``source -> template`` callable that may render
     a simple single-line template without the tokenizer's Jinja environment.
+    ``compile_template`` is an alias kept for provider integrations.
     Requests with options beyond ``add_generation_prompt`` and templates
     outside that fast path go through ``tokenizer.apply_chat_template``.
     """
-    apply = getattr(tokenizer, "apply_chat_template", None)
-    if apply is None:
-        raise TypeError("render_chat expects an object with apply_chat_template()")
-    if compile is not None and options.keys() <= {"add_generation_prompt"}:
-        rendered = _plain_text(tokenizer, conversation, compile, options)
-        if isinstance(rendered, str):
-            return rendered
     if getattr(tokenizer, "_chat_template_source", None) is None:
-        names, variadic = _call_keywords(apply)
-        if "tokenize" in names or variadic:
-            options["tokenize"] = False
-    rendered = apply(conversation, **options)
+        apply = getattr(tokenizer, "apply_chat_template", None)
+        if apply is not None:
+            names, variadic = _call_keywords(apply)
+            if "tokenize" in names or variadic:
+                options["tokenize"] = False
+    rendered = render_chat_result(
+        tokenizer,
+        conversation,
+        compile=compile,
+        compile_template=compile_template,
+        **options,
+    )
     if not isinstance(rendered, str):
         raise TypeError("apply_chat_template() must return prompt text")
     return rendered
@@ -139,6 +183,7 @@ def encode_chat(
     conversation,
     *,
     compile=None,
+    compile_template=None,
     special_tokens: bool = True,
     **options,
 ):
@@ -147,7 +192,13 @@ def encode_chat(
     ``render_chat`` returns the prompt text; this composes it with
     ``tokenizer.encode`` for the common inference path.
     """
-    prompt = render_chat(tokenizer, conversation, compile=compile, **options)
+    prompt = render_chat(
+        tokenizer,
+        conversation,
+        compile=compile,
+        compile_template=compile_template,
+        **options,
+    )
     encode = tokenizer.encode
     if getattr(tokenizer, "_chat_template_source", None) is None:
         names, variadic = _call_keywords(encode)
@@ -158,4 +209,4 @@ def encode_chat(
     return encode(prompt, special_tokens=special_tokens)
 
 
-__all__ = ["encode_chat", "render_chat"]
+__all__ = ["encode_chat", "render_chat", "render_chat_result"]
