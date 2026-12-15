@@ -2,14 +2,6 @@
 
 ## Unreleased
 
-- Add framework-neutral `tokenicer.legacy_japanese` helpers for the ABEJA
-  GPT-NeoX-Japanese vocabulary, emoji table, byte fallback, and native decode
-  table.
-- Add framework-neutral `tokenicer.legacy_moses` helpers for legacy Moses
-  tokenization and `vocab.json`/`merges.txt` word BPE.
-- Expose `named_special_tokens()` and `copy_assets()` from
-  `tokenicer.local_asset`.
-
 - Run qualified saved Qwen4 BPE spans through the C scanner with exact-only pieces enabled.
 
 - Decode saved Metaspace `never` and ByteFallback graphs such as XVERSE in C.
@@ -93,6 +85,16 @@
 - Batch greedy WordPiece segmentation in native code for lean BERT checkpoint and vocabulary-only loads, with faster ASCII cleanup and pre-tokenization.
 - Reconstruct lean BERT checkpoint WordPiece decode text in native code using a lazily built table for first and subsequent token forms.
 - Defer the native WordPiece table on short cold decode requests.
+
+## 0.1.11
+
+- Add framework-neutral `tokenicer.legacy_japanese` helpers for the ABEJA
+  GPT-NeoX-Japanese vocabulary, emoji table, byte fallback, and native decode
+  table.
+- Add framework-neutral `tokenicer.legacy_moses` helpers for legacy Moses
+  tokenization and `vocab.json`/`merges.txt` word BPE.
+- Expose `named_special_tokens()` and `copy_assets()` from
+  `tokenicer.local_asset`.
 
 ## 0.1.10
 
