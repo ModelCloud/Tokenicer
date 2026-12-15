@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add framework-neutral `tokenicer.legacy_japanese` helpers for the ABEJA
+  GPT-NeoX-Japanese vocabulary, emoji table, byte fallback, and native decode
+  table.
+- Add framework-neutral `tokenicer.legacy_moses` helpers for legacy Moses
+  tokenization and `vocab.json`/`merges.txt` word BPE.
+- Expose `named_special_tokens()` and `copy_assets()` from
+  `tokenicer.local_asset`.
+
 - Run qualified saved Qwen4 BPE spans through the C scanner with exact-only pieces enabled.
 
 - Decode saved Metaspace `never` and ByteFallback graphs such as XVERSE in C.

@@ -62,6 +62,32 @@ def test_native_asset_loaders_require_local_files(tmp_path):
         load_tiktoken("https://example.invalid/vocab.tiktoken", pattern=".", special_tokens={})
 
 
+def test_named_special_tokens_reads_configured_roles():
+    from tokenicer.local_asset import named_special_tokens
+
+    config = {
+        "bos_token": {"content": "<s>"},
+        "eos_token": "</s>",
+        "unk_token": None,
+        "additional_special_tokens": ["<a>", {"content": "<b>"}],
+    }
+    assert named_special_tokens(config) == {"<s>", "</s>", "<a>", "<b>"}
+
+
+def test_copy_assets_preserves_names_and_skips_missing_sources(tmp_path):
+    from tokenicer.local_asset import copy_assets
+
+    source = tmp_path / "source"
+    source.mkdir()
+    vocab = source / "vocab.json"
+    vocab.write_text('{"a": 0}', encoding="utf-8")
+    target = tmp_path / "target"
+    target.mkdir()
+    saved = copy_assets({"vocab.json": vocab, "missing.json": None}, target, "pre")
+    assert saved == (str(target / "pre-vocab.json"),)
+    assert (target / "pre-vocab.json").read_text(encoding="utf-8") == '{"a": 0}'
+
+
 def test_local_qwen_bpe_can_require_native_encoding_and_decode(tmp_path, monkeypatch):
     from tokenicer.engines import EngineConfig
     from tokenicer.engines._jit import native

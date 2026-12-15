@@ -63,6 +63,10 @@ calibration encoding.
 - `prepare_serialized_tokenizer_file(source, cache_dir=None)` to cache a
   normalized copy of legacy Metaspace graphs without modifying the source.
 - `normalize_legacy_metaspace(metadata)` for in-place graph normalization.
+- `named_special_tokens(config)` to read named special-token spellings from
+  checkpoint metadata.
+- `copy_assets(assets, directory, prefix=None)` to save named tokenizer assets
+  alongside a provider.
 
 `tokenicer.metadata.special_token_overrides()` computes special-token
 overrides from checkpoint metadata with caller values taking precedence.
@@ -74,6 +78,16 @@ fallbacks.
 `tokenicer.legacy_bpe` exposes `EndOfWordBPE`, `NativeWordBPE`, and
 `native_bpe_decoder()` for legacy vocabulary files that predate serialized
 tokenizer graphs.
+
+`tokenicer.legacy_japanese` exposes `JapaneseVocabulary` for the released
+ABEJA GPT-NeoX-Japanese `vocab.txt` + `emoji.json` layout, including
+comma-aliased vocabulary entries, emoji matching, byte-fallback tokens, and
+native decode tables.
+
+`tokenicer.legacy_moses` exposes `moses_normalize()`, `moses_tokenize()`,
+`moses_detokenize()`, `moses_tools()`, and `MosesBPE` for legacy
+`vocab.json`/`merges.txt` Moses tokenizers. The optional `sacremoses`
+dependency is imported only when a Moses helper is called.
 
 ## Chat template integration
 

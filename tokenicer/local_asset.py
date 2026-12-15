@@ -6,6 +6,7 @@
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 from array import array
 from collections.abc import Sequence
@@ -19,12 +20,14 @@ from .engines._batch import map_batch
 
 __all__ = [
     "bind_bytelevel_bpe",
+    "copy_assets",
     "fast_tokenizer_file",
     "load_chat_template",
     "load_qwen_bpe",
     "load_sentencepiece",
     "load_serialized",
     "load_tiktoken",
+    "named_special_tokens",
     "normalize_legacy_metaspace",
     "prepare_serialized_tokenizer_file",
     "serialized_graph_profile",
@@ -59,6 +62,20 @@ def _qwen_bytelevel_split(stages):
     ):
         return pattern
     return None
+
+
+def copy_assets(assets, directory, prefix=None):
+    """Copy named tokenizer assets into ``directory`` and return their paths."""
+    target = Path(directory)
+    saved = []
+    for name, source in assets.items():
+        if source is None:
+            continue
+        filename = target / (f"{prefix}-{name}" if prefix else name)
+        if Path(source).resolve() != filename.resolve():
+            shutil.copyfile(source, filename)
+        saved.append(str(filename))
+    return tuple(saved)
 
 
 def normalize_legacy_metaspace(metadata):
@@ -761,10 +778,14 @@ def _local_file(filename):
     return path
 
 
-def _named_special_tokens(config):
+def named_special_tokens(config):
+    """Return the named special-token spellings declared by a tokenizer config."""
     tokens = [config.get(label) for label in _SPECIAL_TOKEN_FIELDS]
     tokens.extend(config.get("additional_special_tokens") or [])
     return {token["content"] if isinstance(token, dict) else token for token in tokens if token is not None}
+
+
+_named_special_tokens = named_special_tokens
 
 
 def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file, require_native_bpe=False):
@@ -811,7 +832,7 @@ def load_qwen_bpe(vocab_file, *, merges_file, tokenizer_config_file, require_nat
         for line in merges.read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("#version:")
     ]
-    named_specials = _named_special_tokens(config)
+    named_specials = named_special_tokens(config)
     # Dream omits only named specials during decode. Other marked tokens
     # still match as a single token and round trip literally.
     descriptors = []
