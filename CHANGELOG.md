@@ -2,16 +2,6 @@
 
 ## Unreleased
 
-- Add framework-neutral `tokenicer.legacy_sentencepiece` helpers for literal
-  SentencePiece decode tables, native literal ID decode, and ordered BPE merge
-  generation.
-- Add `tokenicer.legacy_text` helpers for control-character cleanup, legacy
-  extra-space normalization, and RoFormer word spans.
-- Add CTRL and Blenderbot Small word splitting to `tokenicer.legacy_bpe`, and
-  BioGPT/XLM language word splitting to `tokenicer.legacy_moses`.
-- Add `tokenicer.legacy_translation` helpers for Marian language prefixes and
-  PLBART language codes.
-
 - Run qualified saved Qwen4 BPE spans through the C scanner with exact-only pieces enabled.
 
 - Decode saved Metaspace `never` and ByteFallback graphs such as XVERSE in C.
@@ -95,6 +85,18 @@
 - Batch greedy WordPiece segmentation in native code for lean BERT checkpoint and vocabulary-only loads, with faster ASCII cleanup and pre-tokenization.
 - Reconstruct lean BERT checkpoint WordPiece decode text in native code using a lazily built table for first and subsequent token forms.
 - Defer the native WordPiece table on short cold decode requests.
+
+## 0.1.12
+
+- Add framework-neutral `tokenicer.legacy_sentencepiece` helpers for literal
+  SentencePiece decode tables, native literal ID decode, and ordered BPE merge
+  generation.
+- Add `tokenicer.legacy_text` helpers for control-character cleanup, legacy
+  extra-space normalization, and RoFormer word spans.
+- Add CTRL and Blenderbot Small word splitting to `tokenicer.legacy_bpe`, and
+  BioGPT/XLM language word splitting to `tokenicer.legacy_moses`.
+- Add `tokenicer.legacy_translation` helpers for Marian language prefixes and
+  PLBART language codes.
 
 ## 0.1.11
 
