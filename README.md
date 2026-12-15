@@ -95,6 +95,7 @@ templates. See [checkpoint loading](https://github.com/ModelCloud/Tokenicer/blob
 - [Native GIL-free BPE engine](https://github.com/ModelCloud/Tokenicer/blob/main/docs/native-engine.md)
 - [C ABI for other extensions](https://github.com/ModelCloud/Tokenicer/blob/main/docs/c-abi.md)
 - [Checkpoint loading](https://github.com/ModelCloud/Tokenicer/blob/main/docs/lean-loading.md)
+- [Provider runtime helpers](https://github.com/ModelCloud/Tokenicer/blob/main/docs/provider-runtime.md)
 - [Contracts: ABI reachability, GIL=0, memory safety, accuracy](https://github.com/ModelCloud/Tokenicer/blob/main/docs/contracts.md)
 - [Changelog](https://github.com/ModelCloud/Tokenicer/blob/main/CHANGELOG.md) and [published releases](https://github.com/ModelCloud/Tokenicer/releases)
 

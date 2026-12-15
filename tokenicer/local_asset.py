@@ -3,14 +3,32 @@
 
 """Load explicitly selected local tokenizer assets."""
 
+import hashlib
 import json
+import os
+import tempfile
+from array import array
 from collections.abc import Sequence
 from pathlib import Path
+
+import pcre
 
 from .chat_asset import load_chat_template
 from .engines._batch import map_batch
 
-__all__ = ["load_chat_template", "load_qwen_bpe", "load_sentencepiece", "load_serialized", "load_tiktoken"]
+
+__all__ = [
+    "bind_bytelevel_bpe",
+    "fast_tokenizer_file",
+    "load_chat_template",
+    "load_qwen_bpe",
+    "load_sentencepiece",
+    "load_serialized",
+    "load_tiktoken",
+    "normalize_legacy_metaspace",
+    "prepare_serialized_tokenizer_file",
+    "serialized_graph_profile",
+]
 
 _QWEN_PRETOKENIZE = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"
@@ -21,6 +39,8 @@ _QWEN4_PRETOKENIZE = _QWEN_PRETOKENIZE.replace(
 ).replace(r"[^\s\p{L}\p{N}]", r"[^\s\p{L}\p{M}\p{N}]")
 _QWEN_BPE_TOKENIZER_CLASSES = ("DreamTokenizer", "Qwen2Tokenizer", "Qwen2TokenizerFast")
 _SPECIAL_TOKEN_FIELDS = ("bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token")
+_FAST_TOKENIZER_FILE = pcre.compile(r"tokenizer\.(.*)\.json")
+_TOKENIZER_COMPATIBILITY_VERSION = (5, 26, 0)
 
 
 def _qwen_bytelevel_split(stages):
@@ -63,6 +83,279 @@ def normalize_legacy_metaspace(metadata):
     pre = visit(metadata.get("pre_tokenizer"))
     decoder = visit(metadata.get("decoder"))
     return pre or decoder
+
+
+def _version_key(value):
+    parts = []
+    for part in value.split("."):
+        digits = "".join(char for char in part if char.isdigit())
+        if not digits:
+            return None
+        parts.append(int(digits))
+    return tuple(parts)
+
+
+def _padded_version(parts, width=3):
+    return parts + (0,) * max(0, width - len(parts))
+
+
+def fast_tokenizer_file(files, *, compatibility=_TOKENIZER_COMPATIBILITY_VERSION):
+    """Select the newest compatible versioned tokenizer graph."""
+    versions = {}
+    for filename in files:
+        match = _FAST_TOKENIZER_FILE.search(filename)
+        if match is not None:
+            versions[match.group(1)] = filename
+
+    selected = "tokenizer.json"
+    for version in sorted(versions, key=lambda value: _version_key(value) or ()):
+        parts = _version_key(version)
+        if parts is None:
+            continue
+        if _padded_version(parts) > _padded_version(compatibility):
+            break
+        selected = versions[version]
+    return selected
+
+
+def prepare_serialized_tokenizer_file(source, *, cache_dir=None):
+    """Normalize legacy graph metadata and cache the derived graph.
+
+    ``source`` is an already-resolved local ``tokenizer.json`` path.  Return the
+    cached path when the graph needed normalization, or ``None`` when it did
+    not.  The source file is never modified.
+    """
+    metadata = json.loads(Path(source).read_bytes())
+    if not isinstance(metadata, dict):
+        raise ValueError(f"Tokenicer: serialized tokenizer must be an object: {source}")
+    if not normalize_legacy_metaspace(metadata):
+        return None
+    content = json.dumps(
+        metadata, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    digest = hashlib.sha256(content).hexdigest()
+    directory = (
+        Path(cache_dir) / "tokenicer" / "metaspace-v1"
+        if cache_dir is not None
+        else Path.home() / ".cache" / "tokenicer" / "metaspace-v1"
+    )
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{digest}.json"
+    try:
+        cached = target.read_bytes()
+    except FileNotFoundError:
+        cached = None
+    if cached == content:
+        return str(target)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=directory, prefix=f".{digest}-", delete=False
+        ) as stream:
+            temporary = stream.name
+            stream.write(content)
+        os.replace(temporary, target)
+    finally:
+        if temporary is not None:
+            Path(temporary).unlink(missing_ok=True)
+    return str(target)
+
+
+def _has_simple_added_tokens(entries):
+    return all(
+        isinstance(entry, dict)
+        and isinstance(entry.get("content"), str)
+        and entry["content"].isascii()
+        and not any(entry.get(key) for key in ("normalized", "lstrip", "rstrip", "single_word"))
+        for entry in entries
+    )
+
+
+def _has_qualified_qwen_graph(graph):
+    """Recognize the published Qwen2, Qwen3, Qwen3.5 and Qwen4 graph stages."""
+    pre = graph.get("pre_tokenizer") or {}
+    decoder = graph.get("decoder") or {}
+    processor = graph.get("post_processor") or {}
+    entries = graph.get("added_tokens", ())
+    if not all(isinstance(node, dict) for node in (pre, decoder, processor)):
+        return False
+    stages = pre.get("pretokenizers", ())
+    if (
+        graph.get("version") != "1.0"
+        or pre.get("type") != "Sequence"
+        or not isinstance(stages, list)
+        or len(stages) != 2
+        or not all(isinstance(stage, dict) for stage in stages)
+        or not isinstance(entries, (list, tuple))
+        or decoder.get("type") != "ByteLevel"
+        or processor.get("type") not in (None, "ByteLevel")
+        or graph.get("normalizer") not in (None, {"type": "NFC"})
+        or graph.get("padding") is not None
+        or graph.get("truncation") is not None
+    ):
+        return False
+    split, bytelevel = stages
+    pattern = split.get("pattern") or {}
+    return (
+        split.get("type") == "Split"
+        and isinstance(pattern, dict)
+        and pattern.get("Regex") in (_QWEN_PRETOKENIZE, _QWEN4_PRETOKENIZE)
+        and split.get("behavior") == "Isolated"
+        and split.get("invert") is False
+        and bytelevel.get("type") == "ByteLevel"
+        and bytelevel.get("add_prefix_space") is False
+        and bytelevel.get("use_regex") is False
+        and _has_simple_added_tokens(entries)
+    )
+
+
+def _has_qualified_classic_bytelevel_graph(graph):
+    """Recognize the explicit BART/RoBERTa and SmolLM2 graph profiles."""
+    pre = graph.get("pre_tokenizer") or {}
+    decoder = graph.get("decoder") or {}
+    processor = graph.get("post_processor") or {}
+    entries = graph.get("added_tokens", ())
+    if (
+        graph.get("version") != "1.0"
+        or not all(isinstance(node, dict) for node in (pre, decoder, processor))
+        or not isinstance(entries, (list, tuple))
+        or decoder.get("type") != "ByteLevel"
+        or any(graph.get(field) is not None for field in ("normalizer", "padding", "truncation"))
+    ):
+        return False
+
+    roberta = pre.get("type") == "ByteLevel" and processor.get("type") == "RobertaProcessing"
+    if roberta:
+        bytelevel = pre
+        if not all(
+            isinstance(processor.get(role), list)
+            and len(processor[role]) == 2
+            and isinstance(processor[role][0], str)
+            and type(processor[role][1]) is int
+            for role in ("cls", "sep")
+        ):
+            return False
+    else:
+        stages = pre.get("pretokenizers", ())
+        if (
+            pre.get("type") != "Sequence"
+            or processor.get("type") is not None
+            or not isinstance(stages, list)
+            or len(stages) != 2
+            or stages[0] != {"type": "Digits", "individual_digits": True}
+            or not isinstance(stages[1], dict)
+        ):
+            return False
+        bytelevel = stages[1]
+
+    return (
+        bytelevel.get("type") == "ByteLevel"
+        and bytelevel.get("add_prefix_space") is False
+        and bytelevel.get("use_regex", True) is True
+        and all(
+            isinstance(entry, dict)
+            and entry.get("special") is True
+            and isinstance(entry.get("content"), str)
+            and entry["content"].isascii()
+            and not entry.get("rstrip")
+            and not entry.get("single_word")
+            and (not entry.get("normalized") or roberta)
+            and (not entry.get("lstrip") or (roberta and entry["content"] == "<mask>"))
+            for entry in entries
+        )
+    )
+
+
+def serialized_graph_profile(tokenizer_file):
+    """Return the qualified native profile for a local tokenizer graph.
+
+    ``"classic_bytelevel"`` requires native pre-tokenization as well as native
+    BPE.  ``"qwen"`` requires native BPE.  ``None`` means the graph is outside
+    the qualified profiles and keeps the caller's serialized provider.
+    """
+    path = Path(tokenizer_file)
+    if path.name != "tokenizer.json" or not path.is_file():
+        return None
+    graph = json.loads(path.read_bytes())
+    if not isinstance(graph, dict):
+        return None
+    if _has_qualified_classic_bytelevel_graph(graph):
+        return "classic_bytelevel"
+    if _has_qualified_qwen_graph(graph):
+        return "qwen"
+    return None
+
+
+class _NativeByteLevelBPE:
+    def __init__(self, encoder, decoder):
+        self._encoder = encoder
+        self._decoder = decoder
+
+    def encode_single_piece(self, piece):
+        # Latin-1 maps each raw byte to exactly one code point for PairBPE.
+        return self._encoder.encode(piece.decode("latin-1"))
+
+    def decode_str(self, ids):
+        return self._decoder.decode_str(ids)
+
+
+def bind_bytelevel_bpe(vocabulary, ranks, byte_decoder):
+    """Bind exact pair-ranked encode and ByteLevel decode for legacy assets."""
+    try:
+        from .engines import EngineConfig
+        from .engines._jit import native
+    except ImportError:
+        return None
+
+    size = len(vocabulary)
+    if not size or any(
+        type(token_id) is not int or not 0 <= token_id < size
+        for token_id in vocabulary.values()
+    ):
+        return None
+
+    backend = native(EngineConfig())
+    pair_bpe = getattr(backend, "PairBPE", None)
+    if pair_bpe is None:
+        return None
+    try:
+        merges = array("I")
+        for rank, (pair, position) in enumerate(ranks.items()):
+            if len(pair) != 2 or position != rank:
+                return None
+            left, right = pair
+            merges.extend(
+                (vocabulary[left], vocabulary[right], vocabulary[left + right])
+            )
+
+        byte_symbols = {
+            byte: vocabulary[char] for char, byte in byte_decoder.items()
+        }
+        characters = array("I")
+        for byte in range(256):
+            symbol = byte_symbols[byte]
+            characters.extend((byte, symbol, symbol))
+        outputs = array(
+            "I", (token_id for token_id in range(size) for _ in range(2))
+        )
+
+        # Reject spellings outside the byte alphabet, including literal spaces.
+        alphabet = dict.fromkeys(range(256), 256)
+        alphabet.update({ord(char): byte for char, byte in byte_decoder.items()})
+        blob = bytearray()
+        offsets = array("I", [0])
+        token_ids = array("I")
+        for piece, token_id in vocabulary.items():
+            blob.extend(piece.translate(alphabet).encode("latin-1"))
+            offsets.append(len(blob))
+            token_ids.append(token_id)
+
+        # Each subject is already split by the checkpoint's own pattern.
+        encoder = pair_bpe(merges, r"(?s:.+)", characters, outputs)
+        decoder = backend.Encoder(r"(?!)", blob, offsets, token_ids)
+    except (KeyError, OverflowError, ValueError):
+        return None
+    return _NativeByteLevelBPE(encoder, decoder)
 
 
 class _SerializedTokenizer:
