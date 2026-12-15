@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add framework-neutral `tokenicer.legacy_bpe` helpers for end-of-word pair-ranked
+  BPE assets and native decode tables.
+- Expose `owned_fuse_decode` for Unigram `Fuse` graphs and accept legacy
+  `Metaspace` + `ByteFallback` graphs in `owned_byte_fallback_decode`.
 - Run qualified saved Qwen4 BPE spans through the C scanner with exact-only pieces enabled.
 
 - Decode saved Metaspace `never` and ByteFallback graphs such as XVERSE in C.

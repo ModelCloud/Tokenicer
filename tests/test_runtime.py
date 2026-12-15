@@ -25,6 +25,7 @@ from tokenicer.runtime import (
     _native_decoder_builder,
     _ScalarDecode,
     owned_byte_fallback_decode,
+    owned_fuse_decode,
 )
 
 
@@ -121,6 +122,66 @@ def test_byte_fallback_decode_waits_for_decode_volume():
     assert state is not None
     assert state.get_warm(False) is _UNSET
     assert state.get_warm(True) is _UNSET
+
+
+def test_byte_fallback_decode_accepts_metaspace_graph():
+    vocab = ["<unk>", "▁a", "<0xC3>", "<0xA9>", "▁", "a"]
+    model = models.BPE(
+        {piece: index for index, piece in enumerate(vocab)},
+        [],
+        unk_token="<unk>",
+        byte_fallback=True,
+    )
+    backend = Tokenizer(model)
+    backend.pre_tokenizer = pre_tokenizers.Metaspace(prepend_scheme="never")
+    backend.decoder = decoders.Sequence([decoders.Metaspace(prepend_scheme="never"), decoders.ByteFallback()])
+    backend.add_special_tokens([AddedToken("<skip>", special=True, normalized=False)])
+
+    state = owned_byte_fallback_decode(backend)
+    assert state is not None
+    row = [
+        backend.token_to_id("▁a"),
+        backend.token_to_id("<0xC3>"),
+        backend.token_to_id("<0xA9>"),
+        backend.token_to_id("<skip>"),
+    ]
+    for skip in (False, True):
+        decode = state._capture_decoder(skip)()
+        assert decode(row) == backend.decode(row, skip_special_tokens=skip)
+
+
+def test_fuse_decode_matches_unigram_provider_with_duplicate_spelling():
+    vocab = [(piece, -1.0) for piece in ("<unk>", "a", "b", "é")]
+    vocab.append(("b", -1.0))
+    backend = Tokenizer(models.Unigram(vocab, unk_id=0))
+    backend.decoder = decoders.Fuse()
+    backend.add_special_tokens(
+        [
+            AddedToken("<extra>", special=True, normalized=False),
+            AddedToken("b", special=True, normalized=False),
+        ]
+    )
+    backend.add_tokens([AddedToken("<ordinary>", special=False, normalized=False)])
+
+    state = owned_fuse_decode(backend)
+    assert state is not None
+    duplicate_ids = [token_id for token_id in range(backend.get_vocab_size()) if backend.id_to_token(token_id) == "b"]
+    assert len(duplicate_ids) == 2
+    row = [
+        backend.token_to_id("a"),
+        *duplicate_ids,
+        backend.token_to_id("<extra>"),
+        backend.token_to_id("<ordinary>"),
+    ]
+    for skip in (False, True):
+        decode = state._capture_decoder(skip)()
+        assert decode(row) == backend.decode(row, skip_special_tokens=skip)
+
+
+def test_fuse_decode_declines_other_decoders():
+    backend = Tokenizer(models.Unigram([("<unk>", -1.0), ("a", -1.0)], unk_id=0))
+    backend.decoder = decoders.WordPiece()
+    assert owned_fuse_decode(backend) is None
 
 
 @pytest.mark.parametrize(

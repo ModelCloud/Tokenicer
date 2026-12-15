@@ -33,9 +33,12 @@ compact native decode:
 - `_OwnedDecode`, `_DecodeVocabulary`, and `_native_decoder_builder` for
   ByteLevel BPE decode.
 - `_OwnedByteFallbackDecode` and `owned_byte_fallback_decode` for Metaspace
-  ByteFallback graphs, including vocabulary-volume gating.
+  ByteFallback graphs, including legacy `Metaspace` + `ByteFallback` graphs
+  and vocabulary-volume gating.
 - `_OwnedDelimiterDecode` and `owned_delimiter_decode` for BPE suffix and
   XGLM Metaspace boundaries.
+- `_OwnedFuseDecode` and `owned_fuse_decode` for Unigram graphs with a `Fuse`
+  decoder.
 - `OwnedQwenDecode` for scalar ASCII calibration rows on Qwen ByteLevel BPE
   graphs.
 
@@ -67,6 +70,10 @@ overrides from checkpoint metadata with caller values taking precedence.
 `tokenicer.bytelevel` exposes `bytes_to_unicode()`, `get_pairs()`, and
 `decode_mixed_bytelevel_tokens()` for ByteLevel BPE providers and Python
 fallbacks.
+
+`tokenicer.legacy_bpe` exposes `EndOfWordBPE`, `NativeWordBPE`, and
+`native_bpe_decoder()` for legacy vocabulary files that predate serialized
+tokenizer graphs.
 
 ## Chat template integration
 
