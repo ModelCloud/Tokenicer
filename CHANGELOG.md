@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Add framework-neutral `tokenicer.legacy_bpe` helpers for end-of-word pair-ranked
-  BPE assets and native decode tables.
-- Expose `owned_fuse_decode` for Unigram `Fuse` graphs and accept legacy
-  `Metaspace` + `ByteFallback` graphs in `owned_byte_fallback_decode`.
 - Run qualified saved Qwen4 BPE spans through the C scanner with exact-only pieces enabled.
 
 - Decode saved Metaspace `never` and ByteFallback graphs such as XVERSE in C.
@@ -89,6 +85,13 @@
 - Batch greedy WordPiece segmentation in native code for lean BERT checkpoint and vocabulary-only loads, with faster ASCII cleanup and pre-tokenization.
 - Reconstruct lean BERT checkpoint WordPiece decode text in native code using a lazily built table for first and subsequent token forms.
 - Defer the native WordPiece table on short cold decode requests.
+
+## 0.1.10
+
+- Add framework-neutral `tokenicer.legacy_bpe` helpers for end-of-word pair-ranked
+  BPE assets and native decode tables.
+- Expose `owned_fuse_decode` for Unigram `Fuse` graphs and accept legacy
+  `Metaspace` + `ByteFallback` graphs in `owned_byte_fallback_decode`.
 
 ## 0.1.9
 
