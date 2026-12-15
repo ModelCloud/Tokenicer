@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,14 @@ from tokenicer.local_asset import (
     prepare_serialized_tokenizer_file,
     serialized_graph_profile,
 )
-from tokenicer.runtime import _UNSET, SavedGraphEncoder, _DecodeVocabulary, owned_byte_fallback_decode
+from tokenicer.runtime import (
+    _UNSET,
+    SavedGraphEncoder,
+    _DecodeVocabulary,
+    _native_decoder_builder,
+    _ScalarDecode,
+    owned_byte_fallback_decode,
+)
 
 
 class _Provider:
@@ -259,3 +267,46 @@ def test_prepare_serialized_tokenizer_file_skips_current_graphs(tmp_path):
         encoding="utf-8",
     )
     assert prepare_serialized_tokenizer_file(source, cache_dir=tmp_path / "cache") is None
+
+
+def test_scalar_decode_adapter_validates_container_and_bounds():
+    calls = []
+
+    def decode(ids):
+        calls.append(ids)
+        return "".join(str(token_id) for token_id in ids)
+
+    adapter = _ScalarDecode(decode, 3)
+    assert adapter._try_decode_compact([0, 2]) == "02"
+    for invalid in ([3], [-1], [True], ["1"], None, {0}, "0"):
+        assert adapter._try_decode_compact(invalid) is None
+    assert calls == [[0, 2]]
+
+
+def test_native_decoder_builder_adapts_cpython_312_decode_str(monkeypatch):
+    if sys.version_info[:2] != (3, 12):
+        pytest.skip("the decode_str adapter is selected only on CPython 3.12")
+
+    from tokenicer.engines import _saved_graph
+
+    class ReleasedEncoder:
+        def __init__(self, pieces):
+            self.pieces = dict(pieces.items())
+
+        def decode_str(self, ids):
+            return "".join(self.pieces[token_id] for token_id in ids)
+
+    monkeypatch.setattr(_saved_graph, "_native_bytelevel_decoder", ReleasedEncoder)
+    decode = _native_decoder_builder()({0: "a", 1: "b"})
+    assert decode._try_decode_compact([0, 1]) == "ab"
+    assert decode._try_decode_compact([2]) is None
+
+
+def test_native_decoder_builder_requires_native_table_on_cpython_312(monkeypatch):
+    if sys.version_info[:2] != (3, 12):
+        pytest.skip("the decode_str adapter is selected only on CPython 3.12")
+
+    from tokenicer.engines import _saved_graph
+
+    monkeypatch.delattr(_saved_graph, "_native_bytelevel_decoder", raising=False)
+    assert _native_decoder_builder() is None

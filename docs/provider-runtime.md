@@ -39,6 +39,10 @@ compact native decode:
 - `OwnedQwenDecode` for scalar ASCII calibration rows on Qwen ByteLevel BPE
   graphs.
 
+`_native_decoder_builder()` returns the compact decoder path on CPython
+3.13/3.14 and adapts the generic `decode_str` entry point through
+`_ScalarDecode` on CPython 3.12.
+
 The backend is duck-typed. Pass `builders=None` to explicitly disable native
 ByteFallback construction, or `calibration_builder=None` to disable Qwen
 calibration encoding.
