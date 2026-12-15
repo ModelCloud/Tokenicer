@@ -277,6 +277,20 @@ def _byte_fallback_descriptor(backend, *, max_bpe_vocab_size=_MAX_BPE_VOCAB_SIZE
         return None
     node = json.loads(decoder.__getstate__())
     stages = node.get("decoders", ())
+    if stages:
+        metaspace = dict(stages[0])
+        metaspace.pop("split", None)
+        if (
+            len(stages) == 2
+            and metaspace
+            == {
+                "type": "Metaspace",
+                "replacement": "▁",
+                "prepend_scheme": "never",
+            }
+            and stages[1] == {"type": "ByteFallback"}
+        ):
+            return node
     if stages[:3] == [
         {"type": "Replace", "pattern": {"String": "▁"}, "content": " "},
         {"type": "ByteFallback"},
@@ -408,6 +422,68 @@ def owned_byte_fallback_decode(
         descriptor=descriptor,
         build_after_ids=build_after_ids,
     )
+
+
+class _OwnedFuseDecode(_OwnedDecode):
+    """Decode Unigram Fuse graphs from an immutable native piece table."""
+
+    def __init__(self, backend, build_decoder, build_skip_mask):
+        super().__init__(backend, build_decoder)
+        self._build_locks[True] = self._build_locks[False]
+        self._build_skip_mask = build_skip_mask
+        self._shared = _UNSET
+
+    def _capture_decoder(self, skip_special_tokens):
+        if self._shared is not _UNSET:
+            return partial(self._select_decoder, skip_special_tokens)
+        if _decoder_kind(self.backend.decoder) != "Fuse" or _model_kind(self.backend) != "Unigram":
+            return None
+        pieces = _DecodeVocabulary(self.backend, False)
+        # Rust skips by spelling, including other model IDs with the same
+        # spelling. Fuse makes an empty ordinary spelling harmless to mask too.
+        skipped_spellings = {
+            self.backend.id_to_token(token_id)
+            for token_id in self.backend.get_added_tokens_decoder()
+            if self.backend.decode([token_id], skip_special_tokens=True) == ""
+        }
+        return partial(self._build_shared, pieces, skipped_spellings, skip_special_tokens)
+
+    def _build_shared(self, pieces, skipped_spellings, skip_special_tokens):
+        skipped_ids = []
+
+        def table_pieces():
+            for token_id, piece in pieces.items():
+                if piece in skipped_spellings:
+                    skipped_ids.append(token_id)
+                yield token_id, piece
+
+        decoder = self.build_decoder(table_pieces(), str.encode)
+        self._shared = decoder, self._build_skip_mask(skipped_ids, pieces.size)
+        return self._select_decoder(skip_special_tokens)
+
+    def _select_decoder(self, skip_special_tokens):
+        decoder, skip_bits = self._shared
+        if skip_special_tokens and skip_bits is None:
+            return None
+        if skip_special_tokens and skip_bits:
+            decode = getattr(decoder, "_try_decode_compact_filtered", None)
+            if decode is not None:
+                return lambda ids: decode(ids, skip_bits)
+            return None
+        return getattr(decoder, "_try_decode_compact", None)
+
+
+def owned_fuse_decode(backend, *, builders=_UNSET):
+    """Build native decode state for Unigram graphs with a Fuse decoder."""
+    if _decoder_kind(backend.decoder) != "Fuse" or _model_kind(backend) != "Unigram":
+        return None
+    if builders is _UNSET:
+        from .engines._saved_graph import _decode_skip_bits, _native_piece_decoder
+
+        builders = (_native_piece_decoder, _decode_skip_bits)
+    if builders is None:
+        return None
+    return _OwnedFuseDecode(backend, *builders)
 
 
 class _MarkerVocabulary(_DecodeVocabulary):
@@ -885,6 +961,7 @@ __all__ = [
     "_OwnedByteFallbackDecode",
     "_OwnedDecode",
     "_OwnedDelimiterDecode",
+    "_OwnedFuseDecode",
     "_ScalarDecode",
     "_byte_fallback_descriptor",
     "_build_calibration_encoder",
@@ -895,4 +972,5 @@ __all__ = [
     "_supports_compact_decode",
     "owned_byte_fallback_decode",
     "owned_delimiter_decode",
+    "owned_fuse_decode",
 ]
