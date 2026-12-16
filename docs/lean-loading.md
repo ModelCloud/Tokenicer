@@ -106,7 +106,14 @@ ID iterators, including on model-only SentencePiece checkpoints.
   engine matches, segments, and maps ordinary words in one call and decodes
   through the native byte reconstruction table when available.
 - `tokenizer_config.json`: special-token ids and `add_bos_token` /
-  `add_eos_token`.
+  `add_eos_token`. When either flag is true, the loader applies it to
+  serialized graphs too, including ByteLevel BPE graphs whose saved
+  post-processor adds no boundary tokens (for example DeepSeek-V2 and
+  DeepSeek-V3 checkpoints). This preserves the published checkpoint defaults
+  used by release-era Transformers. Pass `special_tokens=False` to `encode()`
+  to omit those boundaries. Some newer Transformers releases select a generic
+  ByteLevel backend that ignores these config flags; Tokenicer intentionally
+  keeps the checkpoint's declared behavior.
 
 Each checkpoint JSON file that `load()` reads must contain a JSON object.
 A different top-level value raises `ValueError` with the file path.
@@ -282,7 +289,10 @@ current messages, configuration, and keyword arguments.
   Versioned regex Replace and empty-literal Replace normalizers use the
   serialized pipeline to preserve match boundaries. A top-level empty-literal
   Replace inserts one replacement at each boundary of nonempty input when
-  the graph has no pre-tokenizer. Sparse saved
+  the graph has no pre-tokenizer. A pre-tokenizer graph containing ByteLevel
+  repeats the leading replacement before splitting, matching the saved
+  transform; other pre-tokenizers keep the single leading replacement.
+  Sparse saved
   standalone Split graphs also use that pipeline when a lean encode
   encounters an unknown symbol, including older graphs with a saved
   ByteLevel decoder and no version field.

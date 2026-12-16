@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 14
+#define TOKENICER_ABI_VERSION 15
 #define TOKENICER_UNICODE_GUARD_BYTES (0x110000u / 8u)
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
@@ -455,6 +455,24 @@ typedef struct {
     int (*saved_unigram_encode_aligned)(
         const tokenicer_saved_unigram *model, const uint8_t *text, size_t length,
         tokenicer_alignment *out);
+    /*
+     * ABI v15: decode WordPiece token IDs using a table that stores a
+     * separate first-token surface at ``id + first_offset``.
+     *
+     * IDs whose bit is set in skip_bits are omitted before selection. IDs at
+     * or above first_offset, IDs beyond the table, and IDs absent from the
+     * decode table are skipped as unknown. The first retained ID is looked up
+     * at ``id + first_offset``; later retained IDs use ``id``. If the shifted
+     * entry is absent, that ID is skipped as unknown.
+     *
+     * Return codes and buffer ownership match decode(): 0 on success, -1 for
+     * invalid arguments, and -3 with the exact required size in *out_len.
+     */
+    int (*decode_wordpiece)(const tokenicer_encoder *encoder,
+                            const uint32_t *ids, size_t count,
+                            uint32_t first_offset, const uint8_t *skip_bits,
+                            size_t skip_bytes, uint8_t *buffer, size_t capacity,
+                            size_t *out_len);
 } TokenicerApi;
 
 #ifdef __cplusplus

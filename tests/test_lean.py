@@ -1583,6 +1583,79 @@ def test_lean_wordpiece_short_cold_decode_defers_native_table(tmp_path, monkeypa
     assert builds == [None]
 
 
+def test_lean_wordpiece_native_decode_skips_python_selection(tmp_path, monkeypatch):
+    from tokenicer.engines import wordpiece
+
+    vocab = {"[UNK]": 0, "a": 1, "##b": 2, "x": 3}
+    reference = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    row = [1, 2, 3, 0] * 40
+    expected = reference.decode(row)
+    assert tokenizer.decode(row) == expected
+
+    def unexpected_index(*_args):
+        pytest.fail("warm WordPiece decode selected IDs in Python")
+
+    monkeypatch.setattr(wordpiece, "integer_index", unexpected_index)
+    assert tokenizer.decode(row) == expected
+    assert tokenizer.decode(tuple(row)) == expected
+    assert tokenizer.decode(iter(row)) == expected
+    filtered = [-1, 4, 2**42, *row]
+    assert tokenizer.decode(iter(filtered)) == expected
+
+
+def test_lean_wordpiece_native_decode_snapshots_mutable_list(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    reference = Tokenizer(models.WordPiece({"[UNK]": 0, "a": 1, "b": 2}))
+    reference.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    reference.decoder = decoders.WordPiece()
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+    tokenizer.decode([1] * 64)
+
+    rows = ([1] * 16384, [2] * 16384)
+    expected = tuple(reference.decode(row) for row in rows)
+    ids = rows[0].copy()
+    assert tokenizer.decode(ids) == expected[0]
+    start = Barrier(2)
+    stop = Event()
+
+    def resize():
+        start.wait(timeout=5)
+        while not stop.is_set():
+            ids[:] = rows[1]
+            ids[:] = rows[0]
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        writer = pool.submit(resize)
+        try:
+            start.wait(timeout=5)
+            for _ in range(16):
+                assert tokenizer.decode(ids) in expected
+        finally:
+            stop.set()
+        writer.result(timeout=5)
+    assert tokenizer.decode(ids) == expected[0]
+
+    calls = []
+
+    class IntegerLike:
+        def __index__(self):
+            calls.append(None)
+            ids[1] = 2
+            return 1
+
+    ids = [IntegerLike(), *([1] * 64)]
+    assert tokenizer.decode(ids) == reference.decode([1] * len(ids))
+    assert calls == [None]
+
+
 def test_saved_wordpiece_unicode_uses_checkpoint_tables(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -3175,6 +3248,44 @@ def test_saved_bytelevel_bpe_matches_normalized_added_specials(tmp_path):
                 tokenizer.decode(ids, skip_special_tokens=skip_specials)
                 == reference.decode(ids, skip_special_tokens=skip_specials)
             )
+
+
+@pytest.mark.parametrize("add_boundaries", [False, True])
+def test_saved_bytelevel_bpe_applies_checkpoint_bos_and_eos(tmp_path, add_boundaries):
+    from tokenicer.lean import _BYTE_ENCODER
+
+    vocab = {char: byte for byte, char in _BYTE_ENCODER.items()}
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens(
+        [AddedToken("<s>", special=True), AddedToken("</s>", special=True)]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "bos_token": "<s>",
+                "eos_token": "</s>",
+                "add_bos_token": add_boundaries,
+                "add_eos_token": add_boundaries,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    tokenizer = load(tmp_path)
+    content = reference.encode("a").ids
+    expected = [256, *content, 257] if add_boundaries else content
+    assert tokenizer.encode("a") == expected
+    assert tokenizer.encode("a", special_tokens=False) == content
+    assert tokenizer(["a", ""])["input_ids"] == (
+        [expected, [256, 257]] if add_boundaries else [content, []]
+    )
+    assert tokenizer.decode(expected, skip_special_tokens=True) == "a"
+    assert tokenizer.decode(expected, skip_special_tokens=False) == (
+        "<s>a</s>" if add_boundaries else "a"
+    )
 
 
 def test_bpe_ordinary_added_tokens_match_serialized_graph(tmp_path):

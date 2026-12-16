@@ -1025,6 +1025,164 @@ static void tc_scratch_trim(tc_decode_scratch *scratch) {
     }
 }
 
+static int tc_wordpiece_push(tc_decode_scratch *scratch, size_t *count,
+                             uint32_t id) {
+    if (*count >= scratch->ids_capacity) {
+        size_t capacity = scratch->ids_capacity ? scratch->ids_capacity : 64;
+        if (capacity > SIZE_MAX / 2) {
+            capacity = *count + 1;
+        } else {
+            capacity *= 2;
+        }
+        if (capacity <= *count || capacity > SIZE_MAX / sizeof(uint32_t)) {
+            return -1;
+        }
+        if (tc_scratch_ids_reserve(scratch, capacity) != 0) {
+            return -1;
+        }
+    }
+    scratch->ids[(*count)++] = id;
+    return 0;
+}
+
+/*
+ * Read one public WordPiece token ID. In strict mode an out-of-range value
+ * raises OverflowError, matching SavedGraph's unsigned 32-bit validation.
+ * Otherwise out-of-range values are marked invalid and skipped.
+ */
+static int tc_wordpiece_read_id(PyObject *item, int strict, int *valid,
+                                uint32_t *id) {
+    PyObject *indexed = NULL;
+    PyObject *number = item;
+    int overflow = 0;
+    long long value;
+
+    *valid = 0;
+    if (!PyLong_CheckExact(number)) {
+        indexed = PyNumber_Index(item);
+        if (indexed == NULL) {
+            return -1;
+        }
+        number = indexed;
+    }
+#if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_LIMITED_API)
+    if (PyUnstable_Long_IsCompact((PyLongObject *)number)) {
+        Py_ssize_t compact =
+            PyUnstable_Long_CompactValue((PyLongObject *)number);
+        if (compact >= 0 && (unsigned long long)compact <= 0xffffffffULL) {
+            *id = (uint32_t)compact;
+            *valid = 1;
+            Py_XDECREF(indexed);
+            return 0;
+        }
+        if (strict) {
+            Py_XDECREF(indexed);
+            PyErr_SetString(
+                PyExc_OverflowError,
+                "token ID does not fit in an unsigned 32-bit integer");
+            return -1;
+        }
+        Py_XDECREF(indexed);
+        return 0;
+    }
+#endif
+    value = PyLong_AsLongLongAndOverflow(number, &overflow);
+    if (value == -1 && PyErr_Occurred()) {
+        Py_XDECREF(indexed);
+        return -1;
+    }
+    if (overflow != 0 || value < 0 || (unsigned long long)value > 0xffffffffULL) {
+        if (strict) {
+            Py_XDECREF(indexed);
+            PyErr_SetString(
+                PyExc_OverflowError,
+                "token ID does not fit in an unsigned 32-bit integer");
+            return -1;
+        }
+    } else {
+        *id = (uint32_t)value;
+        *valid = 1;
+    }
+    Py_XDECREF(indexed);
+    return 0;
+}
+
+static int tc_parse_wordpiece_ids(PyObject *tokens_obj,
+                                  tc_decode_scratch *scratch, int strict,
+                                  size_t *count_out) {
+    PyObject *sequence = NULL;
+    PyObject *iterator = NULL;
+    size_t count = 0;
+    int status = -1;
+
+    if (PyList_CheckExact(tokens_obj)) {
+        sequence = PyList_AsTuple(tokens_obj);
+        if (sequence == NULL) {
+            return -1;
+        }
+    } else if (PyTuple_CheckExact(tokens_obj)) {
+        sequence = tokens_obj;
+        Py_INCREF(sequence);
+    }
+    if (sequence != NULL) {
+        Py_ssize_t length = PyTuple_GET_SIZE(sequence);
+        if (length > 0 &&
+            tc_scratch_ids_reserve(scratch, (size_t)length) != 0) {
+            PyErr_NoMemory();
+            goto done;
+        }
+        for (Py_ssize_t index = 0; index < length; index++) {
+            uint32_t id;
+            int valid;
+            if (tc_wordpiece_read_id(PyTuple_GET_ITEM(sequence, index), strict,
+                                     &valid, &id) != 0) {
+                goto done;
+            }
+            if (!valid) {
+                continue;
+            }
+            if (tc_wordpiece_push(scratch, &count, id) != 0) {
+                PyErr_NoMemory();
+                goto done;
+            }
+        }
+    } else {
+        iterator = PyObject_GetIter(tokens_obj);
+        if (iterator == NULL) {
+            goto done;
+        }
+        for (;;) {
+            PyObject *item = PyIter_Next(iterator);
+            uint32_t id;
+            int valid;
+            if (item == NULL) {
+                if (PyErr_Occurred()) {
+                    goto done;
+                }
+                break;
+            }
+            if (tc_wordpiece_read_id(item, strict, &valid, &id) != 0) {
+                Py_DECREF(item);
+                goto done;
+            }
+            Py_DECREF(item);
+            if (!valid) {
+                continue;
+            }
+            if (tc_wordpiece_push(scratch, &count, id) != 0) {
+                PyErr_NoMemory();
+                goto done;
+            }
+        }
+    }
+    *count_out = count;
+    status = 0;
+done:
+    Py_XDECREF(iterator);
+    Py_XDECREF(sequence);
+    return status;
+}
+
 /* This loop uses CPython 3.13 and 3.14's compact-integer layout. */
 #if PY_VERSION_HEX >= 0x030D0000 && PY_VERSION_HEX < 0x030F0000 && \
     !defined(Py_LIMITED_API) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
@@ -1187,6 +1345,124 @@ static int tc_inline_decode_filtered_row(PyObject *row, const uint64_t *table,
                                      start_index, start_position, resume_index,
                                      resume_position, ids_left, length,
                                      skip_bits, skip_bytes);
+}
+
+/*
+ * Decode a WordPiece row directly from a list or tuple of compact integers.
+ * Returns 1 when complete, -3 when the buffer was too small (with *length set
+ * to the exact size), 0 to request the general decoder, or -1 on error.
+ */
+static int tc_inline_wordpiece_row(PyObject *row, const uint64_t *table,
+                                   const uint8_t *blob, uint32_t max_id,
+                                   uint32_t first_offset, uint8_t *buffer,
+                                   size_t capacity, size_t *length,
+                                   const uint8_t *skip_bits, size_t skip_bytes,
+                                   int strict) {
+    int list = PyList_CheckExact(row);
+    int fallback = 0;
+    int overflow_error = 0;
+    int size_error = 0;
+    int value_error = 0;
+    int fits = 1;
+    int first = 1;
+    size_t index;
+    size_t count;
+    size_t total = 0;
+
+    if (!list && !PyTuple_CheckExact(row)) {
+        return 0;
+    }
+    Py_BEGIN_CRITICAL_SECTION(row);
+    count = (size_t)(list ? PyList_GET_SIZE(row) : PyTuple_GET_SIZE(row));
+    PyObject *const *items = list ? ((PyListObject *)row)->ob_item
+                                  : ((PyTupleObject *)row)->ob_item;
+    for (index = 0; index < count; index++) {
+        PyObject *item = items[index];
+        const PyLongObject *number;
+        uintptr_t tag;
+        long long value;
+        int overflow = 0;
+        uint32_t id;
+        uint64_t target_id;
+        uint64_t entry;
+        size_t size;
+
+        if (!PyLong_CheckExact(item)) {
+            fallback = 1;
+            break;
+        }
+        number = (const PyLongObject *)item;
+        tag = number->long_value.lv_tag;
+        if (tag < (2u << _PyLong_NON_SIZE_BITS) && !(tag & 2u)) {
+            value = (tag & 1u) ? 0 : (long long)number->long_value.ob_digit[0];
+        } else {
+            value = PyLong_AsLongLongAndOverflow(item, &overflow);
+            if (value == -1 && PyErr_Occurred()) {
+                value_error = 1;
+                break;
+            }
+        }
+        if (overflow != 0 || value < 0 ||
+            (unsigned long long)value > 0xffffffffULL) {
+            if (strict) {
+                overflow_error = 1;
+                break;
+            }
+            continue;
+        }
+        id = (uint32_t)value;
+        if (tc_skip_decode_id(id, skip_bits, skip_bytes) ||
+            id >= first_offset) {
+            continue;
+        }
+        target_id = (uint64_t)id +
+                    (first ? (uint64_t)first_offset : 0);
+        if (target_id > max_id) {
+            continue;
+        }
+        entry = table[target_id];
+        if (entry == UINT64_MAX) {
+            continue;
+        }
+        size = tc_decode_inline_size(entry);
+        if (size > SIZE_MAX - total) {
+            size_error = 1;
+            break;
+        }
+        if (fits) {
+            if (size <= capacity - total) {
+                int written = tc_decode_inline_entry(
+                    entry, blob, buffer + total, capacity - total);
+                if (written < 0) {
+                    size_error = 1;
+                    break;
+                }
+            } else {
+                fits = 0;
+            }
+        }
+        total += size;
+        first = 0;
+    }
+    Py_END_CRITICAL_SECTION();
+    if (fallback) {
+        return 0;
+    }
+    if (value_error) {
+        return -1;
+    }
+    if (overflow_error) {
+        PyErr_SetString(
+            PyExc_OverflowError,
+            "token ID does not fit in an unsigned 32-bit integer");
+        return -1;
+    }
+    if (size_error) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    *length = total;
+    return fits ? 1 : -3;
 }
 
 #endif
@@ -1399,6 +1675,153 @@ static PyObject *TcEncoder_decode_str(TcEncoderObject *self, PyObject *args) {
         return NULL;
     }
     return tc_decode_str(self, tokens_obj, errors, 0, NULL, 0);
+}
+
+static PyObject *TcEncoder_decode_wordpiece(TcEncoderObject *self,
+                                            PyObject *args) {
+    PyObject *tokens_obj;
+    PyObject *skip_obj = Py_None;
+    unsigned long first_offset_arg;
+    int strict = 0;
+    uint32_t first_offset;
+    uint32_t max_id;
+    const uint8_t *skip_bits = NULL;
+    size_t skip_bytes = 0;
+    tc_decode_scratch *scratch;
+    size_t length = 0;
+    size_t capacity;
+    uint8_t *bytes;
+    PyObject *output;
+    int result = 0;
+    int have_bytes = 0;
+
+    if (!PyArg_ParseTuple(args, "Ok|Op", &tokens_obj, &first_offset_arg,
+                          &skip_obj, &strict)) {
+        return NULL;
+    }
+    if (self->encoder == NULL) {
+        PyErr_SetString(PyExc_RuntimeError, "encoder is not initialized");
+        return NULL;
+    }
+    if (first_offset_arg == 0 || first_offset_arg > UINT32_MAX) {
+        PyErr_SetString(PyExc_ValueError,
+                        "first_offset must be a positive 32-bit token ID");
+        return NULL;
+    }
+    first_offset = (uint32_t)first_offset_arg;
+    max_id = tc_encoder_max_id(self->encoder);
+    if (first_offset > max_id) {
+        PyErr_SetString(PyExc_ValueError,
+                        "first_offset exceeds the decode table");
+        return NULL;
+    }
+    if (skip_obj != Py_None) {
+        if (!PyBytes_CheckExact(skip_obj)) {
+            PyErr_SetString(PyExc_TypeError,
+                            "decode skip mask must be bytes or None");
+            return NULL;
+        }
+        skip_bits = (const uint8_t *)PyBytes_AS_STRING(skip_obj);
+        skip_bytes = (size_t)PyBytes_GET_SIZE(skip_obj);
+    }
+    scratch = tc_decode_scratch_get();
+    if (scratch == NULL) {
+        PyErr_NoMemory();
+        return NULL;
+    }
+
+#ifdef TC_PY_INLINE_DECODE
+    if (PyList_CheckExact(tokens_obj) || PyTuple_CheckExact(tokens_obj)) {
+        uint32_t table_max_id;
+        const uint8_t *blob;
+        const uint64_t *table = tc_encoder_inline_decode_table(
+            self->encoder, &table_max_id, &blob);
+        if (table != NULL) {
+            size_t hint = (size_t)(PyList_CheckExact(tokens_obj)
+                                       ? PyList_GET_SIZE(tokens_obj)
+                                       : PyTuple_GET_SIZE(tokens_obj));
+            if (hint <= (SIZE_MAX - 16) / TC_DECODE_BYTES_PER_TOKEN &&
+                tc_decode_scratch_reserve(
+                    scratch, hint * TC_DECODE_BYTES_PER_TOKEN + 16) == 0) {
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    result = tc_inline_wordpiece_row(
+                        tokens_obj, table, blob, table_max_id, first_offset,
+                        scratch->bytes, scratch->capacity, &length, skip_bits,
+                        skip_bytes, strict);
+                    if (result == 1) {
+                        have_bytes = 1;
+                        break;
+                    }
+                    if (result == -1) {
+                        tc_scratch_trim(scratch);
+                        return NULL;
+                    }
+                    if (result == 0 || length <= scratch->capacity ||
+                        tc_decode_scratch_reserve(scratch, length) != 0) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+#endif
+
+    if (!have_bytes) {
+        size_t count = 0;
+        if (tc_parse_wordpiece_ids(tokens_obj, scratch, strict, &count) != 0) {
+            tc_scratch_trim(scratch);
+            return NULL;
+        }
+        if (count > (SIZE_MAX - 16) / TC_DECODE_BYTES_PER_TOKEN ||
+            tc_decode_scratch_reserve(
+                scratch, count * TC_DECODE_BYTES_PER_TOKEN + 16) != 0) {
+            tc_scratch_trim(scratch);
+            PyErr_NoMemory();
+            return NULL;
+        }
+        for (;;) {
+            Py_BEGIN_ALLOW_THREADS
+            result = tc_encoder_decode_wordpiece(
+                self->encoder, scratch->ids, count, first_offset, skip_bits,
+                skip_bytes, scratch->bytes, scratch->capacity, &length);
+            Py_END_ALLOW_THREADS
+            if (result != -3) {
+                break;
+            }
+            if (length <= scratch->capacity ||
+                tc_decode_scratch_reserve(scratch, length) != 0) {
+                result = -1;
+                break;
+            }
+        }
+        if (result != 0) {
+            tc_scratch_trim(scratch);
+            if (result == -1) {
+                PyErr_NoMemory();
+                return NULL;
+            }
+            tc_error_from_code(result);
+            return NULL;
+        }
+    }
+    if (length > PY_SSIZE_T_MAX) {
+        tc_scratch_trim(scratch);
+        PyErr_NoMemory();
+        return NULL;
+    }
+    capacity = scratch->capacity;
+    bytes = scratch->bytes;
+    scratch->bytes = NULL;
+    scratch->capacity = 0;
+    output = tc_decode_utf8((const char *)bytes, (Py_ssize_t)length, "replace");
+    if (scratch->bytes == NULL) {
+        scratch->bytes = bytes;
+        scratch->capacity = capacity;
+    } else {
+        free(bytes);
+    }
+    tc_scratch_trim(scratch);
+    return output;
 }
 
 #ifdef TC_PY_INLINE_DECODE
@@ -1642,6 +2065,8 @@ static PyMethodDef TcEncoder_methods[] = {
      "Concatenate the byte strings for a sequence of token ids."},
     {"decode_str", (PyCFunction)TcEncoder_decode_str, METH_VARARGS,
      "Decode token ids straight to str, avoiding an intermediate bytes copy."},
+    {"decode_wordpiece", (PyCFunction)TcEncoder_decode_wordpiece, METH_VARARGS,
+     "Decode WordPiece ids with the first-token table offset."},
 #ifdef TC_PY_INLINE_DECODE
     {"_try_decode_compact", (PyCFunction)TcEncoder_try_decode_compact, METH_O,
      "Decode known compact IDs or return None without coercing token IDs."},

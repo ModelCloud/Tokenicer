@@ -277,6 +277,13 @@ offsets in that piece. Byte-fallback IDs from the same unknown run share
 its complete range. The piece index is zero, and `alignment_free` releases
 the result.
 
+ABI v15 appends `decode_wordpiece`. It decodes IDs from a table that stores
+first-token and subsequent-token surfaces at `id` and `id + first_offset`.
+IDs marked in the optional skip bitset are omitted before selection; IDs at or
+above `first_offset` and IDs absent from the table are skipped as unknown. The
+first retained ID uses `id + first_offset`, and later retained IDs use `id`.
+Return codes and buffer ownership match `decode`.
+
 ## Fuzzing
 
 `tests/fuzz/fuzz_encoder.c` is a libFuzzer harness over the same table. See

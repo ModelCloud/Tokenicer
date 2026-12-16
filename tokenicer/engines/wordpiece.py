@@ -363,12 +363,7 @@ class _CheckpointWordPieceProcessor(WordPieceProcessor):
         decoder, first_offset = tables
         if decoder is None:
             return super().decode(ids)
-        selected = [
-            number for number in map(integer_index, ids) if number in self._id_to_token
-        ]
-        if selected:
-            selected[0] += first_offset
-        return decoder.decode_str(selected)
+        return decoder.decode_wordpiece(ids, first_offset, None, False)
 
 
 __all__ = ["WordPieceProcessor"]

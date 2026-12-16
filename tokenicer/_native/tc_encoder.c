@@ -540,6 +540,109 @@ int tc_encoder_decode_filtered(const tc_encoder *encoder, const uint32_t *ids,
                           NULL, skip_bits, skip_bytes);
 }
 
+int tc_encoder_decode_wordpiece(const tc_encoder *encoder, const uint32_t *ids,
+                                size_t count, uint32_t first_offset,
+                                const uint8_t *skip_bits, size_t skip_bytes,
+                                uint8_t *buffer, size_t capacity,
+                                size_t *out_len) {
+    size_t index;
+    size_t position = 0;
+    size_t total = 0;
+    int fits = 1;
+    int first = 1;
+
+    if (encoder == NULL || out_len == NULL ||
+        (count != 0 && ids == NULL) ||
+        (capacity != 0 && buffer == NULL) ||
+        (skip_bytes != 0 && skip_bits == NULL) ||
+        first_offset == 0) {
+        return -1;
+    }
+    if (encoder->dec_inline != NULL) {
+        for (index = 0; index < count; index++) {
+            uint32_t token_id = ids[index];
+            uint64_t target_id;
+            uint64_t entry;
+            size_t size;
+
+            if (tc_skip_decode_id(token_id, skip_bits, skip_bytes) ||
+                token_id >= first_offset) {
+                continue;
+            }
+            target_id = (uint64_t)token_id +
+                        (first ? (uint64_t)first_offset : 0);
+            if (target_id > encoder->max_id) {
+                continue;
+            }
+            entry = encoder->dec_inline[target_id];
+            if (entry == UINT64_MAX) {
+                continue;
+            }
+            size = tc_decode_inline_size(entry);
+            if (size > SIZE_MAX - total) {
+                return -1;
+            }
+            if (fits) {
+                if (size <= capacity - position) {
+                    int written = tc_decode_inline_entry(
+                        entry, encoder->dec_blob, buffer + position,
+                        capacity - position);
+                    if (written < 0) {
+                        return -1;
+                    }
+                    position += (size_t)written;
+                } else {
+                    fits = 0;
+                }
+            }
+            total += size;
+            first = 0;
+        }
+    } else {
+        for (index = 0; index < count; index++) {
+            uint32_t token_id = ids[index];
+            uint64_t target_id;
+            uint64_t entry;
+            uint32_t offset;
+            uint32_t size;
+
+            if (tc_skip_decode_id(token_id, skip_bits, skip_bytes) ||
+                token_id >= first_offset) {
+                continue;
+            }
+            target_id = (uint64_t)token_id +
+                        (first ? (uint64_t)first_offset : 0);
+            if (target_id > encoder->max_id) {
+                continue;
+            }
+            entry = encoder->dec64[target_id];
+            if (entry == UINT64_MAX) {
+                continue;
+            }
+            offset = (uint32_t)(entry >> 32);
+            size = (uint32_t)entry;
+            if (size > SIZE_MAX - total) {
+                return -1;
+            }
+            if (fits) {
+                if (size <= capacity - position) {
+                    if (size != 0) {
+                        memcpy(buffer + position, encoder->dec_blob + offset,
+                               size);
+                    }
+                    position += size;
+                } else {
+                    fits = 0;
+                }
+            }
+            total += size;
+            first = 0;
+        }
+    }
+    *out_len = total;
+    return fits ? 0 : -3;
+}
+
 int tc_encoder_decode(const tc_encoder *encoder, const uint32_t *ids,
                       size_t count, uint8_t **out, size_t *out_len) {
     size_t capacity;
