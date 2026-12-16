@@ -32,6 +32,7 @@ from ._saved_text import (
 )
 from .wordpiece import WordPieceProcessor
 
+
 _PIECE_CACHE_LIMIT = 4096
 _PIECE_CACHE_MAX_LENGTH = 64
 
@@ -610,6 +611,20 @@ def _native_wordpiece_decoder(pieces, node):
     return _native_piece_decoder(surfaces, str.encode), first_offset
 
 
+def _has_byte_level_pre_tokenizer(node):
+    if not isinstance(node, dict):
+        return False
+    kind = node.get("type")
+    if kind == "ByteLevel":
+        return True
+    if kind == "Sequence":
+        children = node.get("pretokenizers")
+        return isinstance(children, (list, tuple)) and any(
+            _has_byte_level_pre_tokenizer(child) for child in children
+        )
+    return False
+
+
 def _native_metaspace_decoder(pieces, node):
     from ._jit import native
     from ._native_kernels import _DECODE_ADD_DUMMY_PREFIX, _pack
@@ -972,9 +987,12 @@ class SavedGraph:
             self.encode_piece.merged_next(pre_tokenizer) if kind == "Unigram" else None
         )
         # A standalone Replace can normalize the whole segment directly.
-        # Normalizer sequences and pre-tokenizers retain their slice behavior.
+        # ByteLevel's saved transform repeats the leading zero-width
+        # replacement inserted before the first original character; other
+        # pre-tokenizers keep the single leading replacement.
         self.normalize = normalizer(
-            graph.get("normalizer"), duplicate_empty_prefix=pre_tokenizer is not None
+            graph.get("normalizer"),
+            duplicate_empty_prefix=_has_byte_level_pre_tokenizer(pre_tokenizer),
         )
         self.pre_tokenize = pretokenizer(pre_tokenizer)
         self.decode_pieces = decoder(graph.get("decoder"))
@@ -1370,6 +1388,20 @@ class SavedGraph:
                 if decoded is not None:
                     return decoded
         if piece_decoder is not None or metaspace_decoder is not None:
+            if wordpiece_decoder is not None:
+                skip_bits = None
+                if skip_special_tokens and self.special_ids:
+                    skip_bits = _decode_skip_bits(
+                        self.special_ids, first_offset
+                    )
+                if (
+                    not skip_special_tokens
+                    or not self.special_ids
+                    or skip_bits is not None
+                ):
+                    return wordpiece_decoder.decode_wordpiece(
+                        ids, first_offset, skip_bits, True
+                    )
             selected = [
                 number
                 for number in map(_id, ids)

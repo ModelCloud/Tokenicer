@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Decode saved WordPiece rows natively, including first-token surface offsets,
+  unknown IDs, and special-token filtering, without building a Python ID list.
+  The C ABI gains `decode_wordpiece` in ABI v15.
+- Document that `tokenizer_config.json` `add_bos_token` / `add_eos_token`
+  flags apply to serialized ByteLevel checkpoints and add regression coverage
+  for DeepSeek-style graphs.
+- Match saved empty-literal Replace pre-tokenization: repeat the leading
+  replacement only for pre-tokenizer graphs containing ByteLevel, and keep a
+  single leading replacement for WhitespaceSplit, Digits, and other
+  non-ByteLevel stages.
 - Run qualified saved Qwen4 BPE spans through the C scanner with exact-only pieces enabled.
 
 - Decode saved Metaspace `never` and ByteFallback graphs such as XVERSE in C.

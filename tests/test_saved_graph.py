@@ -1086,6 +1086,53 @@ def test_saved_wordpiece_decodes_sparse_ids_without_remapping():
     )
 
 
+def test_saved_wordpiece_native_decode_handles_skip_and_invalid_ids(
+    tmp_path, monkeypatch
+):
+    from tokenicer.engines import _saved_graph
+
+    reference = Tokenizer(
+        models.WordPiece(
+            {"[UNK]": 0, "a": 1, "##b": 2, "[SEP]": 3}, unk_token="[UNK]"
+        )
+    )
+    reference.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    reference.decoder = decoders.WordPiece()
+    reference.add_special_tokens(
+        [AddedToken("[SEP]", special=True, normalized=False)]
+    )
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+    saved = tokenizer._backend._backend
+    if saved._wordpiece_decoder[0] is None:
+        pytest.skip("native WordPiece decoder is unavailable")
+
+    rows = (
+        [3, 1, 2, 99, 1, 2, 3, 1, 2],
+        [4, 1, 2, 0, 1, 2],
+        [3, 1, 2] * 20,
+    )
+
+    def unexpected_validation(_value):
+        pytest.fail("warm WordPiece decode validated IDs in Python")
+
+    monkeypatch.setattr(_saved_graph, "_id", unexpected_validation)
+    for skip in (False, True):
+        for row in rows:
+            expected = reference.decode(row, skip_special_tokens=skip)
+            assert saved.decode(row, skip_special_tokens=skip) == expected
+            assert saved.decode(tuple(row), skip_special_tokens=skip) == expected
+            assert saved.decode(iter(row), skip_special_tokens=skip) == expected
+
+    monkeypatch.undo()
+    for skip in (False, True):
+        with pytest.raises(OverflowError):
+            saved.decode([-1], skip_special_tokens=skip)
+        with pytest.raises(OverflowError):
+            saved.decode([0x100000000], skip_special_tokens=skip)
+    assert saved.decode([4, 5, 6], skip_special_tokens=False) == ""
+
+
 def test_public_wordpiece_vocabulary_mutation_updates_encode():
     from tokenicer.engines.wordpiece import WordPieceProcessor
 

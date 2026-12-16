@@ -161,6 +161,11 @@ int tc_encoder_decode_filtered(const tc_encoder *encoder, const uint32_t *ids,
                                size_t count, const uint8_t *skip_bits,
                                size_t skip_bytes, uint8_t *buffer,
                                size_t capacity, size_t *out_len);
+int tc_encoder_decode_wordpiece(const tc_encoder *encoder, const uint32_t *ids,
+                                size_t count, uint32_t first_offset,
+                                const uint8_t *skip_bits, size_t skip_bytes,
+                                uint8_t *buffer, size_t capacity,
+                                size_t *out_len);
 
 /*
  * Flat result of a batch encode.  `ids` holds every item back to back;

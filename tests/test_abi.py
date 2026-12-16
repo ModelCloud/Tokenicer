@@ -27,6 +27,7 @@ import tokenicer
 from tokenicer.engines import Encoding, EngineConfig
 from tokenicer.engines._jit import native
 
+
 pytestmark = pytest.mark.skipif(
     native(EngineConfig()) is None, reason="native tokenizer engine is unavailable"
 )
@@ -1037,7 +1038,7 @@ _PROBE = textwrap.dedent(
         }
         /* Contract 1: every advertised capability must be callable. */
         result = Py_BuildValue(
-            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
+            "(iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii)", api->version, api->create != NULL,
             api->destroy != NULL, api->encode != NULL,
             api->encode_batch != NULL, api->decode != NULL,
             api->buffer_free != NULL, api->batch_free != NULL,
@@ -1055,7 +1056,8 @@ _PROBE = textwrap.dedent(
             api->decode_filtered != NULL, api->create_guarded != NULL,
             api->saved_unigram_encode_merged_next != NULL,
             api->validate_bpe_splits != NULL,
-            api->saved_unigram_encode_aligned != NULL);
+            api->saved_unigram_encode_aligned != NULL,
+            api->decode_wordpiece != NULL);
         Py_DECREF(capsule);
         return result;
     }
@@ -1182,6 +1184,76 @@ _PROBE = textwrap.dedent(
         return PyBool_FromLong(ok);
     }
 
+    static PyObject *probe_decode_wordpiece(PyObject *self, PyObject *capsule) {
+        /*
+         * Public IDs 0 and 2 have non-first surfaces at 0 and 2 and
+         * first-token surfaces at 3 and 5. IDs 1 and 4 are intentionally
+         * absent to exercise holes.
+         */
+        static const char blob[] = "xzXZ";
+        static const uint32_t offsets[] = {0, 1, 2, 3, 4};
+        static const uint32_t token_ids[] = {0, 2, 3, 5};
+        static const uint32_t ranks[] = {0, 1, 2, 3};
+        static const uint32_t row[] = {1, 99, 4, 0, 2, 1};
+        static const uint8_t skip[] = {1u << 0, 0};
+        uint8_t output[32];
+        size_t length = 0;
+        const TokenicerApi *api = get_api(capsule);
+        (void)self;
+        if (api == NULL) {
+            return NULL;
+        }
+        tokenicer_encoder *encoder = api->create(
+            ".", 1, (const uint8_t *)blob, sizeof(blob) - 1, offsets, 4,
+            ranks, token_ids, NULL, 0);
+        if (encoder == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "encoder creation failed");
+            return NULL;
+        }
+        int ok;
+        Py_BEGIN_ALLOW_THREADS
+        /*
+         * ID 1 is a hole; ID 99 and synthetic IDs >= 3 are skipped. The first
+         * retained ID 0 uses surface 3 ("X"), then ID 2 uses "z" -> "Xz".
+         * Skipping ID 0 makes ID 2 the first retained ID, using surface 5
+         * ("Z").
+         */
+        ok = api->decode_wordpiece(encoder,
+                                   row, 6, 3, NULL, 0, NULL, 0,
+                                   &length) == -3 &&
+             length == 2 &&
+             api->decode_wordpiece(encoder,
+                                   row, 6, 3, NULL, 0, output, 1,
+                                   &length) == -3 &&
+             length == 2 &&
+             api->decode_wordpiece(encoder,
+                                   row, 6, 3, NULL, 0, output,
+                                   sizeof(output), &length) == 0 &&
+             length == 2 && memcmp(output, "Xz", 2) == 0 &&
+             api->decode_wordpiece(encoder,
+                                   row, 6, 3, skip, 2, output,
+                                   sizeof(output), &length) == 0 &&
+             length == 1 && output[0] == 'Z' &&
+             api->decode_wordpiece(encoder,
+                                   NULL, 0, 3, NULL, 0, output,
+                                   sizeof(output), &length) == 0 &&
+             length == 0 &&
+             api->decode_wordpiece(encoder,
+                                   row, 6, 0, NULL, 0, output,
+                                   sizeof(output), &length) == -1 &&
+             api->decode_wordpiece(encoder,
+                                   row, 6, 3, NULL, 1, output,
+                                   sizeof(output), &length) == -1 &&
+             api->decode_wordpiece(encoder, row, 6, 3, NULL, 0, output,
+                                   sizeof(output), NULL) == -1 &&
+             api->decode_wordpiece(NULL, row, 6, 3,
+                                   NULL, 0, output, sizeof(output),
+                                   &length) == -1;
+        Py_END_ALLOW_THREADS
+        api->destroy(encoder);
+        return PyBool_FromLong(ok);
+    }
+
     static PyObject *probe_guarded_bpe(PyObject *self, PyObject *capsule) {
         const uint8_t blob[] = { 'a', 0xc2, 0x80, 0xc2, 0x80, 'a' };
         const uint8_t affected[] = { 0xc2, 0x80, 'a' };
@@ -1267,6 +1339,7 @@ _PROBE = textwrap.dedent(
         {"wordpiece", probe_wordpiece, METH_O, "segment a WordPiece word"},
         {"decode_copy_width", probe_decode_copy_width, METH_O, "Decode with bounded output."},
         {"decode_filtered", probe_decode_filtered, METH_O, "Decode through a skip bitset."},
+        {"decode_wordpiece", probe_decode_wordpiece, METH_O, "Decode WordPiece table rows."},
         {"invalid_utf8", probe_invalid_utf8, METH_O, "reject non-UTF-8 subjects"},
         {"roundtrip", probe_roundtrip, METH_VARARGS, "encode/decode via ABI"},
         {"create_errors", probe_create_errors, METH_O, "encoder diagnostics"},
@@ -1704,8 +1777,8 @@ def test_abi_saved_unigram_preserves_score_precision(probe):
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 14
-    assert len(present) == 33
+    assert version == native(EngineConfig()).abi_version() == 15
+    assert len(present) == 34
     assert all(present), present
 
 
@@ -1719,6 +1792,10 @@ def test_abi_selects_guarded_regex_for_encoding_and_alignment(probe):
 
 def test_abi_decodes_filtered_ids_and_reports_exact_capacity(probe):
     assert probe.decode_filtered(tokenicer.abi())
+
+
+def test_abi_decodes_wordpiece_first_token_surfaces(probe):
+    assert probe.decode_wordpiece(tokenicer.abi())
 
 
 def test_abi_reports_byte_and_character_offsets_and_clears_failed_alignment(probe):

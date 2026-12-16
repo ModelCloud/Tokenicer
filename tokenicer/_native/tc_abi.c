@@ -221,6 +221,17 @@ static int tc_abi_decode_filtered(const tokenicer_encoder *encoder,
                                       out_len);
 }
 
+static int tc_abi_decode_wordpiece(const tokenicer_encoder *encoder,
+                                   const uint32_t *ids, size_t count,
+                                   uint32_t first_offset,
+                                   const uint8_t *skip_bits, size_t skip_bytes,
+                                   uint8_t *buffer, size_t capacity,
+                                   size_t *out_len) {
+    return tc_encoder_decode_wordpiece((const tc_encoder *)encoder, ids, count,
+                                       first_offset, skip_bits, skip_bytes,
+                                       buffer, capacity, out_len);
+}
+
 static void tc_abi_buffer_free(tokenicer_buffer *buffer) {
     if (buffer == NULL) {
         return;
@@ -781,6 +792,7 @@ static const TokenicerApi tc_abi = {
     tc_abi_saved_unigram_encode_merged_next,
     tc_abi_validate_bpe_splits,
     tc_abi_saved_unigram_encode_aligned,
+    tc_abi_decode_wordpiece,
 };
 
 const TokenicerApi *tc_abi_table(void) {

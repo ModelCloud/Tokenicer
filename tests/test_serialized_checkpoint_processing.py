@@ -4,6 +4,7 @@
 import json
 import pickle
 import pickletools
+from itertools import product
 
 import pytest
 from tokenizers import (
@@ -473,3 +474,92 @@ def test_saved_empty_literal_replace_preserves_normalizer_sequence(tmp_path):
     reference.save(str(tmp_path / "tokenizer.json"))
     assert reference.encode("a").ids == [1]
     assert load(tmp_path).encode("a") == [1]
+
+
+def _wordlevel_probe_vocab(alphabet, *, max_length=6):
+    vocab = {"[UNK]": 0}
+    for length in range(1, max_length + 1):
+        for characters in product(alphabet, repeat=length):
+            vocab.setdefault("".join(characters), len(vocab))
+    return vocab
+
+
+@pytest.mark.parametrize("replacement", ["!", "▁"])
+@pytest.mark.parametrize(
+    "pre_tokenizer",
+    [
+        pytest.param(None, id="none"),
+        pytest.param(pre_tokenizers.WhitespaceSplit(), id="whitespace-split"),
+        pytest.param(pre_tokenizers.Digits(), id="digits"),
+        pytest.param(pre_tokenizers.Sequence([]), id="empty-sequence"),
+        pytest.param(
+            pre_tokenizers.Sequence(
+                [pre_tokenizers.WhitespaceSplit(), pre_tokenizers.Digits()]
+            ),
+            id="sequence",
+        ),
+        pytest.param(pre_tokenizers.Metaspace(), id="metaspace"),
+        pytest.param(pre_tokenizers.Punctuation(), id="punctuation"),
+        pytest.param(pre_tokenizers.BertPreTokenizer(), id="bert"),
+    ],
+)
+def test_saved_empty_literal_replace_matches_non_bytelevel_pre_tokenizers(
+    tmp_path, replacement, pre_tokenizer
+):
+    reference = Tokenizer(
+        models.WordLevel(_wordlevel_probe_vocab("!▁ab1 "), unk_token="[UNK]")
+    )
+    reference.normalizer = normalizers.Replace("", replacement)
+    if pre_tokenizer is not None:
+        reference.pre_tokenizer = pre_tokenizer
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    for text in ("", "a", "ab", "a b", "a\nb"):
+        assert tokenizer.encode(text) == reference.encode(text).ids
+
+
+@pytest.mark.parametrize("replacement", ["!", "▁"])
+@pytest.mark.parametrize(
+    "pre_tokenizer",
+    [
+        pytest.param(
+            pre_tokenizers.ByteLevel(add_prefix_space=False), id="byte-level"
+        ),
+        pytest.param(
+            pre_tokenizers.Sequence(
+                [
+                    pre_tokenizers.WhitespaceSplit(),
+                    pre_tokenizers.ByteLevel(add_prefix_space=False),
+                ]
+            ),
+            id="whitespace-byte-level",
+        ),
+        pytest.param(
+            pre_tokenizers.Sequence(
+                [
+                    pre_tokenizers.Sequence(
+                        [
+                            pre_tokenizers.Digits(),
+                            pre_tokenizers.ByteLevel(add_prefix_space=False),
+                        ]
+                    )
+                ]
+            ),
+            id="nested-byte-level",
+        ),
+    ],
+)
+def test_saved_empty_literal_replace_matches_bytelevel_pre_tokenizers(
+    tmp_path, replacement, pre_tokenizer
+):
+    reference = Tokenizer(
+        models.WordLevel(_wordlevel_probe_vocab("!▁ab1 "), unk_token="[UNK]")
+    )
+    reference.normalizer = normalizers.Replace("", replacement)
+    reference.pre_tokenizer = pre_tokenizer
+    reference.save(str(tmp_path / "tokenizer.json"))
+
+    tokenizer = load(tmp_path)
+    for text in ("", "a", "ab", "a b", "a\nb"):
+        assert tokenizer.encode(text) == reference.encode(text).ids
