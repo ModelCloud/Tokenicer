@@ -28,7 +28,7 @@ auditable renderer with a hard boundary:
 
 | Construct | Notes |
 | --- | --- |
-| `{{ expr }}` | names, attributes, items, slices, calls, literals |
+| `{{ expr }}` | names, attributes, items, slices, calls, literals. A call may end with one `**mapping` argument, as in `dict(d, **{k: v})`. |
 | `{% if %} / {% elif %} / {% else %}` | |
 | `{% for %}` | tuple targets, `{% else %}`, filtered form, `break`/`continue`. An undefined source is empty. Defined noniterable values raise `TypeError`. Tuple targets require a value for each name. |
 | `{% set %}` | plain names and `namespace` attributes |
@@ -146,3 +146,34 @@ standalone template files up to 64 KiB, the source cache keeps at most 16
 versions keyed by file metadata. Larger UTF-8 files already exceed the explicit
 compiler's 16,384-character limit, so they go directly to the checkpoint
 formatter. Replacing a file invalidates the source on the next render.
+
+## Rejection reasons
+
+A rejected template always says why. `Unsupported` carries `reason`, the
+1-based `line` and `column` of the offending construct, and that
+`source_line`. Its message shows all three with a caret under the column:
+
+```text
+unsupported filter 'shout' (line 2, column 16)
+    {{ m.content|shout }}
+                 ^
+```
+
+`line`, `column`, and `source_line` are `None` for an `Unsupported` raised
+outside parsing. A render-time `TemplateError` for a call names the rejected
+target and the rule: only the builtins, whitelisted string and mapping
+methods, and template macros can be called.
+
+## Keyword unpacking
+
+`f(a, k=v, **mapping)` follows Jinja and Python. The `**` argument must be
+last and appear once. It is rejected in filters and tests. At render time the
+operand must be a JSON object (a template `namespace` is rejected), every key
+must be a string, and a key that repeats an explicit keyword raises
+`TypeError`. Unpacking only supplies arguments: the call-target rules are
+unchanged, so it cannot call anything an explicit keyword could not.
+
+In the AST a call is `("call", target, args, kwargs, unpack)`, where `unpack`
+is a list of the `**` operand expressions. Keeping them in a list means a
+static checker that walks tuple and list children reaches every string inside
+the operand.

@@ -24,7 +24,46 @@ from weakref import WeakSet
 
 
 class Unsupported(Exception):
-    """The template uses a construct outside the supported subset."""
+    """The template uses a construct outside the supported subset.
+
+    ``reason`` says what was rejected. When the error comes from parsing a
+    template, ``line`` and ``column`` (1-based) and ``source_line`` locate
+    the offending construct; they are ``None`` otherwise.
+    """
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+        self.line = None
+        self.column = None
+        self.source_line = None
+
+    def _locate(self, source, offset):
+        if self.line is None:
+            offset = max(0, min(offset, len(source)))
+            self.line = source.count("\n", 0, offset) + 1
+            line_start = source.rfind("\n", 0, offset) + 1
+            line_end = source.find("\n", offset)
+            self.column = offset - line_start + 1
+            self.source_line = source[
+                line_start : line_end if line_end >= 0 else len(source)
+            ]
+        return self
+
+    def __str__(self):
+        if self.line is None:
+            return self.reason
+        excerpt = self.source_line
+        column = self.column
+        if len(excerpt) > 160:
+            # Keep long template lines readable around the error column.
+            begin = max(0, column - 81)
+            excerpt = excerpt[begin : begin + 160]
+            column -= begin
+        return (
+            f"{self.reason} (line {self.line}, column {self.column})\n"
+            f"  {excerpt}\n  {' ' * (column - 1)}^"
+        )
 
 
 class TemplateError(Exception):
@@ -344,149 +383,173 @@ _OPS = (
 
 def _lex(source):
     source = source.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n")
-    tokens = []
     pos = 0
-    size = len(source)
-    strip_next = False
-    while pos < size:
-        start = pos
+    try:
+        tokens = []
+        offsets = []  # source offset of each token, for error locations
+        pos = 0
+        mark = 0
+        size = len(source)
+        strip_next = False
         while pos < size:
-            if source[pos] == "{" and pos + 1 < size and source[pos + 1] in "{%#":
-                break
-            pos += 1
-        end = pos
-        block_tag = pos + 1 < size and source[pos + 1] in "%#"
-        opening_modifier = source[pos + 2 : pos + 3]
-        if strip_next:
-            while start < end and source[start].isspace():
-                start += 1
-            strip_next = False
-        if opening_modifier == "-":
-            while end > start and source[end - 1].isspace():
-                end -= 1
-        elif block_tag and opening_modifier != "+":
-            scan = end
-            while (
-                scan > start and source[scan - 1] != "\n" and source[scan - 1].isspace()
-            ):
-                scan -= 1
-            if scan > start:
-                # ``lstrip_blocks`` removes indentation after a newline.
-                if source[scan - 1] == "\n":
+            start = pos
+            while pos < size:
+                if source[pos] == "{" and pos + 1 < size and source[pos + 1] in "{%#":
+                    break
+                pos += 1
+            end = pos
+            block_tag = pos + 1 < size and source[pos + 1] in "%#"
+            opening_modifier = source[pos + 2 : pos + 3]
+            if strip_next:
+                while start < end and source[start].isspace():
+                    start += 1
+                strip_next = False
+            if opening_modifier == "-":
+                while end > start and source[end - 1].isspace():
+                    end -= 1
+            elif block_tag and opening_modifier != "+":
+                scan = end
+                while (
+                    scan > start
+                    and source[scan - 1] != "\n"
+                    and source[scan - 1].isspace()
+                ):
+                    scan -= 1
+                if scan > start:
+                    # ``lstrip_blocks`` removes indentation after a newline.
+                    if source[scan - 1] == "\n":
+                        end = scan
+                elif start == 0 or source[start - 1] == "\n":
+                    # The whole text run is spaces/tabs and it starts a line.
                     end = scan
-            elif start == 0 or source[start - 1] == "\n":
-                # The whole text run is spaces/tabs and it starts a line.
-                end = scan
-        if end > start:
-            tokens.append(("text", source[start:end]))
-        if pos >= size:
-            break
-        kind = source[pos + 1]
-        pos += 2
-        if opening_modifier in ("-", "+"):
-            pos += 1
-        if kind == "#":
-            close = source.find("#}", pos)
-            if close < 0:
-                raise Unsupported("unterminated comment")
-            modifier = source[close - 1] if close > pos else ""
-            pos = close + 2
-            if modifier == "-":
-                strip_next = True
-            elif modifier != "+" and source.startswith("\n", pos):
-                pos += 1
-            continue
-        tokens.append(("vopen",) if kind == "{" else ("bopen",))
-        depth = 0
-        while True:
-            while pos < size and source[pos].isspace():
-                pos += 1
+            if end > start:
+                mark = start
+                tokens.append(("text", source[start:end]))
+                offsets.append(mark)
             if pos >= size:
-                raise Unsupported("unterminated tag")
-            if depth == 0 and source.startswith("-}}", pos):
-                tokens.append(("vclose",))
-                pos += 3
-                strip_next = True
                 break
-            if depth == 0 and source.startswith(("-%}", "+%}"), pos):
-                tokens.append(("bclose",))
-                strip_next = source[pos] == "-"
-                pos += 3
-                break
-            if depth == 0 and source.startswith("}}", pos):
-                tokens.append(("vclose",))
-                pos += 2
-                break
-            if depth == 0 and source.startswith("%}", pos):
-                tokens.append(("bclose",))
-                pos += 2
-                if source.startswith("\r\n", pos):
-                    pos += 2
-                elif source.startswith("\n", pos):
+            kind = source[pos + 1]
+            mark = pos
+            pos += 2
+            if opening_modifier in ("-", "+"):
+                pos += 1
+            if kind == "#":
+                close = source.find("#}", pos)
+                if close < 0:
+                    raise Unsupported("unterminated comment")
+                modifier = source[close - 1] if close > pos else ""
+                pos = close + 2
+                if modifier == "-":
+                    strip_next = True
+                elif modifier != "+" and source.startswith("\n", pos):
                     pos += 1
-                break
-            char = source[pos]
-            if char in "'\"":
-                quote = char
-                pos += 1
-                begin = pos
-                while pos < size and source[pos] != quote:
-                    pos += 2 if source[pos] == "\\" else 1
-                if pos >= size:
-                    raise Unsupported("unterminated string")
-                literal = source[begin:pos]
-                pos += 1
-                if "\\" in literal:
-                    try:
-                        literal = literal.encode("ascii", "backslashreplace").decode(
-                            "unicode-escape"
-                        )
-                    except UnicodeError as error:
-                        raise Unsupported("invalid string escape") from error
-                tokens.append(("str", literal))
                 continue
-            if char.isdigit():
-                begin = pos
-                dotted_index = tokens[-1] == ("op", ".")
-                while pos < size and source[pos].isdigit():
+            tokens.append(("vopen",) if kind == "{" else ("bopen",))
+            offsets.append(mark)
+            depth = 0
+            while True:
+                while pos < size and source[pos].isspace():
                     pos += 1
-                if dotted_index and not source[begin:pos].isascii():
-                    raise Unsupported("expected ASCII digits for a dotted index")
-                is_float = (
-                    not dotted_index
-                    and pos + 1 < size
-                    and source[pos] == "."
-                    and source[pos + 1].isdigit()
-                )
-                if is_float:
+                mark = pos
+                if pos >= size:
+                    raise Unsupported("unterminated tag")
+                if depth == 0 and source.startswith("-}}", pos):
+                    tokens.append(("vclose",))
+                    offsets.append(mark)
+                    pos += 3
+                    strip_next = True
+                    break
+                if depth == 0 and source.startswith(("-%}", "+%}"), pos):
+                    tokens.append(("bclose",))
+                    offsets.append(mark)
+                    strip_next = source[pos] == "-"
+                    pos += 3
+                    break
+                if depth == 0 and source.startswith("}}", pos):
+                    tokens.append(("vclose",))
+                    offsets.append(mark)
+                    pos += 2
+                    break
+                if depth == 0 and source.startswith("%}", pos):
+                    tokens.append(("bclose",))
+                    offsets.append(mark)
+                    pos += 2
+                    if source.startswith("\r\n", pos):
+                        pos += 2
+                    elif source.startswith("\n", pos):
+                        pos += 1
+                    break
+                char = source[pos]
+                if char in "'\"":
+                    quote = char
                     pos += 1
+                    begin = pos
+                    while pos < size and source[pos] != quote:
+                        pos += 2 if source[pos] == "\\" else 1
+                    if pos >= size:
+                        raise Unsupported("unterminated string")
+                    literal = source[begin:pos]
+                    pos += 1
+                    if "\\" in literal:
+                        try:
+                            literal = literal.encode(
+                                "ascii", "backslashreplace"
+                            ).decode("unicode-escape")
+                        except UnicodeError as error:
+                            raise Unsupported("invalid string escape") from error
+                    tokens.append(("str", literal))
+                    offsets.append(mark)
+                    continue
+                if char.isdigit():
+                    begin = pos
+                    dotted_index = tokens[-1] == ("op", ".")
                     while pos < size and source[pos].isdigit():
                         pos += 1
-                    tokens.append(("float", float(source[begin:pos])))
-                else:
-                    tokens.append(("int", int(source[begin:pos])))
-                continue
-            if char.isalpha() or char == "_":
-                begin = pos
-                while pos < size and (source[pos].isalnum() or source[pos] == "_"):
-                    pos += 1
-                tokens.append(("name", source[begin:pos]))
-                continue
-            matched = False
-            for op in _OPS:
-                if source.startswith(op, pos):
-                    tokens.append(("op", op))
-                    pos += len(op)
-                    if op == "{":
-                        depth += 1
-                    elif op == "}":
-                        depth -= 1
-                    matched = True
-                    break
-            if not matched:
-                raise Unsupported(f"unexpected character {char!r}")
-    tokens.append(("eof",))
-    return tokens
+                    if dotted_index and not source[begin:pos].isascii():
+                        raise Unsupported("expected ASCII digits for a dotted index")
+                    is_float = (
+                        not dotted_index
+                        and pos + 1 < size
+                        and source[pos] == "."
+                        and source[pos + 1].isdigit()
+                    )
+                    if is_float:
+                        pos += 1
+                        while pos < size and source[pos].isdigit():
+                            pos += 1
+                        tokens.append(("float", float(source[begin:pos])))
+                        offsets.append(mark)
+                    else:
+                        tokens.append(("int", int(source[begin:pos])))
+                        offsets.append(mark)
+                    continue
+                if char.isalpha() or char == "_":
+                    begin = pos
+                    while pos < size and (source[pos].isalnum() or source[pos] == "_"):
+                        pos += 1
+                    tokens.append(("name", source[begin:pos]))
+                    offsets.append(mark)
+                    continue
+                matched = False
+                for op in _OPS:
+                    if source.startswith(op, pos):
+                        tokens.append(("op", op))
+                        offsets.append(mark)
+                        pos += len(op)
+                        if op == "{":
+                            depth += 1
+                        elif op == "}":
+                            depth -= 1
+                        matched = True
+                        break
+                if not matched:
+                    raise Unsupported(f"unexpected character {char!r}")
+        mark = pos
+        tokens.append(("eof",))
+        offsets.append(mark)
+        return tokens, offsets
+    except Unsupported as error:
+        raise error._locate(source, pos)
 
 
 _PREC = {
@@ -517,8 +580,9 @@ _COMPARISONS = frozenset(("==", "!=", "<", "<=", ">", ">=", "in", "not in"))
 
 
 class _Parser:
-    def __init__(self, tokens):
+    def __init__(self, tokens, offsets=None):
         self.tokens = tokens
+        self.offsets = offsets or [0] * len(tokens)
         self.pos = 0
         self.no_conditional = False
 
@@ -605,9 +669,9 @@ class _Parser:
                 name = self.peek()
                 if name[0] != "name":
                     raise Unsupported("expected test name after 'is'")
-                self.pos += 1
                 if name[1] not in _TESTS:
                     raise Unsupported(f"unsupported test {name[1]!r}")
+                self.pos += 1
                 args = []
                 argument = self.peek()
                 if argument == ("op", "("):
@@ -628,9 +692,9 @@ class _Parser:
             token = self.peek()
             if token[0] != "name":
                 raise Unsupported("expected filter name")
-            self.pos += 1
             if token[1] not in _FILTERS:
                 raise Unsupported(f"unsupported filter {token[1]!r}")
+            self.pos += 1
             args = []
             kwargs = {}
             if self.peek() == ("op", "("):
@@ -654,8 +718,11 @@ class _Parser:
                 node = self.subscript(node)
                 continue
             if self.peek() == ("op", "("):
-                args, kwargs = self.arguments()
-                node = ("call", node, args, kwargs)
+                unpack = []
+                args, kwargs = self.arguments(unpack=unpack)
+                # The `**` operands stay in a list so AST walkers that visit
+                # tuple and list children still inspect them.
+                node = ("call", node, args, kwargs, unpack)
                 continue
             return node
 
@@ -739,7 +806,13 @@ class _Parser:
             return ("dict", pairs)
         raise Unsupported(f"unexpected token {token!r}")
 
-    def arguments(self):
+    def arguments(self, unpack=None):
+        """Parse a parenthesized argument list.
+
+        A call passes ``unpack`` to accept one trailing ``**mapping``
+        argument, as Jinja does; the operand is appended to that list.
+        Filters and tests leave it ``None`` and keep rejecting ``**``.
+        """
         self.expect("op", "(")
         args = []
         kwargs = {}
@@ -747,6 +820,14 @@ class _Parser:
             return args, kwargs
         while True:
             token = self.peek()
+            if token == ("op", "**"):
+                if unpack is None:
+                    raise Unsupported("keyword unpacking is only supported in calls")
+                self.pos += 1
+                unpack.append(self.expression())
+                self.accept("op", ",")
+                self.expect("op", ")")
+                return args, kwargs
             if (
                 token[0] == "name"
                 and self.peek(1)[0] == "op"
@@ -1242,8 +1323,9 @@ _TESTS = {
     "boolean": lambda value: isinstance(value, bool),
     "mapping": lambda value: isinstance(value, dict) and type(value) is not _Namespace,
     "sequence": _is_sequence,
-    "iterable": lambda value: type(value) is not _Namespace
-    and hasattr(value, "__iter__"),
+    "iterable": lambda value: (
+        type(value) is not _Namespace and hasattr(value, "__iter__")
+    ),
     "callable": callable,
     "true": lambda value: value is True,
     "false": lambda value: value is False,
@@ -1398,16 +1480,62 @@ def _binary(op, left, right):
     raise Unsupported(f"unsupported operator {op!r}")
 
 
-def _invoke(target, args, kwargs):
+def _unpack_keywords(named, mapping):
+    """Merge a ``**mapping`` call argument the way Jinja and Python do.
+
+    Only plain template data (a dict, not the internal namespace type)
+    with string keys can be unpacked. Repeating an explicit keyword raises.
+    Unpacking gives the target nothing an explicit keyword could not.
+    """
+    if not isinstance(mapping, dict) or isinstance(mapping, _Namespace):
+        raise TypeError("argument after ** must be a mapping")
+    for key, value in mapping.items():
+        if type(key) is not str:
+            raise TypeError("keywords must be strings")
+        if key in named:
+            raise TypeError(f"got multiple values for keyword argument {key!r}")
+        named[key] = value
+
+
+def _describe(expr):
+    """Spell a call target expression for an error message."""
+    kind = expr[0]
+    if kind == "name":
+        return expr[1]
+    if kind == "attr":
+        return f"{_describe(expr[1])}.{expr[2]}"
+    if kind == "item" and expr[2][0] == "const":
+        return f"{_describe(expr[1])}[{expr[2][1]!r}]"
+    if kind == "call":
+        return f"{_describe(expr[1])}(...)"
+    return "an expression"
+
+
+def _invoke(target, args, kwargs, label=None):
     if isinstance(target, _Macro):
         return target.invoke(args, kwargs)
     if isinstance(target, _BoundMethod):
         return target(*args, **kwargs)
-    if target in _CALLABLE_BUILTINS or any(
-        target is candidate for candidate in _BUILTINS.values()
+    if (
+        _is_hashable(target)
+        and target in _CALLABLE_BUILTINS
+        or any(target is candidate for candidate in _BUILTINS.values())
     ):
         return target(*args, **kwargs)
-    raise TemplateError("template called a value that is not callable")
+    what = f"`{label}`" if label else "a value"
+    raise TemplateError(
+        f"template called {what}, which is not callable: only the builtins "
+        f"{', '.join(sorted(_BUILTINS))}, whitelisted string and mapping "
+        "methods, and template macros can be called"
+    )
+
+
+def _is_hashable(value):
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
 
 
 def _compile_expr(expr):
@@ -1477,12 +1605,16 @@ def _compile_expr(expr):
         function = _compile_expr(expr[1])
         args = [_compile_expr(item) for item in expr[2]]
         keywords = {key: _compile_expr(value) for key, value in expr[3].items()}
+        unpacked = [_compile_expr(item) for item in expr[4]]
+        label = _describe(expr[1])
 
         def run_call(frame):
             target = function(frame)
             values = [arg(frame) for arg in args]
             named = {key: value(frame) for key, value in keywords.items()}
-            return _invoke(target, values, named)
+            for item in unpacked:
+                _unpack_keywords(named, item(frame))
+            return _invoke(target, values, named, label)
 
         return run_call
     if kind == "filter":
@@ -1861,10 +1993,15 @@ def parse(source):
     """
     if type(source) is not str:
         raise TypeError("template source must be str")
-    parser = _Parser(_lex(source))
-    nodes = parser.block(set())
-    if parser.peek()[0] != "eof":
-        raise Unsupported("unexpected trailing tokens")
+    tokens, offsets = _lex(source)
+    parser = _Parser(tokens, offsets)
+    try:
+        nodes = parser.block(set())
+        if parser.peek()[0] != "eof":
+            raise Unsupported("unexpected trailing tokens")
+    except Unsupported as error:
+        normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+        raise error._locate(normalized, offsets[min(parser.pos, len(offsets) - 1)])
     return nodes
 
 

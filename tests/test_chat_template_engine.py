@@ -703,3 +703,141 @@ def test_chat_tests_accept_unparenthesized_argument(source, expected):
 )
 def test_chat_safe_text_methods(source, expected):
     assert Template(source).render() == expected
+
+
+# DeepSeek V4.1 Flash (1017 and 1214) builds tool schemas with
+# `dict(schema.d, **{k: v})`; the parser used to reject the `**`.
+_KWARGS_UNPACK_TEMPLATE = (
+    "{%- set schema = namespace(d={}) -%}"
+    '{%- for k, v in fn.items() if k != "namespace" -%}'
+    "{%- set schema.d = dict(schema.d, **{k: v}) -%}"
+    "{%- endfor -%}"
+    "{{ schema.d|tojson }}"
+)
+
+
+@pytest.mark.parametrize(
+    ("source", "context"),
+    [
+        (_KWARGS_UNPACK_TEMPLATE, {"fn": {"name": "f", "namespace": "x", "type": "t"}}),
+        ("{{ dict(**{'a': 1})|tojson }}", {}),
+        ("{{ dict(a=1, **m)|dictsort }}", {"m": {"b": 2}}),
+        ("{{ dict(**m,)|dictsort }}", {"m": {"b": 2}}),
+        ("{{ dict(**{})|length }}", {}),
+        (
+            "{% macro f(a, b=2) %}{{ a }}-{{ b }}{% endmacro %}{{ f(**m) }}",
+            {"m": {"a": 1}},
+        ),
+        (
+            "{% macro f(a) %}{{ a }}:{{ kwargs.x }}{% endmacro %}{{ f(**m) }}",
+            {"m": {"a": 1, "x": 3}},
+        ),
+        ("{{ 'a-b'.split(**m) }}", {"m": {"sep": "-"}}),
+    ],
+)
+def test_call_keyword_unpacking_matches_jinja(source, context):
+    jinja2 = pytest.importorskip("jinja2")
+    reference = jinja2.Environment(extensions=["jinja2.ext.loopcontrols"]).from_string(
+        source
+    )
+    assert Template(source).render(context) == reference.render(**context)
+
+
+@pytest.mark.parametrize(
+    ("source", "context"),
+    [
+        ("{{ dict(a=1, **m) }}", {"m": {"a": 2}}),
+        ("{{ dict(**m) }}", {"m": ["a"]}),
+        ("{{ dict(**m) }}", {"m": "ab"}),
+        ("{{ dict(**m) }}", {}),
+        ("{% set ns = namespace(a=1) %}{{ dict(**ns) }}", {}),
+    ],
+)
+def test_call_keyword_unpacking_rejects_invalid_operands(source, context):
+    with pytest.raises((TypeError, TemplateError)):
+        Template(source).render(context)
+
+
+def test_call_keyword_unpacking_rejects_non_string_keys():
+    with pytest.raises(TypeError):
+        Template("{{ dict(**{1: 2}) }}").render({})
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "{{ dict(**a, b=1) }}",
+        "{{ dict(**a, c) }}",
+        "{{ dict(**a, **b) }}",
+        "{{ x|default(**m) }}",
+        "{{ x is divisibleby(**m) }}",
+    ],
+)
+def test_keyword_unpacking_outside_a_trailing_call_argument_is_unsupported(source):
+    with pytest.raises(Unsupported):
+        Template(source)
+
+
+def test_keyword_unpacking_cannot_call_context_values():
+    # Unpacking only supplies arguments; the call target rules are unchanged.
+    with pytest.raises(TemplateError, match="`f`, which is not callable"):
+        Template("{{ f(**m) }}").render({"f": {"x": 1}, "m": {"a": 1}})
+
+
+def test_keyword_unpacking_operand_is_visible_to_ast_walkers():
+    from tokenicer.chat_template import parse
+
+    def nodes(node):
+        pending = [node]
+        while pending:
+            current = pending.pop()
+            if isinstance(current, list):
+                pending.extend(current)
+            elif isinstance(current, tuple):
+                yield current
+                pending.extend(
+                    child for child in current[1:] if isinstance(child, (tuple, list))
+                )
+
+    # A walker that follows only tuple and list children (as checkpoint
+    # security scanners do) must still reach strings inside the operand.
+    tree = parse("{{ dict(**{'k': 'hidden payload'}) }}")
+    assert any(node == ("const", "hidden payload") for node in nodes(tree))
+
+
+@pytest.mark.parametrize(
+    ("source", "reason", "line", "column"),
+    [
+        ("ok\n{{ x|nope }}", "unsupported filter 'nope'", 2, 6),
+        ("{% if x %}\n  {{ a ** }}\n{% endif %}", "unexpected token", 2, 11),
+        ("{{ 'abc }}", "unterminated string", 1, 11),
+        ("a\r\nb {{ x ? }}", "unexpected character '?'", 2, 8),
+        ("{% if x %}never closed", "expected", 1, 23),
+    ],
+)
+def test_unsupported_reports_reason_and_location(source, reason, line, column):
+    with pytest.raises(Unsupported) as caught:
+        Template(source)
+    error = caught.value
+    assert reason in error.reason
+    assert (error.line, error.column) == (line, column)
+    message = str(error)
+    assert f"(line {line}, column {column})" in message
+    assert error.source_line in message
+    # The caret sits under the reported column.
+    caret = message.splitlines()[-1]
+    assert caret.index("^") - 2 == column - 1
+
+
+def test_unsupported_without_a_template_keeps_its_plain_message():
+    assert str(Unsupported("plain reason")) == "plain reason"
+
+
+def test_not_callable_error_names_the_target_and_the_rule():
+    with pytest.raises(TemplateError) as caught:
+        Template("{{ messages[0].content() }}").render(
+            {"messages": [{"content": "hi"}]}
+        )
+    message = str(caught.value)
+    assert "`messages[0].content`" in message
+    assert "raise_exception" in message and "macros" in message
