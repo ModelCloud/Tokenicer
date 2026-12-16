@@ -96,6 +96,23 @@
 - Reconstruct lean BERT checkpoint WordPiece decode text in native code using a lazily built table for first and subsequent token forms.
 - Defer the native WordPiece table on short cold decode requests.
 
+## 0.1.14
+
+- Parse and render a trailing `**mapping` call argument, as in
+  `dict(schema.d, **{k: v})`. The official DeepSeek V4.1 Flash chat templates
+  (1017 and 1214) use it and were rejected. The operand must be a JSON object
+  with string keys; call-target rules are unchanged. Filters and tests still
+  reject `**`.
+- Report why a template is rejected: `Unsupported` now carries `reason`,
+  `line`, `column`, and `source_line`, and its message points at the
+  offending construct. Unknown filters and tests are located at their name.
+- Name the target and the allowed callables when a template calls a value
+  that is not callable. Calling a JSON object now raises this `TemplateError`
+  instead of an unhashable-type `TypeError`.
+- The parsed call node gains a fifth element, the list of `**` operands:
+  `("call", target, args, kwargs, unpack)`. Code that unpacks call nodes by
+  position must accept it.
+
 ## 0.1.12
 
 - Add framework-neutral `tokenicer.legacy_sentencepiece` helpers for literal
