@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support adjacent string literals in chat-template expressions, call arguments,
+  filters, and conditions by concatenating them as Jinja2 does.
 - Decode saved WordPiece rows natively, including first-token surface offsets,
   unknown IDs, and special-token filtering, without building a Python ID list.
   The C ABI gains `decode_wordpiece` in ABI v15.

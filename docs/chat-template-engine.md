@@ -38,9 +38,10 @@ auditable renderer with a hard boundary:
 | whitespace control | opening `+` and `-`, closing `-`, closing `+` for blocks and comments, `trim_blocks`, `lstrip_blocks` |
 
 Quoted strings support Jinja escape sequences, including hexadecimal, octal,
-and Unicode character escapes. With `lstrip_blocks`, leading Unicode
-whitespace before a block or comment is indentation. The opening `+`
-modifier preserves it.
+and Unicode character escapes. Adjacent string literals concatenate with no
+separator, as in Jinja2, including inside call arguments, filters, and
+conditions. With `lstrip_blocks`, leading Unicode whitespace before a block or
+comment is indentation. The opening `+` modifier preserves it.
 
 Operators: `or`, `and`, `not`, comparisons, `in` / `not in`, `is` tests, `~`,
 `+ - * / // % **`, conditional expressions. A conditional without `else`
