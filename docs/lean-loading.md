@@ -250,6 +250,9 @@ current messages, configuration, and keyword arguments.
   independently because ASCII cannot complete a pending UTF-8 sequence.
   If a marker precedes the final model ID, as in a chat turn ending with
   a newline, the graph tries both spans before scanning the whole row.
+  For long prefixes, the graph checks blocks of IDs for model-only spans.
+  It discards the probe text and decodes the complete span at the marker
+  boundary so a block split cannot break a UTF-8 character.
   At the first internal ASCII marker, the graph tries decoding the remaining
   IDs together once. If another marker interrupts that span, scanning resumes.
   Other added pieces retain byte joining.
