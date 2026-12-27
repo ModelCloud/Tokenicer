@@ -1008,6 +1008,14 @@ def test_saved_native_span_respects_normalization_and_added_tokens(monkeypatch):
         assert graph.encode(text).ids == reference.encode(text).ids
         marked = (text + "<end>") * 8 + "other<end>" + text
         assert graph.encode(marked).ids == reference.encode(marked).ids
+        alternating = (text + "<end>assistant<end>") * 10
+        qualify = graph._can_encode_native_span
+        calls = []
+        patch.setattr(graph, "_can_encode_native_span", lambda x: calls.append(x) or qualify(x))
+        for _ in range(2):
+            calls.clear()
+            assert graph.encode(alternating).ids == reference.encode(alternating).ids
+            assert len(calls) == 2
     for value in ("", "<", text + "<end>" + text, "<end><end>"):
         assert graph.encode(value).ids == reference.encode(value).ids
 

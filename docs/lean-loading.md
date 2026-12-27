@@ -162,7 +162,9 @@ current messages, configuration, and keyword arguments.
   a qualifying span goes directly from normalization to native encoding.
   The same shortcut applies between raw markers when there are no normalized
   added tokens. With dropout disabled, the encoder can reuse the last eligible
-  span of up to 64 characters within that call.
+  span of up to 64 characters within that call. If the first 16 spans
+  include several distinct short fragments and at least one repeat, it
+  also caches up to eight short normalized spans until the call ends.
   Spans containing bytes absent from the vocabulary use the saved split stages
   so absent bytes can be discarded inside each piece.
 - The explicit serialized adapter offers `encode_with_offsets` for these
