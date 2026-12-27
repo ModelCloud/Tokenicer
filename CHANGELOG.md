@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Encode eligible saved ByteLevel spans without building intermediate split
+  lists. Speed up unfiltered decoding of rows containing added token IDs.
+
 - Skip saved added-token searches when their shared initial is absent.
 
 - Enable compact list and tuple decoding on supported little-endian CPython

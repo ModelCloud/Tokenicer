@@ -152,6 +152,8 @@ current messages, configuration, and keyword arguments.
 - Eligible graphs with ByteLevel alone or an individual Digits stage followed
   by ByteLevel can also pre-tokenize compatible spans in the native engine
   when ByteLevel uses its regular expression without adding a prefix space.
+  When no raw added token can match and no normalized added tokens exist,
+  a qualifying span goes directly from normalization to native encoding.
   Spans containing bytes absent from the vocabulary use the saved split stages
   so absent bytes can be discarded inside each piece.
 - The explicit serialized adapter offers `encode_with_offsets` for these
@@ -239,6 +241,8 @@ current messages, configuration, and keyword arguments.
   checkpoints skip unmapped IDs during decode. The loader uses the saved
   graph when distinct vocabulary entries decode to identical byte strings
   or an added token shares an ID with a different model piece.
+  When unfiltered compact decoding falls back, exact unsigned 32-bit integers
+  bypass Python index conversion. Other IDs retain index and range checks.
   The saved ByteLevel decoder also applies its byte alphabet to added specials.
   DeepSeek V4-style isolated split sequences use a single native BPE pattern
   that preserves numeric, CJK, and unmatched spans. When the linked PCRE2 lacks

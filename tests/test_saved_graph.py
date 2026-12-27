@@ -909,6 +909,39 @@ def test_saved_bytelevel_decoder_runs_native_for_distinct_ids_and_added_tokens()
     assert tokenizer.decode([], skip_special_tokens=False) == ""
 
 
+def test_saved_native_span_respects_normalization_and_added_tokens(monkeypatch):
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    reference = Tokenizer(
+        models.BPE({c: b for b, c in _bytes_to_unicode().items()}, [])
+    )
+    reference.normalizer = normalizers.NFC()
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens([AddedToken("<end>", normalized=False, special=True)])
+    graph = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
+    if not graph._native_scan:
+        pytest.skip("native scanning unavailable")
+    text = "e\u0301  日本語 🙂"
+    with monkeypatch.context() as patch:
+
+        def unexpected_split(_text):
+            pytest.fail("split a single native span without a candidate")
+
+        patch.setattr(graph.normalized_tokens, "split", unexpected_split)
+        assert graph.encode(text).ids == reference.encode(text).ids
+    for value in ("", "<", text + "<end>" + text, "<end><end>"):
+        assert graph.encode(value).ids == reference.encode(value).ids
+
+    # A failed qualification still applies the normalizer only once.
+    calls = []
+    normalize = graph.normalize
+    monkeypatch.setattr(graph, "normalize", lambda x: calls.append(x) or normalize(x))
+    monkeypatch.setattr(graph, "_can_encode_native_span", lambda _: False)
+    assert graph.encode(text).ids == reference.encode(text).ids
+    assert calls == [text]
+
+
 def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monkeypatch):
     from tokenicer.engines._saved_graph import SavedGraph
 
@@ -935,6 +968,21 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
                 assert tokenizer.decode(
                     ids, skip_special_tokens=skip
                 ) == reference.decode(ids, skip_special_tokens=skip)
+
+    class Index:
+        calls = 0
+
+        def __index__(self):
+            self.calls += 1
+            return 1
+
+    value = Index()
+    assert tokenizer.decode(
+        (3, value, 0), skip_special_tokens=False
+    ) == reference.decode([3, 1, 0], skip_special_tokens=False)
+    assert value.calls == 1
+    with pytest.raises(OverflowError, match="unsigned 32-bit"):
+        tokenizer.decode([3, 1 << 32], skip_special_tokens=False)
 
     ids = [0, 2, 0xFFFFFFFF, 3, 0]
     assert tokenizer.decode(ids, skip_special_tokens=False) == reference.decode(

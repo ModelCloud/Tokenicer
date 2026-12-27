@@ -707,14 +707,20 @@ class _AddedTokens:
             else None
         )
 
-    def split(self, text):
+    def may_match(self, text):
         # Qwen-style markers all start with '<'. A missing shared initial
         # rules out every literal before running the candidate regex.
         initial = self.shared_initial
-        if not self.trie.root or (
-            initial is not None and not str.__contains__(text, initial)
-        ):
+        return bool(self.trie.root) and (
+            initial is None or str.__contains__(text, initial)
+        )
+
+    def split(self, text):
+        if not self.may_match(text):
             return [(text, None, 0)] if text else []
+        return self.split_candidates(text)
+
+    def split_candidates(self, text):
         output = []
         cursor = literal_end = 0
         candidates = (
@@ -1199,17 +1205,33 @@ class SavedGraph:
             raise TypeError("Tokenicer: text must be a string")
         if not text.isascii():
             text.encode()  # Reject lone surrogates before running graph stages.
+        if not text:
+            return []
+        normalized = None
+        if self.raw_tokens.may_match(text):
+            spans = self.raw_tokens.split_candidates(text)
+        else:
+            # A single native span needs neither split lists nor an ID copy.
+            if self._native_scan and not self.normalized_tokens.trie.root:
+                normalized = self.normalize(text)
+                if not normalized:
+                    return []
+                if self._can_encode_native_span(normalized):
+                    return self._native_bpe.encode_ordinary(normalized)
+            spans = [(text, None, 0)]
         ids = []
         first = True
         # Keep warm repeated pieces within this request and retain no text
         # or token lists after the request completes.
         cache = {} if self.cache_pieces else None
-        for raw, raw_id, _ in self.raw_tokens.split(text):
+        for raw, raw_id, _ in spans:
             if raw_id is not None:
                 ids.append(raw_id)
                 first = False
                 continue
-            for part, token_id, _ in self.normalized_tokens.split(self.normalize(raw)):
+            # Reuse the single normalized span when native qualification failed.
+            content = normalized if normalized is not None else self.normalize(raw)
+            for part, token_id, _ in self.normalized_tokens.split(content):
                 if token_id is not None:
                     ids.append(token_id)
                 elif self._can_encode_native_span(part):
@@ -1427,10 +1449,18 @@ class SavedGraph:
         if self._native_decode and type(ids) in (list, tuple):
             # Validate and skip specials exactly once before attempting the
             # native decode. Added and absent IDs still use saved graph rules.
-            ids = [
-                number for number in map(_id, ids)
-                if not skip_special_tokens or number not in self.special_ids
-            ]
+            if skip_special_tokens is not False:
+                ids = [
+                    number for number in map(_id, ids)
+                    if not skip_special_tokens or number not in self.special_ids
+                ]
+            else:
+                ids = [
+                    value
+                    if type(value) is int and 0 <= value <= 0xFFFFFFFF
+                    else _id(value)
+                    for value in ids
+                ]
             skip_special_tokens = False
             try:
                 return self._native_bpe.decode_str(ids)
