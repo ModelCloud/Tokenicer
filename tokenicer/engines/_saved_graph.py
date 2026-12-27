@@ -9,6 +9,7 @@ import operator
 import random
 from array import array
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache, cached_property, partial
@@ -707,6 +708,7 @@ class _AddedTokens:
 
         self.trie = _PieceTrie(pieces())
         self.delimited = None
+        self.marker_prefixes = ()
         root = self.trie.root
         self.shared_initial = next(iter(root)) if len(root) == 1 else None
         if self.shared_initial and len(literals) <= 64:
@@ -716,6 +718,12 @@ class _AddedTokens:
                 for piece in literals
             ):
                 self.delimited = end, max(map(len, literals)), literals
+                # A common two-character prefix plus a few literal exceptions
+                # can rule out whole stretches of markup after the first miss.
+                prefix = Counter(piece[:2] for piece in literals).most_common(1)[0][0]
+                others = tuple(piece for piece in literals if not piece.startswith(prefix))
+                if len(prefix) == 2 and len(others) <= 2:
+                    self.marker_prefixes = (prefix, *others)
         self.start_chars = (
             pcre.compile("[" + "".join(map(pcre.escape, root)) + "]")
             if 0 < len(root) <= 64
@@ -726,9 +734,20 @@ class _AddedTokens:
         # Qwen-style markers all start with '<'. A missing shared initial
         # rules out every literal before running the candidate regex.
         initial = self.shared_initial
-        return bool(self.trie.root) and (
-            initial is None or str.__contains__(text, initial)
-        )
+        if not self.trie.root:
+            return False
+        if initial is None:
+            return True
+        if not str.__contains__(text, initial):
+            return False
+        # Only scan longer subjects where skipping Python-level matches
+        # amortizes the extra substring searches.
+        if len(text) < 64 or not self.marker_prefixes:
+            return True
+        for prefix in self.marker_prefixes:
+            if str.__contains__(text, prefix):
+                return True
+        return False
 
     def split(self, text):
         if not self.may_match(text):
