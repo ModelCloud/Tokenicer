@@ -1081,11 +1081,24 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
             [3, 1],
             [1, 3],
             [0, 1] * 512 + [3],
+            [0, 3],  # Incomplete UTF-8 before an ASCII marker.
+            [3],
+            [1, 0, 2, 3],
         ):
             for skip in (False, True):
                 assert tokenizer.decode(
                     ids, skip_special_tokens=skip
                 ) == reference.decode(ids, skip_special_tokens=skip)
+
+    if tokenizer._native_decode and tokenizer._compact_decode is not None:
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                tokenizer, "_decode_with_added_pieces",
+                lambda _: pytest.fail("decoded a compact prefix in Python"),
+            )
+            assert tokenizer.decode((1, 3), skip_special_tokens=False) == "a<eos>"
+            with pytest.raises(OverflowError):
+                tokenizer.decode([-1, 3], skip_special_tokens=False)
 
     class Index:
         calls = 0

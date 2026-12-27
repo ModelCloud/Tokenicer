@@ -246,6 +246,9 @@ current messages, configuration, and keyword arguments.
   Skip-special behavior and omission of absent IDs follow the saved graph.
   When reusing a model-only native BPE table, the graph decodes contiguous
   model ID spans to bytes and joins them with added pieces before UTF-8 decoding.
+  When only the last ID is an added ASCII marker, the graph can decode
+  a compact model prefix directly and append the marker. ASCII cannot
+  complete a pending UTF-8 sequence. Other added pieces retain byte joining.
   On supported CPython builds, exact lists and tuples of compact integer IDs
   decode directly from the native table. With `skip_special_tokens=True`,
   the loop checks a shared immutable bitset that includes checkpoint and
