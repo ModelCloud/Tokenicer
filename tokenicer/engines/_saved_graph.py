@@ -1469,7 +1469,13 @@ class SavedGraph:
         size = len(row)
         # Short chats typically have several boundaries in each block.
         width = 384 if chat_turn and size <= 384 else 64
-        for base in range(0, size, width):
+        # Probe long model prefixes in larger chunks, then switch to small
+        # blocks at the first possible marker. Short chats use the whole row.
+        skip = 0
+        if size > 384:
+            while skip + 256 < size and compact(row[skip : skip + 256]) is not None:
+                skip += 256
+        for base in range(skip, size, width):
             block = row[base : base + width] if size > width else row
             if base + width < size and compact(block) is not None:
                 continue

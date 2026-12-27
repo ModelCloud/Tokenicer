@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reduce marker scanning overhead on long ByteLevel model prefixes.
+
 ## 0.1.17
 
 - Add the framework-neutral Wav2Vec2 character CTC tokenizer provider.

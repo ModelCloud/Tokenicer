@@ -1180,6 +1180,19 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
             snapshot = row.copy()
             compact = tokenizer._compact_decode
 
+            with monkeypatch.context() as probe:
+                probe_sizes = []
+
+                def check_prefix(ids):
+                    probe_sizes.append(len(ids))
+                    return compact(ids)
+
+                probe.setattr(tokenizer, "_compact_decode", check_prefix)
+                assert tokenizer._decode_ascii_spans(
+                    [1] * 512 + [3, 1], tokenizer._native_added_pieces
+                ) == "a" * 512 + "<eos>a"
+                assert probe_sizes[:2] == [256, 256]
+
             def check_snapshot(ids):
                 if len(ids) == 512:
                     assert ids is snapshot
@@ -1841,6 +1854,11 @@ def test_bytelevel_marker_newline_uses_model_id(monkeypatch):
 
         monkeypatch.setattr(graph, "_compact_decode", reject_newline_probe)
     turn = [2, 0, 0, 2, 1]
+    for size in (255, 256, 257, 375, 376, 377, 383, 384, 385, 511, 512):
+        row = [2] + [0] * size + [2, 1] + turn
+        assert graph.decode(row, skip_special_tokens=False) == reference.decode(
+            row, skip_special_tokens=False
+        )
     for row in (
         [0, 2, 1], [2, 0, 2, 1], [0, 2, 0], [0, 2, 198], [0, 2, 1, 2, 0, 0],
         turn * 2, turn * 8, turn + [2] + [0] * 512 + [2, 1],
