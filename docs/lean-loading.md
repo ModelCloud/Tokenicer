@@ -260,6 +260,9 @@ current messages, configuration, and keyword arguments.
   For a late marker, it temporarily removes the short ending to decode the
   long prefix in place, then restores the ending before scanning continues.
   Other added pieces retain byte joining.
+  During encoding, saved graphs with identity post-processing can return
+  content IDs directly when no outer normalization or Unicode fallback is
+  needed. The facade still applies any configured boundary tokens.
   Once the loader has checked that no virtual special IDs exceed 32 bits,
   unfiltered lists and tuples can go directly to the compact decoder.
   A miss resumes saved-graph decoding without retrying the same compact row.
