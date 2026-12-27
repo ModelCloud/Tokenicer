@@ -1814,3 +1814,24 @@ def test_saved_pair_bpe_keeps_literal_one_character_suffix(tmp_path):
     actual = load(path)
     assert reference.encode("_a").ids == [1, 2]
     assert actual.encode("_a") == [1, 2]
+
+
+def test_bytelevel_marker_newline_uses_model_id(monkeypatch):
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    reference = Tokenizer(models.BPE({"a": 0, _bytes_to_unicode()[10]: 1}, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens([AddedToken("<end>", special=True)])
+    graph = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
+    compact = graph._compact_decode
+    if compact and graph._native_decode:
+        def reject_newline_probe(row):
+            assert row != (1,)
+            return compact(row)
+
+        monkeypatch.setattr(graph, "_compact_decode", reject_newline_probe)
+    for row in ([0, 2, 1], [2, 0, 2, 1], [0, 2, 0], [0, 2, 198]):
+        assert graph.decode(row, skip_special_tokens=False) == reference.decode(
+            row, skip_special_tokens=False
+        )

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse verified ByteLevel newline IDs after ASCII chat markers.
+
 - Reduce decoding overhead for ASCII markers and newline-terminated chat turns.
 
 - Skip empty model spans when decoding isolated ASCII chat markers.

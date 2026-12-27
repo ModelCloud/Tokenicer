@@ -1204,6 +1204,11 @@ class SavedGraph:
             if self._byte_fallback_decoder[0] is None
             else None
         )
+        self._newline_id = None
+        if self._native_added_pieces and self._compact_decode is not None:
+            newline = self.vocab.get(BYTE_ENCODER[10])
+            if newline is not None and self._compact_decode((newline,)) == "\n":
+                self._newline_id = newline
         filtered = getattr(native_decoder, "_try_decode_compact_filtered", None)
         if filtered is not None:
             byte_fallback, strip = self._byte_fallback_decoder
@@ -1629,6 +1634,8 @@ class SavedGraph:
                 marker = row.pop()
                 left = self._compact_decode(row)
                 if left is not None:
+                    if type(last) is int and last == self._newline_id:
+                        return "".join((prefix, left, self.id_to_piece[marker], "\n", suffix))
                     right = self._compact_decode((last,))
                     if right is not None:
                         return "".join((prefix, left, self.id_to_piece[marker], right, suffix))
