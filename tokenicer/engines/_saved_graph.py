@@ -1222,7 +1222,7 @@ class SavedGraph:
 
         # For complete byte alphabets, ASCII is already normalized in all
         # four Unicode forms. A missing shared initial rules out raw markers.
-        self._ascii_marker_initial = None
+        self._native_marker_initial = None
         if (
             self._native_scan
             and not self._missing_bytes
@@ -1230,7 +1230,7 @@ class SavedGraph:
             and (self.graph.get("normalizer") or {}).get("type")
             in (None, "NFC", "NFD", "NFKC", "NFKD")
         ):
-            self._ascii_marker_initial = self.raw_tokens.shared_initial
+            self._native_marker_initial = self.raw_tokens.shared_initial
 
     def register_special_tokens(self, entries):
         for piece, entry in entries.items():
@@ -1294,10 +1294,13 @@ class SavedGraph:
         if not text:
             return []
         normalized = None
-        if ascii_text and self._ascii_marker_initial and type(text) is str:
-            if self._ascii_marker_initial not in text or not self.raw_tokens.prefix_may_match(text):
-                return self._native_bpe.encode_ordinary(text)
-            raw_candidate = True
+        if self._native_marker_initial and type(text) is str:
+            if self._native_marker_initial not in text or not self.raw_tokens.prefix_may_match(text):
+                if ascii_text:
+                    return self._native_bpe.encode_ordinary(text)
+                raw_candidate = False
+            else:
+                raw_candidate = True
         else:
             raw_candidate = self.raw_tokens.may_match(text)
         if raw_candidate:

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce marker lookup overhead on short mixed Unicode inputs in saved ByteLevel graphs.
+
 - Encode plain ASCII directly in eligible saved ByteLevel graphs.
 
 - Reuse short alternating chat fragments within a single native BPE encode call.
