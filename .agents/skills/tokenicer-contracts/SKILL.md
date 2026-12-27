@@ -2,33 +2,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
 name: tokenicer-contracts
-description: The eight Tokenicer contracts (C ABI reachability, GIL=0 thread safety, memory safety, bounded retention, accuracy-first, release accuracy, model-scoped normalization, no Hugging Face API). Use before changing the native engine, the C ABI, a public Python signature, a cache or thread-local state, or a model family's tokenization. Requires reading docs/contracts.md first.
+description: Apply Tokenicer contracts to native, ABI, public API, cache, concurrency, crash, regex, model family and accuracy work.
 ---
 
 # Tokenicer contracts
 
-## At a glance
-
-- **What:** eight rules a change must satisfy before it is mergeable.
-- **Why:** each has been violated before at real cost — a crafted
-  `tokenizer.json` segfaulted the process, a merge rank was returned where a
-  token id belonged, and a "faster" path changed ids for a model family.
-- **When:** before changing the native engine, the C ABI, a public Python
-  signature, a cache or thread-local state, or a model family's tokenization.
-- **Where:** `docs/contracts.md` (long form), `AGENTS.md` (short form),
-  `tokenicer/include/tokenicer_abi.h`, `tokenicer/_native/`,
-  `tokenicer/lean.py`, `tests/`.
-- **How:** read the contract, apply the matching section below, run the
-  validation commands, and fill in the review checklist.
-
-## Required reading
-
-Read `docs/contracts.md` before editing. It states the reason for each
-contract and the exact place it is enforced. `AGENTS.md` holds the short form
-and the skill map.
-
-If a change touches a rule that is not covered by an existing test, add the
-test in the same change. A contract without a test is a comment.
+Before editing, read [the enforcement details](../../../docs/contracts.md)
+and [repository rules](../../../AGENTS.md). Apply all relevant sections.
+Add missing tests for touched rules in the same change. Past failures include
+malformed files crashing, merge ranks returned as IDs and fast paths changing IDs.
 
 ## 1. Every low-level capability is reachable from C/C++
 
@@ -112,20 +94,12 @@ test in the same change. A contract without a test is a comment.
 
 ## PyPcre-only regular expressions
 
-Use `pypcre` (`import pcre`) in Python and PyPcre's ABI in native code for all
-regular expressions. This applies to runtime code, tests, and tools. Do not use
-Python's `re`, the `regex` package, direct PCRE2 bindings, or any other regex
-engine. Contribute missing capabilities to PyPcre.
+Follow the [PyPcre rule](../../../AGENTS.md#runtime-and-packaging).
 
 ## Validation
 
-```bash
-PYTHONPATH=. python -m pytest tests -q --ignore=tests/test_loop_models.py
-python -m ruff check tokenicer tests benchmarks
-python -m ruff format --check tokenicer tests benchmarks
-```
-
-For a native change, also run the ASan recipe in `AGENTS.md`.
+Run the [test and style commands](references/validation.md), including ASan
+for native changes. Complete the checklist before merge.
 
 ## Review checklist
 
