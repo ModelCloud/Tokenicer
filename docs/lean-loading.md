@@ -213,7 +213,10 @@ current messages, configuration, and keyword arguments.
   checks a shared list of characters whose letter or number categories
   differ between the host and the saved graph. The Qwen3.5 variant uses
   a separate check that also includes differences in the mark category.
-  Spans that contain any of those characters use saved pre-tokenization
+  When many supplementary ranges differ, the scan can group nearby ranges
+  and recheck each candidate against the exact class at the same position.
+  Characters in the gaps still qualify for native scanning.
+  Spans with an exact category mismatch use saved pre-tokenization
   with native BPE per piece.
   Both paths use the Unicode White_Space property. The
   ByteLevel decoder uses the native table for representable ID lists and
