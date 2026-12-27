@@ -1451,13 +1451,14 @@ class SavedGraph:
 
     def _decode_ascii_spans(self, row, added):
         # Only ASCII boundaries let us decode each model span independently.
+        compact = self._compact_decode
         parts = []
         start = 0
         # Probe long model prefixes in blocks. A block may split UTF-8, so
         # discard its text and decode the whole span at the marker boundary.
         skip = 0
         while skip + 128 < len(row):
-            if self._compact_decode(row[skip : skip + 128]) is None:
+            if compact(row[skip : skip + 128]) is None:
                 break
             skip += 128
         for offset in range(skip, len(row)):
@@ -1469,7 +1470,15 @@ class SavedGraph:
             if type(added[number]) is not bytes:
                 return None
             if start < offset:
-                span = self._compact_decode(row[start:offset])
+                if not start and offset > 256 and len(row) - offset < 128:
+                    # Keep the long prefix in the snapshot and restore the
+                    # short ending before scanning any further markers.
+                    ending = row[offset:]
+                    del row[offset:]
+                    span = compact(row)
+                    row.extend(ending)
+                else:
+                    span = compact(row[start:offset])
                 if span is None:
                     return None
                 parts.append(span)
@@ -1481,11 +1490,11 @@ class SavedGraph:
                     # the prefix before scanning the next ID on a miss.
                     head = row[: offset + 1]
                     del row[: offset + 1]
-                    tail = self._compact_decode(row)
+                    tail = compact(row)
                     if tail is None:
                         row[:0] = head
                 else:
-                    tail = self._compact_decode(row[offset + 1 :])
+                    tail = compact(row[offset + 1 :])
                 if tail is not None:
                     parts.append(tail)
                     return "".join(parts)
@@ -1493,7 +1502,7 @@ class SavedGraph:
         if not parts:
             return None
         if start < len(row):
-            span = self._compact_decode(row[start:])
+            span = compact(row[start:])
             if span is None:
                 return None
             parts.append(span)

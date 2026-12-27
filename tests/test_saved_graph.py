@@ -1133,7 +1133,7 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
                 def __iter__(self):
                     pytest.fail("iterated over an already verified prefix")
 
-            long_row = [1] * 127 + [0] + [1] * 390 + [3, 1, 1]
+            long_row = [1] * 127 + [0] + [1] * 390 + [3] + [1] * 128
             assert tokenizer._decode_ascii_spans(
                 IndexedRow(long_row), GuardedMarkers(tokenizer._native_added_pieces)
             ) == reference.decode(long_row, skip_special_tokens=False)
@@ -1161,6 +1161,15 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
             assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
                 row, skip_special_tokens=False
             )
+            for ending in ([3, 1, 1], [3, 1, 3, 1, 1]):
+                late = [1] * 512 + ending
+                snapshot = late.copy()
+                with monkeypatch.context() as probe:
+                    probe.setattr(tokenizer, "_compact_decode", check_snapshot)
+                    assert tokenizer._decode_ascii_spans(
+                        snapshot, tokenizer._native_added_pieces
+                    ) == reference.decode(late, skip_special_tokens=False)
+                assert snapshot == late
             patch.setattr(
                 tokenizer, "_decode_ascii_spans",
                 lambda *_: pytest.fail("scanned a model prefix for a penultimate marker"),
