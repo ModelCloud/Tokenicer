@@ -740,6 +740,9 @@ class _AddedTokens:
             return True
         if not str.__contains__(text, initial):
             return False
+        return self.prefix_may_match(text)
+
+    def prefix_may_match(self, text):
         # Only scan longer subjects where skipping Python-level matches
         # amortizes the extra substring searches.
         if len(text) < 64 or not self.marker_prefixes:
@@ -1217,6 +1220,18 @@ class SavedGraph:
             (entry for entry in self.entries if entry.get("normalized")), self.normalize
         )
 
+        # For complete byte alphabets, ASCII is already normalized in all
+        # four Unicode forms. A missing shared initial rules out raw markers.
+        self._ascii_marker_initial = None
+        if (
+            self._native_scan
+            and not self._missing_bytes
+            and not self.normalized_tokens.trie.root
+            and (self.graph.get("normalizer") or {}).get("type")
+            in (None, "NFC", "NFD", "NFKC", "NFKD")
+        ):
+            self._ascii_marker_initial = self.raw_tokens.shared_initial
+
     def register_special_tokens(self, entries):
         for piece, entry in entries.items():
             token_id = self.token_to_id(piece)
@@ -1273,12 +1288,19 @@ class SavedGraph:
     def _content(self, text):
         if not isinstance(text, str):
             raise TypeError("Tokenicer: text must be a string")
-        if not text.isascii():
+        ascii_text = text.isascii()
+        if not ascii_text:
             text.encode()  # Reject lone surrogates before running graph stages.
         if not text:
             return []
         normalized = None
-        if self.raw_tokens.may_match(text):
+        if ascii_text and self._ascii_marker_initial and type(text) is str:
+            if self._ascii_marker_initial not in text or not self.raw_tokens.prefix_may_match(text):
+                return self._native_bpe.encode_ordinary(text)
+            raw_candidate = True
+        else:
+            raw_candidate = self.raw_tokens.may_match(text)
+        if raw_candidate:
             spans = self.raw_tokens.split_candidates(text, ids_only=True)
         else:
             # A single native span needs neither split lists nor an ID copy.

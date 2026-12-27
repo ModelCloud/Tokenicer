@@ -160,6 +160,9 @@ current messages, configuration, and keyword arguments.
   when ByteLevel uses its regular expression without adding a prefix space.
   When no raw added token can match and no normalized added tokens exist,
   a qualifying span goes directly from normalization to native encoding.
+  With a complete byte alphabet and a shared raw marker initial, ASCII
+  input can bypass normalization when the graph uses no normalizer or
+  only NFC, NFD, NFKC or NFKD and the marker checks exclude a match.
   The same shortcut applies between raw markers when there are no normalized
   added tokens. With dropout disabled, the encoder can reuse the last eligible
   span of up to 64 characters within that call. If the first 16 spans

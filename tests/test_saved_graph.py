@@ -985,6 +985,28 @@ def test_saved_bytelevel_decoder_runs_native_for_distinct_ids_and_added_tokens()
     assert tokenizer.decode([], skip_special_tokens=False) == ""
 
 
+def test_direct_ascii_respects_normalizer_and_recompiled_markers(monkeypatch):
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    vocab = {c: b for b, c in _bytes_to_unicode().items()}
+    vocab["ABC"] = 256  # Only available as a whole after registration.
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.add_special_tokens(["<end>"])
+    reference.normalizer = normalizers.NFC()
+    graph = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
+    if not graph._native_scan:
+        pytest.skip("native scanning unavailable")
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "normalize", lambda _: pytest.fail("normalized ASCII"))
+        assert graph.encode("ABC").ids == reference.encode("ABC").ids
+    graph.register_special_tokens({"ABC": {"normalized": False}})
+    assert graph.encode("ABC").ids == [256]
+    reference.normalizer = normalizers.Lowercase()
+    lower = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
+    assert lower.encode("ABC").ids == reference.encode("ABC").ids
+
+
 def test_saved_native_span_respects_normalization_and_added_tokens(monkeypatch):
     from tokenicer.engines._saved_graph import SavedGraph
 
