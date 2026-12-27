@@ -1717,15 +1717,26 @@ class LeanTokenizer:
                 mask = np.ones(ids.shape, dtype=np.int64)
             return {"input_ids": ids, "attention_mask": mask}
 
-        if needs_padding and width >= 64:
+        if needs_padding:
             masks = []
             padded = []
             left = side == "left"
+            # Slice across the zero/one boundary for short masks. Keep the
+            # template local and bounded regardless of the requested width.
+            template = None
+            if width < 64:
+                template = [0] * width + [1] * width if left else [1] * width + [0] * width
             for row in rows:
                 size = len(row)
                 if size >= width:
                     padded.append(row)
                     masks.append([1] * size)
+                    continue
+                if template is not None:
+                    start = size if left else width - size
+                    masks.append(template[start : start + width])
+                    pad = [pad_id] * (width - size)
+                    padded.append(pad + row if left else row + pad)
                     continue
                 start = width - size if left else 0
                 ids = [pad_id] * width
@@ -1735,13 +1746,6 @@ class LeanTokenizer:
                 padded.append(ids)
                 masks.append(mask)
             rows = padded
-        elif needs_padding:
-            if side == "left":
-                masks = [[0] * (width - len(row)) + [1] * len(row) for row in rows]
-                rows = [[pad_id] * (width - len(row)) + row for row in rows]
-            else:
-                masks = [[1] * len(row) + [0] * (width - len(row)) for row in rows]
-                rows = [row + [pad_id] * (width - len(row)) for row in rows]
         else:
             masks = [[1] * len(row) for row in rows]
         return {"input_ids": rows, "attention_mask": masks}
