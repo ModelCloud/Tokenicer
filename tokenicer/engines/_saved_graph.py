@@ -1465,65 +1465,65 @@ class SavedGraph:
         parts = []
         start = 0
         probe_tail = True
-        # Probe long model prefixes in blocks. A block may split UTF-8, so
-        # discard its text and decode the whole span at the marker boundary.
-        skip = 0
-        while skip + 128 < len(row):
-            if compact(row[skip : skip + 128]) is None:
-                break
-            skip += 128
-        for offset in range(skip, len(row)):
-            number = row[offset]
-            if type(number) is not int:
-                return None
-            if number not in added:
+        # A block may split UTF-8. Only use the probe to exclude markers.
+        size = len(row)
+        # Short chats typically have several boundaries in each block.
+        width = 384 if chat_turn and size <= 384 else 64
+        for base in range(0, size, width):
+            block = row[base : base + width] if size > width else row
+            if base + width < size and compact(block) is not None:
                 continue
-            if type(added[number]) is not bytes:
-                return None
-            if start < offset:
-                if start and offset == start + 1 and row[start] == self._newline_id:
-                    span = "\n"
-                elif not start and offset > 256 and len(row) - offset < 128:
-                    # Keep the long prefix in the snapshot and restore the
-                    # short ending before scanning any further markers.
-                    ending = row[offset:]
-                    del row[offset:]
-                    span = compact(row)
-                    row.extend(ending)
-                else:
-                    span = compact(row[start:offset])
-                if span is None:
+            for offset, number in enumerate(block, base):
+                if type(number) is not int:
                     return None
-                parts.append(span)
-            parts.append(self.id_to_piece[number])
-            # Probe only once so repeated markers cannot cause quadratic copying.
-            if probe_tail and offset + 1 < len(row):
-                # Defer the one tail probe past a marker-newline-marker boundary.
-                if (
-                    chat_turn and not start
-                    and type(row[offset + 1]) is int
-                    and row[offset + 1] == self._newline_id
-                    and offset + 2 < len(row)
-                    and type(row[offset + 2]) is int
-                    and type(added.get(row[offset + 2])) is bytes
-                ):
-                    start = offset + 1
+                if number not in added:
                     continue
-                probe_tail = False
-                if len(row) > 256 and offset < 128:
-                    # Reuse the private snapshot for a long suffix. Restore
-                    # the prefix before scanning the next ID on a miss.
-                    head = row[: offset + 1]
-                    del row[: offset + 1]
-                    tail = compact(row)
-                    if tail is None:
-                        row[:0] = head
-                else:
-                    tail = compact(row[offset + 1 :])
-                if tail is not None:
-                    parts.append(tail)
-                    return "".join(parts)
-            start = offset + 1
+                if type(added[number]) is not bytes:
+                    return None
+                if start < offset:
+                    if start and offset == start + 1 and row[start] == self._newline_id:
+                        span = "\n"
+                    elif not start and offset > 256 and len(row) - offset < 128:
+                        # Keep the long prefix in the snapshot and restore the
+                        # short ending before scanning any further markers.
+                        ending = row[offset:]
+                        del row[offset:]
+                        span = compact(row)
+                        row.extend(ending)
+                    else:
+                        span = compact(row[start:offset])
+                    if span is None:
+                        return None
+                    parts.append(span)
+                parts.append(self.id_to_piece[number])
+                # Probe only once so repeated markers cannot cause quadratic copying.
+                if probe_tail and offset + 1 < len(row):
+                    # Defer the one tail probe past a marker-newline-marker boundary.
+                    if (
+                        chat_turn and not start
+                        and type(row[offset + 1]) is int
+                        and row[offset + 1] == self._newline_id
+                        and offset + 2 < len(row)
+                        and type(row[offset + 2]) is int
+                        and type(added.get(row[offset + 2])) is bytes
+                    ):
+                        start = offset + 1
+                        continue
+                    probe_tail = False
+                    if len(row) > 256 and offset < 128:
+                        # Reuse the private snapshot for a long suffix. Restore
+                        # the prefix before scanning the next ID on a miss.
+                        head = row[: offset + 1]
+                        del row[: offset + 1]
+                        tail = compact(row)
+                        if tail is None:
+                            row[:0] = head
+                    else:
+                        tail = compact(row[offset + 1 :])
+                    if tail is not None:
+                        parts.append(tail)
+                        return "".join(parts)
+                start = offset + 1
         if not parts:
             return None
         if start < len(row):

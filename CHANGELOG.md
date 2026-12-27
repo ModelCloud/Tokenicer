@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip model-only blocks between ASCII markers when decoding long chats.
+
 - Speed up ByteLevel decoding across newline-separated chat turns.
 
 - Reuse verified ByteLevel newline IDs after ASCII chat markers.
