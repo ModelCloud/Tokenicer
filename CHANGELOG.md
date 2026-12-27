@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Speed up saved ByteLevel BPE decoding when retaining ASCII added tokens.
+
 - Accelerate Unicode compatibility checks for saved Qwen tokenizers on
   hosts whose character categories differ from the checkpoint.
 

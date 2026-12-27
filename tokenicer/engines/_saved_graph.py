@@ -1116,7 +1116,7 @@ class SavedGraph:
             )
         )
         self._native_added_pieces = {
-            number: piece
+            number: piece.encode("ascii") if piece.isascii() else piece
             for number, piece in added_pieces.items()
             if self._native_decode and number not in model_pieces
         }
@@ -1337,8 +1337,6 @@ class SavedGraph:
         return EncodingRow(ids)
 
     def _decode_with_added_pieces(self, ids):
-        from ..lean import _token_bytes
-
         # Decode UTF-8 only after collecting raw bytes. One Unicode scalar can
         # begin in a model piece and end in an added piece or vice versa.
         output = bytearray()
@@ -1347,9 +1345,13 @@ class SavedGraph:
         for offset, number in enumerate(ids):
             if number in added:
                 piece = added[number]
+                if isinstance(piece, str):
+                    from ..lean import _token_bytes
+
+                    piece = _token_bytes(piece)
                 if start < offset:
                     output.extend(self._native_bpe.decode_bytes(ids[start:offset]))
-                output.extend(_token_bytes(piece))
+                output.extend(piece)
                 start = offset + 1
         if start < len(ids):
             output.extend(self._native_bpe.decode_bytes(ids[start:]))

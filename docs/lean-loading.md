@@ -249,6 +249,8 @@ current messages, configuration, and keyword arguments.
   checkpoints skip unmapped IDs during decode. The loader uses the saved
   graph when distinct vocabulary entries decode to identical byte strings
   or an added token shares an ID with a different model piece.
+  Saved ByteLevel graphs cache ASCII added pieces as bytes. Other pieces
+  still use the ByteLevel character map before the combined UTF-8 decode.
   When unfiltered compact decoding falls back, exact unsigned 32-bit integers
   bypass Python index conversion. Other IDs retain index and range checks.
   The saved ByteLevel decoder also applies its byte alphabet to added specials.
