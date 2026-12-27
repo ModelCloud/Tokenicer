@@ -1407,8 +1407,6 @@ class LeanTokenizer:
         return _apply_normalizer(text, self._normalizer) if self._normalizer else text
 
     def _encode_ordinary(self, text: str) -> list[int]:
-        if isinstance(self._backend, _SerializedTokenizer):
-            return self._backend.encode(text, special_tokens=False)
         if hasattr(self._backend, "encode_ordinary"):
             return self._backend.encode_ordinary(text)
         return self._backend.encode(text)
@@ -1420,6 +1418,8 @@ class LeanTokenizer:
             ids = saved_content.encode(text)
             if ids is not None:
                 return ids
+        if isinstance(self._backend, _SerializedTokenizer):
+            return self._backend.encode(normalized, special_tokens=False)
         if isinstance(self._backend, WordPieceProcessor):
             return self._backend.encode(
                 normalized, allowed_special=self._special, special_tokens=False

@@ -149,6 +149,11 @@ current messages, configuration, and keyword arguments.
   native BPE per piece when the merge table can be flattened without changing
   merge order. Graphs that drop unknown symbols filter absent bytes before
   running native merges.
+- The serialized adapter returns the newly encoded ID list directly when
+  padding and truncation are inactive and the post-processor is absent or
+  ByteLevel. Templates and active batch defaults retain full row processing.
+  For ordinary list and tuple decode, the graph resolves the compact decoder
+  when compiling added tokens. Byte fallback keeps its strict UTF-8 handling.
 - Eligible graphs with ByteLevel alone or an individual Digits stage followed
   by ByteLevel can also pre-tokenize compatible spans in the native engine
   when ByteLevel uses its regular expression without adding a prefix space.

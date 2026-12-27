@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Return content IDs directly for saved graphs with identity post-processing
+  and no active truncation or padding. Resolve compact decode support when
+  building the graph to reduce overhead on short rows.
+
 - Match bounded, delimiter-based chat markers directly in saved graphs.
   Decode ByteLevel rows containing added IDs without first retrying the
   entire row against the model vocabulary.
