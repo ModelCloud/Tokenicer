@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse the private row snapshot for long prefixes before late ASCII markers in saved ByteLevel graphs.
+
 - Skip verified model prefixes when scanning saved ByteLevel rows for ASCII markers.
 
 - Avoid copying long model suffixes after early ASCII markers in saved ByteLevel graphs.

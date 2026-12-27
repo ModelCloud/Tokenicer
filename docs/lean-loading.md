@@ -257,6 +257,8 @@ current messages, configuration, and keyword arguments.
   At the first internal ASCII marker, the graph tries decoding the remaining
   IDs together once. For an early marker in a long row, it reuses the private
   snapshot for this suffix and restores the prefix if scanning must resume.
+  For a late marker, it temporarily removes the short ending to decode the
+  long prefix in place, then restores the ending before scanning continues.
   Other added pieces retain byte joining.
   On supported CPython builds, exact lists and tuples of compact integer IDs
   decode directly from the native table. With `skip_special_tokens=True`,
