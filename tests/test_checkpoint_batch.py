@@ -674,3 +674,18 @@ def test_short_numpy_masks_follow_lengths_even_for_pad_ids(tmp_path, monkeypatch
     for key, attr in (("input_ids", "ids"), ("attention_mask", "attention_mask")):
         assert result[key].dtype == np.int64
         assert result[key].tolist() == [getattr(row, attr) for row in expected]
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_wide_list_padding_owns_each_row(tmp_path, side):
+    reference = _wordpiece(tmp_path)
+    reference.enable_padding(direction=side, length=128, pad_id=5, pad_token="[PAD]")
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+    texts = ["", "a", "a", "a b", "a " * 129]
+    expected = reference.encode_batch(texts)
+    result = tokenizer(texts, padding="max_length")
+    for key, attr in (("input_ids", "ids"), ("attention_mask", "attention_mask")):
+        assert result[key] == [getattr(row, attr) for row in expected]
+        result[key][1].clear()
+        assert result[key][2] == getattr(expected[2], attr)

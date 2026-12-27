@@ -47,6 +47,7 @@ When omitted, `max_length` uses a finite checkpoint `model_max_length` for
 `padding="max_length"` uses its saved fixed padding width. Padding honors a
 saved `pad_to_multiple_of`, and `padding="do_not_pad"` leaves rows untouched.
 `return_tensors="np"` produces integer NumPy arrays. The default returns lists.
+Wide padded lists are filled in place in independently allocated output rows.
 NumPy batches write padding and masks directly into the output arrays.
 For short padded batches, the mask compares token positions with each row’s
 length, so a content token matching the padding ID remains visible.
