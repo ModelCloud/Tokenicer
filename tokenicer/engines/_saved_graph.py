@@ -735,19 +735,6 @@ class _AddedTokens:
             return [(text, None, 0)] if text else []
         return self.split_candidates(text)
 
-    def _delimited_matches(self, text):
-        # A shared terminator absent from every interior gives exactly one
-        # possible end per start. Bound failed searches by the longest token.
-        end, limit, literals = self.delimited
-        left = text.find(self.shared_initial)
-        while left >= 0:
-            right = text.find(end, left, left + limit) + 1
-            if right and (entry := literals.get(text[left:right])) is not None:
-                yield left, right, entry
-                left = text.find(self.shared_initial, right)
-            else:
-                left = text.find(self.shared_initial, left + 1)
-
     def _trie_matches(self, text):
         literal_end = 0
         candidates = (
@@ -767,14 +754,33 @@ class _AddedTokens:
             literal_end = right
             yield left, right, entry
 
-    def split_candidates(self, text):
+    def split_candidates(self, text, *, ids_only=False):
         output = []
         cursor = 0
         if self.delimited and type(text) is str:
-            matches = self._delimited_matches(text)
+            end, limit, literals = self.delimited
+            initial = self.shared_initial
+            search = 0
+            matches = None
         else:
             matches = self._trie_matches(text)
-        for left, right, entry in matches:
+        while True:
+            if matches is None:
+                # A shared terminator absent from each interior gives one
+                # possible end per start. Bound misses by the longest token.
+                left = text.find(initial, search)
+                if left < 0:
+                    break
+                right = text.find(end, left, left + limit) + 1
+                if not right or (entry := literals.get(text[left:right])) is None:
+                    search = left + 1
+                    continue
+                search = right
+            else:
+                match = next(matches, None)
+                if match is None:
+                    break
+                left, right, entry = match
             if self.adjust_boundaries:
                 # Search boundaries belong to the literal match. Added-token
                 # spans can still overlap after expanding trailing whitespace.
@@ -797,7 +803,7 @@ class _AddedTokens:
             if left > cursor:
                 output.append((text[cursor:left], None, cursor))
             if left < right:
-                output.append((text[left:right], entry["id"], left))
+                output.append((None if ids_only else text[left:right], entry["id"], left))
             cursor = right
         if cursor < len(text):
             output.append((text[cursor:], None, cursor))
@@ -1254,7 +1260,7 @@ class SavedGraph:
             return []
         normalized = None
         if self.raw_tokens.may_match(text):
-            spans = self.raw_tokens.split_candidates(text)
+            spans = self.raw_tokens.split_candidates(text, ids_only=True)
         else:
             # A single native span needs neither split lists nor an ID copy.
             if self._native_scan and not self.normalized_tokens.trie.root:

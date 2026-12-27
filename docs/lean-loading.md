@@ -286,7 +286,9 @@ current messages, configuration, and keyword arguments.
   the stage input lacks it, the entire span passes through unchanged.
   For up to 64 distinct literals of at most 128 characters with a shared
   initial and a common terminator absent from their interiors, the matcher
-  checks the delimited substring directly. Other vocabularies retain longest
+  checks the delimited substring while splitting spans. Raw encoding keeps
+  the matched ID and offset without copying the marker text a second time.
+  Other vocabularies retain longest
   prefix matching through the trie. Both paths apply the same whitespace
   and word boundary rules. If no literal in a stage uses `single_word`,
   `lstrip`, or `rstrip`, both paths skip per-match flag checks.

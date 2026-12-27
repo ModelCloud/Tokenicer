@@ -531,6 +531,12 @@ def test_delimited_added_tokens_match_trie():
         "🙂 <a>  <界>   <ab>",
     ):
         assert fast.split(text) == slow.split(text)
+        expected_ids = [
+            (piece if number is None else None, number, start)
+            for piece, number, start in slow.split(text)
+        ]
+        assert fast.split_candidates(text, ids_only=True) == expected_ids
+        assert slow.split_candidates(text, ids_only=True) == expected_ids
     assert fast.split("<a>") == [("<a>", 1, 0)]
 
     # Plain markers can bypass boundary handling on either lookup path.
