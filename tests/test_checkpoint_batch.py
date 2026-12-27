@@ -629,3 +629,29 @@ def test_sentencepiece_batch_thread_options(tmp_path, monkeypatch):
             call(items, threads=-1)
         with pytest.raises(TypeError, match="threads must be an int"):
             call(items, threads=True)
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_numpy_padding_writes_directly_to_arrays(tmp_path, monkeypatch, side):
+    np = pytest.importorskip("numpy")
+    reference = _wordpiece(tmp_path)
+    reference.enable_padding(direction=side, length=128, pad_id=5, pad_token="[PAD]")
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+    texts = ["", "a b", "a"]
+    expected = reference.encode_batch(texts)
+    asarray = np.asarray
+
+    def reject_padded_lists(value, *args, **kwargs):
+        if isinstance(value, list) and value and isinstance(value[0], list):
+            assert len(value[0]) < 128
+        return asarray(value, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(np, "asarray", reject_padded_lists)
+        result = tokenizer(texts, padding="max_length", return_tensors="np")
+    for key, attr in (("input_ids", "ids"), ("attention_mask", "attention_mask")):
+        assert result[key].dtype == np.int64
+        assert result[key].tolist() == [getattr(row, attr) for row in expected]
+    with pytest.raises(ValueError):
+        tokenizer(texts, padding="max_length", max_length=1, return_tensors="np")

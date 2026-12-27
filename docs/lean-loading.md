@@ -47,6 +47,7 @@ When omitted, `max_length` uses a finite checkpoint `model_max_length` for
 `padding="max_length"` uses its saved fixed padding width. Padding honors a
 saved `pad_to_multiple_of`, and `padding="do_not_pad"` leaves rows untouched.
 `return_tensors="np"` produces integer NumPy arrays. The default returns lists.
+NumPy batches write padding and masks directly into the output arrays.
 Pass one `input_ids` row directly to `decode()` to read its text.
 Checkpoint pickles store the checkpoint directory as a path string for
 compatibility across Python versions. Keep the checkpoint files available

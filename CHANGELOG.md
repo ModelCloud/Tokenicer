@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Build padded NumPy batches directly in int64 arrays.
+
 - Avoid copying batch rows that already fit the truncation limit.
 
 ## 0.1.16
