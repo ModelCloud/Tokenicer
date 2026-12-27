@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.18
+
+- Add the model compatibility layer for checkpoint tokenizer loading, conversion, encode/decode, and chat templating. It can consume an integrating runtime's checkpoint asset policy.
 
 - Reduce marker scanning overhead on long ByteLevel model prefixes.
 

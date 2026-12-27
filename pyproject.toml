@@ -21,7 +21,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "TokeNicer"
-version = "0.1.17"
+version = "0.1.18"
 description = "A (nicer) tokenizer you want to use for model `inference` and `training`: with all known peventable `gotchas` normalized or auto-fixed."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -37,6 +37,13 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+compat = [
+    "huggingface_hub>=1.0",
+    "numpy",
+    "packaging",
+    "tokenizers>=0.23.1,<0.24",
+    "torch>=2.6",
+]
 corpus = ["datashoal>=0.1.0"]
 
 [project.urls]
@@ -48,7 +55,7 @@ include = ["tokenicer*"]
 exclude = ["tests*", "test*"]
 
 [tool.setuptools.package-data]
-tokenicer = ["_native/*.c", "_native/*.h", "include/*.h"]
+tokenicer = ["_native/*.c", "_native/*.h", "include/*.h", "compat/LICENSE*", "compat/NOTICE"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}

@@ -89,6 +89,19 @@ Byte-level BPE (Qwen, Llama-3, DeepSeek, GPT-2) and SentencePiece BPE/unigram
 models are supported, with special tokens, padding, truncation, and chat
 templates. See [checkpoint loading](https://github.com/ModelCloud/Tokenicer/blob/main/docs/lean-loading.md).
 
+## Model integration
+
+`tokenicer.compat` provides checkpoint tokenizer classes for model runtimes that
+use the Transformers tokenizer call conventions. It owns tokenizer selection,
+initialization, encode/decode, and chat templating. An integrating package can
+register its checkpoint asset policy with
+`tokenicer.compat.host.bind_asset_services`. The default resolves local assets.
+
+Install `tokenicer[compat]` to use this layer. It uses Hugging Face Hub,
+Hugging Face Tokenizers, NumPy, packaging, and PyTorch. Checkpoints that use
+specialized text normalization may need additional language packages. The
+standard `tokenicer` API retains its native engines and base dependencies.
+
 ## Documentation
 
 - [Tokenizer engines, configuration, and batch processing](https://github.com/ModelCloud/Tokenicer/blob/main/docs/tokenizer-engines.md)
