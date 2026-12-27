@@ -484,6 +484,29 @@ def test_saved_split_supports_nested_positive_character_classes(tmp_path):
         assert actual.encode(text) == reference.encode(text).ids
 
 
+def test_added_tokens_skip_search_only_when_shared_initial_absent(monkeypatch):
+    from tokenicer.engines._saved_graph import _AddedTokens
+
+    tokens = _AddedTokens(
+        [{"content": "界a", "id": 1}, {"content": "界abc", "id": 2}], str
+    )
+
+    class UnexpectedSearch:
+        def finditer(self, text):
+            pytest.fail("searched for an absent added-token initial")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tokens, "start_chars", UnexpectedSearch())
+        assert tokens.split("🙂abc") == [("🙂abc", None, 0)]
+        assert tokens.split("") == []
+
+    class CustomText(str):
+        def __contains__(self, value):
+            return False
+
+    assert tokens.split(CustomText("界x界abc")) == [("界x", None, 0), ("界abc", 2, 2)]
+
+
 def test_saved_added_tokens_scale_past_regex_size_limit(tmp_path):
     reference = Tokenizer(models.WordLevel({"[UNK]": 0}, "[UNK]"))
     reference.add_special_tokens(
@@ -1145,8 +1168,8 @@ def test_public_wordpiece_vocabulary_mutation_updates_encode():
 def test_saved_bytelevel_decode_uses_compact_ids_without_python_validation(monkeypatch):
     from tokenicer.engines import _saved_graph
 
-    if sys.byteorder != "little" or sys.version_info[:2] not in {(3, 13), (3, 14)}:
-        pytest.skip("compact decode requires little-endian CPython 3.13 or 3.14")
+    if sys.byteorder != "little" or not (3, 12) <= sys.version_info[:2] < (3, 15):
+        pytest.skip("compact decode requires little-endian CPython 3.12–3.14")
     reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
     reference.add_special_tokens(["<skip>"])
     reference.pre_tokenizer = pre_tokenizers.ByteLevel(use_regex=False)
@@ -1225,7 +1248,7 @@ def test_lean_saved_skip_decode_combines_checkpoint_and_graph_ids(
     actual = load(tmp_path)
     graph = actual._backend._backend
     if getattr(graph, "_filtered_decode", None) is None:
-        pytest.skip("compact decode requires little-endian CPython 3.13 or 3.14")
+        pytest.skip("compact decode requires little-endian CPython 3.12–3.14")
 
     ids = [0, 2, 1, virtual_id] * 3000
     expected = ("b" if virtual_id == 0 else "ab") * 3000
@@ -1258,7 +1281,7 @@ def test_native_compact_decode_uses_one_snapshot_when_a_list_resizes():
     )
     decode = getattr(encoding._native_encoder, "_try_decode_compact", None)
     if decode is None:
-        pytest.skip("compact decode requires little-endian CPython 3.13 or 3.14")
+        pytest.skip("compact decode requires little-endian CPython 3.12–3.14")
 
     rows = ([0] * 16384, [1] * 32768)
     expected = tuple(piece.decode() * len(row) for piece, row in zip(spellings, rows))

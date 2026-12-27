@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Skip saved added-token searches when their shared initial is absent.
+
+- Enable compact list and tuple decoding on supported little-endian CPython
+  3.12 builds. Saved ByteLevel tests check filtered and unfiltered rows.
+
 - Decode saved WordPiece rows natively, including first-token surface offsets,
   unknown IDs, and special-token filtering, without building a Python ID list.
   The C ABI gains `decode_wordpiece` in ABI v15.

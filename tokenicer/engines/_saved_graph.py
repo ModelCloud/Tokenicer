@@ -699,14 +699,21 @@ class _AddedTokens:
             for entry in entries
         )
 
+        root = self.trie.root
+        self.shared_initial = next(iter(root)) if len(root) == 1 else None
         self.start_chars = (
-            pcre.compile("[" + "".join(map(pcre.escape, self.trie.root)) + "]")
-            if 0 < len(self.trie.root) <= 64
+            pcre.compile("[" + "".join(map(pcre.escape, root)) + "]")
+            if 0 < len(root) <= 64
             else None
         )
 
     def split(self, text):
-        if not self.trie.root:
+        # Qwen-style markers all start with '<'. A missing shared initial
+        # rules out every literal before running the candidate regex.
+        initial = self.shared_initial
+        if not self.trie.root or (
+            initial is not None and not str.__contains__(text, initial)
+        ):
             return [(text, None, 0)] if text else []
         output = []
         cursor = literal_end = 0
