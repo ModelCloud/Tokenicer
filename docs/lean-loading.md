@@ -260,6 +260,8 @@ current messages, configuration, and keyword arguments.
   returns the marker text directly.
   If a marker precedes the final model ID, as in a chat turn ending with
   a newline, the graph tries both spans before scanning the whole row.
+  The graph checks the model’s newline ID against the native decoder at load
+  time so it can emit a verified trailing newline directly.
   If both spans decode, it joins the text and markers in a single operation.
   For long prefixes, the graph checks blocks of IDs for model-only spans
   and starts the marker scan at the first unchecked index.
