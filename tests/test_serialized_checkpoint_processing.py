@@ -670,6 +670,7 @@ def test_batch_without_boundaries_skips_row_dispatch(tmp_path, monkeypatch):
         pytest.fail("dispatched boundary processing with no boundaries")
 
     monkeypatch.setattr(tokenizer, "_add_boundary_tokens", reject_dispatch)
+    assert tokenizer.encode("x") == reference.encode("x").ids
     texts = ["x", "x", "é"]
     expected = [row.ids for row in reference.encode_batch(texts)]
     for padding, truncate in product((False, True), repeat=2):
