@@ -1691,11 +1691,23 @@ class LeanTokenizer:
                     raise ValueError("Cannot create a rectangular array from uneven rows")
                 shape = (len(rows), width)
                 ids = np.full(shape, pad_id, dtype=np.int64)
-                mask = np.zeros(shape, dtype=np.int64)
+                # Short rows amortize the outer comparison across a batch.
+                # Keep sparse writes for wide masks with long padding runs.
+                bulk_mask = width <= 64 and len(rows) >= 32
+                if bulk_mask:
+                    lengths = np.fromiter(map(len, rows), dtype=np.intp, count=len(rows))
+                    positions = np.arange(width)
+                    if side == "left":
+                        positions = positions[::-1]
+                    mask = np.empty(shape, dtype=np.int64)
+                    np.greater.outer(lengths, positions, out=mask)
+                else:
+                    mask = np.zeros(shape, dtype=np.int64)
                 for i, row in enumerate(rows):
                     start = width - len(row) if side == "left" else 0
                     ids[i, start : start + len(row)] = row
-                    mask[i, start : start + len(row)] = 1
+                    if not bulk_mask:
+                        mask[i, start : start + len(row)] = 1
             else:
                 ids = (
                     np.asarray(rows, dtype=np.int64)

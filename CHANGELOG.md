@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Generate short padded NumPy attention masks in one comparison per batch.
+
 - Build padded NumPy batches directly in int64 arrays.
 
 - Avoid copying batch rows that already fit the truncation limit.

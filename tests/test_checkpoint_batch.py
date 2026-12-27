@@ -655,3 +655,22 @@ def test_numpy_padding_writes_directly_to_arrays(tmp_path, monkeypatch, side):
         assert result[key].tolist() == [getattr(row, attr) for row in expected]
     with pytest.raises(ValueError):
         tokenizer(texts, padding="max_length", max_length=1, return_tensors="np")
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_short_numpy_masks_follow_lengths_even_for_pad_ids(tmp_path, monkeypatch, side):
+    np = pytest.importorskip("numpy")
+    reference = _wordpiece(tmp_path)
+    reference.enable_padding(direction=side, pad_id=1, pad_token="a")
+    reference.save(str(tmp_path / "tokenizer.json"))
+    texts = ["a", "", "a a", "b a a"] * 32
+    expected = reference.encode_batch(texts)
+    tokenizer = load(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            np, "zeros", lambda *a, **kw: pytest.fail("zero-filled short mask")
+        )
+        result = tokenizer(texts, padding=True, return_tensors="np")
+    for key, attr in (("input_ids", "ids"), ("attention_mask", "attention_mask")):
+        assert result[key].dtype == np.int64
+        assert result[key].tolist() == [getattr(row, attr) for row in expected]
