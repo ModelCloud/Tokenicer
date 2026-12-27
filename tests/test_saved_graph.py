@@ -1094,9 +1094,16 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
         with monkeypatch.context() as patch:
             patch.setattr(
                 tokenizer, "_decode_with_added_pieces",
-                lambda _: pytest.fail("decoded a compact prefix in Python"),
+                lambda _: pytest.fail("decoded a compact span in Python"),
             )
             assert tokenizer.decode((1, 3), skip_special_tokens=False) == "a<eos>"
+            assert tokenizer.decode((3, 1), skip_special_tokens=False) == "<eos>a"
+            for row in ([3, 1, 3], [3, 0, 3]):
+                original = row.copy()
+                assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
+                    original, skip_special_tokens=False
+                )
+                assert row == original
             with pytest.raises(OverflowError):
                 tokenizer.decode([-1, 3], skip_special_tokens=False)
 

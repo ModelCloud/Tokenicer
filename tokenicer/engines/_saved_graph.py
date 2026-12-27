@@ -1530,18 +1530,23 @@ class SavedGraph:
             decoded = self._compact_decode(ids)
             if decoded is not None:
                 return decoded
-            # A trailing ASCII marker cannot continue a partial UTF-8 scalar.
-            # Snapshot before splitting so both halves come from the same row.
-            if self._native_added_pieces:
-                prefix = list(ids)
-                if prefix and type(prefix[-1]) is int:
-                    marker = self._native_added_pieces.get(prefix[-1])
-                    if type(marker) is bytes:
-                        marker_id = prefix.pop()
-                        decoded = self._compact_decode(prefix)
-                        if decoded is not None:
-                            return decoded + self.id_to_piece[marker_id]
-                del prefix
+            # ASCII markers cannot join UTF-8 sequences across either edge.
+            # Split one snapshot so concurrent mutations cannot mix rows.
+            added = self._native_added_pieces
+            if added:
+                row = list(ids)
+                suffix = ""
+                if row and type(row[-1]) is int and type(added.get(row[-1])) is bytes:
+                    suffix = self.id_to_piece[row.pop()]
+                    decoded = self._compact_decode(row)
+                    if decoded is not None:
+                        return decoded + suffix
+                if row and type(row[0]) is int and type(added.get(row[0])) is bytes:
+                    prefix = self.id_to_piece[row.pop(0)]
+                    decoded = self._compact_decode(row)
+                    if decoded is not None:
+                        return prefix + decoded + suffix
+                del row
         wordpiece_decoder, first_offset = self._wordpiece_decoder
         piece_decoder = (
             self._bytelevel_decoder or self._fused_unigram_decoder or wordpiece_decoder
