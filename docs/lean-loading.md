@@ -263,6 +263,8 @@ current messages, configuration, and keyword arguments.
   The graph checks the model’s newline ID against the native decoder at load
   time so it can emit a verified trailing newline directly.
   If both spans decode, it joins the text and markers in a single operation.
+  For turns ending in a verified newline, the graph checks the remaining
+  model span after both markers of a marker-newline-marker separator.
   For long prefixes, the graph checks blocks of IDs for model-only spans
   and starts the marker scan at the first unchecked index.
   It discards the probe text and decodes the complete span at the marker

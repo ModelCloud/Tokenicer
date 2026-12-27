@@ -1459,11 +1459,12 @@ class SavedGraph:
             output.extend(self._native_bpe.decode_bytes(ids[start:]))
         return output.decode(errors="replace")
 
-    def _decode_ascii_spans(self, row, added):
+    def _decode_ascii_spans(self, row, added, *, chat_turn=False):
         # Only ASCII boundaries let us decode each model span independently.
         compact = self._compact_decode
         parts = []
         start = 0
+        probe_tail = True
         # Probe long model prefixes in blocks. A block may split UTF-8, so
         # discard its text and decode the whole span at the marker boundary.
         skip = 0
@@ -1480,7 +1481,9 @@ class SavedGraph:
             if type(added[number]) is not bytes:
                 return None
             if start < offset:
-                if not start and offset > 256 and len(row) - offset < 128:
+                if start and offset == start + 1 and row[start] == self._newline_id:
+                    span = "\n"
+                elif not start and offset > 256 and len(row) - offset < 128:
                     # Keep the long prefix in the snapshot and restore the
                     # short ending before scanning any further markers.
                     ending = row[offset:]
@@ -1494,7 +1497,19 @@ class SavedGraph:
                 parts.append(span)
             parts.append(self.id_to_piece[number])
             # Probe only once so repeated markers cannot cause quadratic copying.
-            if start == 0 and offset + 1 < len(row):
+            if probe_tail and offset + 1 < len(row):
+                # Defer the one tail probe past a marker-newline-marker boundary.
+                if (
+                    chat_turn and not start
+                    and type(row[offset + 1]) is int
+                    and row[offset + 1] == self._newline_id
+                    and offset + 2 < len(row)
+                    and type(row[offset + 2]) is int
+                    and type(added.get(row[offset + 2])) is bytes
+                ):
+                    start = offset + 1
+                    continue
+                probe_tail = False
                 if len(row) > 256 and offset < 128:
                     # Reuse the private snapshot for a long suffix. Restore
                     # the prefix before scanning the next ID on a miss.
@@ -1633,9 +1648,13 @@ class SavedGraph:
                 last = row.pop()
                 marker = row.pop()
                 left = self._compact_decode(row)
-                if left is not None:
-                    if type(last) is int and last == self._newline_id:
+                if type(last) is int and last == self._newline_id:
+                    if left is None:
+                        left = self._decode_ascii_spans(row, added, chat_turn=True)
+                    if left is not None:
                         return "".join((prefix, left, self.id_to_piece[marker], "\n", suffix))
+                    return self._decode_remaining(ids, skip_special_tokens, unfiltered=True)
+                if left is not None:
                     right = self._compact_decode((last,))
                     if right is not None:
                         return "".join((prefix, left, self.id_to_piece[marker], right, suffix))
