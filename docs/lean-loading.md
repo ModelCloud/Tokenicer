@@ -250,6 +250,8 @@ current messages, configuration, and keyword arguments.
   independently because ASCII cannot complete a pending UTF-8 sequence.
   If a marker precedes the final model ID, as in a chat turn ending with
   a newline, the graph tries both spans before scanning the whole row.
+  At the first internal ASCII marker, the graph tries decoding the remaining
+  IDs together once. If another marker interrupts that span, scanning resumes.
   Other added pieces retain byte joining.
   On supported CPython builds, exact lists and tuples of compact integer IDs
   decode directly from the native table. With `skip_special_tokens=True`,

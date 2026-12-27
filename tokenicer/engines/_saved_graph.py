@@ -1456,10 +1456,9 @@ class SavedGraph:
         for offset, number in enumerate(row):
             if type(number) is not int:
                 return None
-            marker = added.get(number)
-            if marker is None:
+            if number not in added:
                 continue
-            if type(marker) is not bytes:
+            if type(added[number]) is not bytes:
                 return None
             if start < offset:
                 span = self._compact_decode(row[start:offset])
@@ -1467,6 +1466,12 @@ class SavedGraph:
                     return None
                 parts.append(span)
             parts.append(self.id_to_piece[number])
+            # Probe only once so repeated markers cannot cause quadratic copying.
+            if start == 0 and offset + 1 < len(row):
+                tail = self._compact_decode(row[offset + 1 :])
+                if tail is not None:
+                    parts.append(tail)
+                    return "".join(parts)
             start = offset + 1
         if not parts:
             return None
