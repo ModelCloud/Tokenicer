@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Speed up saved added-token matching when no whitespace or word-boundary flags apply.
+
 - Reduce encoding overhead between raw added tokens in saved native BPE graphs.
 
 - Speed up saved ByteLevel BPE decoding when retaining ASCII added tokens.

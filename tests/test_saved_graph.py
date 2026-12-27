@@ -533,6 +533,15 @@ def test_delimited_added_tokens_match_trie():
         assert fast.split(text) == slow.split(text)
     assert fast.split("<a>") == [("<a>", 1, 0)]
 
+    # Plain markers can bypass boundary handling on either lookup path.
+    plain = _AddedTokens([{"id": 1, "content": "<a>"}, {"id": 2, "content": "<界>"}], str.lower)
+    text = "x<a><界> <bad<a>!"
+    expected = [("x", None, 0), ("<a>", 1, 1), ("<界>", 2, 4),
+                (" <bad", None, 7), ("<a>", 1, 12), ("!", None, 15)]
+    assert plain.split(text) == expected
+    plain.delimited = None
+    assert plain.split(text) == expected
+
     # An interior terminator makes the first possible end ambiguous.
     nested = _AddedTokens(entries + [{"id": 5, "content": "<a>b>"}], str.lower)
     assert nested.delimited is None

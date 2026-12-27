@@ -690,6 +690,7 @@ class _PieceTrie:
 class _AddedTokens:
     def __init__(self, entries, normalize):
         literals = {}
+        self.adjust_boundaries = False
 
         def pieces():
             for entry in entries:
@@ -697,6 +698,8 @@ class _AddedTokens:
                 if entry.get("normalized"):
                     piece = normalize(piece)
                 if piece:
+                    if entry.get("single_word") or entry.get("lstrip") or entry.get("rstrip"):
+                        self.adjust_boundaries = True
                     # Keep the auxiliary lookup small even for huge vocabularies.
                     if len(literals) <= 64:
                         literals.setdefault(piece, entry)
@@ -772,24 +775,25 @@ class _AddedTokens:
         else:
             matches = self._trie_matches(text)
         for left, right, entry in matches:
-            # Search boundaries belong to the literal match. Added-token
-            # spans can still overlap after expanding trailing whitespace.
-            if entry.get("single_word") and (
-                (left and _word_character(text[left - 1]))
-                or (right < len(text) and _word_character(text[right]))
-            ):
-                continue
-            if entry.get("lstrip"):
-                while left > cursor and text[left - 1] in SPACE:
-                    left -= 1
-                left = max(left, cursor)
-            if entry.get("rstrip"):
-                while right < len(text) and text[right] in SPACE:
-                    right += 1
-            if left > right:
-                raise ValueError(
-                    "Tokenicer: added-token whitespace flags inverted a span"
-                )
+            if self.adjust_boundaries:
+                # Search boundaries belong to the literal match. Added-token
+                # spans can still overlap after expanding trailing whitespace.
+                if entry.get("single_word") and (
+                    (left and _word_character(text[left - 1]))
+                    or (right < len(text) and _word_character(text[right]))
+                ):
+                    continue
+                if entry.get("lstrip"):
+                    while left > cursor and text[left - 1] in SPACE:
+                        left -= 1
+                    left = max(left, cursor)
+                if entry.get("rstrip"):
+                    while right < len(text) and text[right] in SPACE:
+                        right += 1
+                if left > right:
+                    raise ValueError(
+                        "Tokenicer: added-token whitespace flags inverted a span"
+                    )
             if left > cursor:
                 output.append((text[cursor:left], None, cursor))
             if left < right:

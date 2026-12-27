@@ -287,7 +287,8 @@ current messages, configuration, and keyword arguments.
   initial and a common terminator absent from their interiors, the matcher
   checks the delimited substring directly. Other vocabularies retain longest
   prefix matching through the trie. Both paths apply the same whitespace
-  and word boundary rules.
+  and word boundary rules. If no literal in a stage uses `single_word`,
+  `lstrip`, or `rstrip`, both paths skip per-match flag checks.
   Saved `single_word` added tokens use Unicode 16 word boundaries, including
   alphabetic symbols and decimal digits.
   Saved `Whitespace` uses the same word character set. `WhitespaceSplit` uses
