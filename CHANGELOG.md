@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.17
+
+- Add the framework-neutral Wav2Vec2 character CTC tokenizer provider.
 
 - Skip model-only blocks between ASCII markers when decoding long chats.
 
