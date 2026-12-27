@@ -1449,6 +1449,34 @@ class SavedGraph:
             output.extend(self._native_bpe.decode_bytes(ids[start:]))
         return output.decode(errors="replace")
 
+    def _decode_ascii_spans(self, row, added):
+        # Only ASCII boundaries let us decode each model span independently.
+        parts = []
+        start = 0
+        for offset, number in enumerate(row):
+            if type(number) is not int:
+                return None
+            marker = added.get(number)
+            if marker is None:
+                continue
+            if type(marker) is not bytes:
+                return None
+            if start < offset:
+                span = self._compact_decode(row[start:offset])
+                if span is None:
+                    return None
+                parts.append(span)
+            parts.append(self.id_to_piece[number])
+            start = offset + 1
+        if not parts:
+            return None
+        if start < len(row):
+            span = self._compact_decode(row[start:])
+            if span is None:
+                return None
+            parts.append(span)
+        return "".join(parts)
+
     def _extra_decode_skip_bits(self, extra):
         state = self._filtered_decode
         if state is None:
@@ -1535,7 +1563,7 @@ class SavedGraph:
             added = self._native_added_pieces
             if added:
                 row = list(ids)
-                suffix = ""
+                prefix = suffix = ""
                 if row and type(row[-1]) is int and type(added.get(row[-1])) is bytes:
                     suffix = self.id_to_piece[row.pop()]
                     decoded = self._compact_decode(row)
@@ -1546,6 +1574,9 @@ class SavedGraph:
                     decoded = self._compact_decode(row)
                     if decoded is not None:
                         return prefix + decoded + suffix
+                decoded = self._decode_ascii_spans(row, added)
+                if decoded is not None:
+                    return prefix + decoded + suffix
                 del row
         wordpiece_decoder, first_offset = self._wordpiece_decoder
         piece_decoder = (

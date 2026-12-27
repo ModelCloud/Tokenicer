@@ -1098,7 +1098,7 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
             )
             assert tokenizer.decode((1, 3), skip_special_tokens=False) == "a<eos>"
             assert tokenizer.decode((3, 1), skip_special_tokens=False) == "<eos>a"
-            for row in ([3, 1, 3], [3, 0, 3]):
+            for row in ([3, 1, 3], [3, 0, 3], [0, 3, 1], [1, 3, 1, 3, 1]):
                 original = row.copy()
                 assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
                     original, skip_special_tokens=False
