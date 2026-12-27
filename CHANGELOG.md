@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce decoding overhead for ASCII markers and newline-terminated chat turns.
+
 - Skip empty model spans when decoding isolated ASCII chat markers.
 
 - Build short list attention masks from a bounded per-batch template.

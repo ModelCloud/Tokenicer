@@ -1123,6 +1123,16 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
             with pytest.raises(OverflowError):
                 tokenizer.decode([-1, 3], skip_special_tokens=False)
 
+            with monkeypatch.context() as probe:
+                def reject_general_decode(*args, **kwargs):
+                    pytest.fail("routed ASCII markers through general decoding")
+
+                probe.setattr(tokenizer, "_decode_remaining", reject_general_decode)
+                for row in ([3], [3, 1, 3], (1, 3, 1)):
+                    assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
+                        list(row), skip_special_tokens=False
+                    )
+
             compact_decoder = tokenizer._compact_decode
 
             def reject_empty_span(row):

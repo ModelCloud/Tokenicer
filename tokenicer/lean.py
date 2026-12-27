@@ -1537,9 +1537,7 @@ class LeanTokenizer:
                     decoded = compact(ids)
                     if decoded is not None:
                         return decoded
-                    return graph._decode_remaining(
-                        ids, skip_special_tokens=False, unfiltered=True, compact_miss=True
-                    )
+                    return graph._decode_compact_miss(ids)
                 return graph.decode(ids, skip_special_tokens=False)
         if skip_special_tokens is True and isinstance(backend, _SerializedTokenizer):
             skip_bits = self._serialized_decode_skip_bits
