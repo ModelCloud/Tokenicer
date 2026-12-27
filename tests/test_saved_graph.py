@@ -1107,6 +1107,19 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
                 assert row == original
             with pytest.raises(OverflowError):
                 tokenizer.decode([-1, 3], skip_special_tokens=False)
+
+            class GuardedRow(list):
+                def __iter__(self):
+                    yield from self[:2]
+                    pytest.fail("scanned the compact suffix in Python")
+
+            row = [1, 3] + [0, 1] * 256
+            assert tokenizer._decode_ascii_spans(
+                GuardedRow(row), tokenizer._native_added_pieces
+            ) == reference.decode(row, skip_special_tokens=False)
+            assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
+                row, skip_special_tokens=False
+            )
             patch.setattr(
                 tokenizer, "_decode_ascii_spans",
                 lambda *_: pytest.fail("scanned a model prefix for a penultimate marker"),

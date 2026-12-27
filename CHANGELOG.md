@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Decode a compact suffix directly after the first internal ASCII marker in saved ByteLevel graphs.
+
 - Speed up saved ByteLevel decoding when a retained ASCII marker precedes the final model ID.
 
 - Speed up saved ByteLevel decoding across internal ASCII markers.
