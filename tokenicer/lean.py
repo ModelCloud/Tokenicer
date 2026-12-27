@@ -1682,9 +1682,31 @@ class LeanTokenizer:
             width = ((width + multiple - 1) // multiple) * multiple
             pad_id = self._pad if self._pad is not None else self._graph_pad_id
             side = self.config.get("padding_side") or self._graph_padding_side
-            if not rows or min(map(len, rows)) >= width:
-                masks = [[1] * len(row) for row in rows]
-            elif side == "left":
+        needs_padding = width and rows and min(map(len, rows)) < width
+        if return_tensors == "np":
+            import numpy as np
+
+            if needs_padding:
+                if max(map(len, rows)) > width:
+                    raise ValueError("Cannot create a rectangular array from uneven rows")
+                shape = (len(rows), width)
+                ids = np.full(shape, pad_id, dtype=np.int64)
+                mask = np.zeros(shape, dtype=np.int64)
+                for i, row in enumerate(rows):
+                    start = width - len(row) if side == "left" else 0
+                    ids[i, start : start + len(row)] = row
+                    mask[i, start : start + len(row)] = 1
+            else:
+                ids = (
+                    np.asarray(rows, dtype=np.int64)
+                    if rows
+                    else np.empty((0, width), dtype=np.int64)
+                )
+                mask = np.ones(ids.shape, dtype=np.int64)
+            return {"input_ids": ids, "attention_mask": mask}
+
+        if needs_padding:
+            if side == "left":
                 masks = [[0] * (width - len(row)) + [1] * len(row) for row in rows]
                 rows = [[pad_id] * (width - len(row)) + row for row in rows]
             else:
@@ -1692,19 +1714,7 @@ class LeanTokenizer:
                 rows = [row + [pad_id] * (width - len(row)) for row in rows]
         else:
             masks = [[1] * len(row) for row in rows]
-        result: dict[str, Any] = {"input_ids": rows, "attention_mask": masks}
-        if return_tensors == "np":
-            import numpy as np
-
-            result = {
-                key: (
-                    np.asarray(value, dtype=np.int64)
-                    if batch
-                    else np.empty((0, max(0, width)), dtype=np.int64)
-                )
-                for key, value in result.items()
-            }
-        return result
+        return {"input_ids": rows, "attention_mask": masks}
 
     def _chat_template_name(self) -> str:
         template_file = self.config.get("chat_template")
