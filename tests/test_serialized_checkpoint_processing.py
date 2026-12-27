@@ -39,7 +39,7 @@ def _repeated_template():
     )
 
 
-def test_serialized_bpe_applies_repeated_template_once(tmp_path):
+def test_serialized_bpe_applies_repeated_template_once(tmp_path, monkeypatch):
     reference = Tokenizer(models.BPE({"a": 0, "b": 1, "<s>": 2}, []))
     reference.normalizer = normalizers.Lowercase()
     reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
@@ -49,6 +49,15 @@ def test_serialized_bpe_applies_repeated_template_once(tmp_path):
     )
     reference.save(str(tmp_path / "tokenizer.json"))
     tokenizer = load(tmp_path)
+
+    ids = [0, 1]
+    assert tokenizer.decode(ids, skip_special_tokens=True) == "ab"
+    if tokenizer._serialized_decode_skip_bits is not None:
+        def reject_forwarding(*args):
+            pytest.fail("forwarded a filtered decode through the adapter")
+
+        monkeypatch.setattr(tokenizer._backend, "_try_decode_filtered", reject_forwarding)
+        assert tokenizer.decode(ids, skip_special_tokens=True) == "ab"
 
     for specials in (True, False):
         assert (
