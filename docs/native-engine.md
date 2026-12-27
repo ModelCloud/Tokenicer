@@ -345,9 +345,10 @@ Decode uses an immutable token-ID table. The compact table stores short
 spellings directly in eight-byte entries. Longer spellings use a tag,
 a 24-bit length, and an offset into the padded byte blob. A spelling
 that exceeds the 24-bit limit uses the wider offset-length table.
-When supported by CPython, decoding exact lists and tuples of
+On little-endian CPython 3.12–3.14 with compiler byte-order macros,
+decoding exact lists and tuples of
 compact integers reads each ID and copies its bytes in one pass. The
-decoder borrows list items only while holding the list lock and falls
+decoder borrows list items only while holding the GIL or list lock and falls
 back to the general decoder for unsupported IDs or insufficient output
 space. Each thread reuses up to 1 MiB of byte and ID scratch storage.
 For Python string decode with replacement errors, the native binding first

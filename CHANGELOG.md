@@ -4,6 +4,64 @@
 
 - Support adjacent string literals in chat-template expressions, call arguments,
   filters, and conditions by concatenating them as Jinja2 does.
+
+## 0.1.15
+
+- Reduce forwarding overhead for unfiltered saved-graph decoding.
+
+- Reuse the private row snapshot for long prefixes before late ASCII markers in saved ByteLevel graphs.
+
+- Skip verified model prefixes when scanning saved ByteLevel rows for ASCII markers.
+
+- Avoid copying long model suffixes after early ASCII markers in saved ByteLevel graphs.
+
+- Speed up saved ByteLevel decoding when a long model prefix precedes an internal ASCII marker.
+
+- Decode a compact suffix directly after the first internal ASCII marker in saved ByteLevel graphs.
+
+- Speed up saved ByteLevel decoding when a retained ASCII marker precedes the final model ID.
+
+- Speed up saved ByteLevel decoding across internal ASCII markers.
+
+- Speed up saved ByteLevel decoding with a retained ASCII marker at either or both ends.
+
+- Reduce marker lookup overhead on short mixed Unicode inputs in saved ByteLevel graphs.
+
+- Encode plain ASCII directly in eligible saved ByteLevel graphs.
+
+- Reuse short alternating chat fragments within a single native BPE encode call.
+
+- Skip unnecessary added-token searches when encoding long markup and code in saved graphs.
+
+- Speed up encoding around delimited added tokens in saved graphs.
+
+- Reduce saved graph decode overhead for short lists, especially when skipping special tokens.
+
+- Speed up saved added-token matching when no whitespace or word-boundary flags apply.
+
+- Reduce encoding overhead between raw added tokens in saved native BPE graphs.
+
+- Speed up saved ByteLevel BPE decoding when retaining ASCII added tokens.
+
+- Accelerate Unicode compatibility checks for saved Qwen tokenizers on
+  hosts whose character categories differ from the checkpoint.
+
+- Return content IDs directly for saved graphs with identity post-processing
+  and no active truncation or padding. Resolve compact decode support when
+  building the graph to reduce overhead on short rows.
+
+- Match bounded, delimiter-based chat markers directly in saved graphs.
+  Decode ByteLevel rows containing added IDs without first retrying the
+  entire row against the model vocabulary.
+
+- Encode eligible saved ByteLevel spans without building intermediate split
+  lists. Speed up unfiltered decoding of rows containing added token IDs.
+
+- Skip saved added-token searches when their shared initial is absent.
+
+- Enable compact list and tuple decoding on supported little-endian CPython
+  3.12 builds. Saved ByteLevel tests check filtered and unfiltered rows.
+
 - Decode saved WordPiece rows natively, including first-token surface offsets,
   unknown IDs, and special-token filtering, without building a Python ID list.
   The C ABI gains `decode_wordpiece` in ABI v15.

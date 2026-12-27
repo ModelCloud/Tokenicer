@@ -149,9 +149,27 @@ current messages, configuration, and keyword arguments.
   native BPE per piece when the merge table can be flattened without changing
   merge order. Graphs that drop unknown symbols filter absent bytes before
   running native merges.
+- The serialized adapter returns the newly encoded ID list directly when
+  padding and truncation are inactive and the post-processor is absent or
+  ByteLevel. Templates and active batch defaults retain full row processing.
+  For exact lists and tuples, the graph resolves both ordinary and filtered
+  compact decoders when compiling added tokens. Byte fallback keeps its
+  strict UTF-8 handling.
 - Eligible graphs with ByteLevel alone or an individual Digits stage followed
   by ByteLevel can also pre-tokenize compatible spans in the native engine
   when ByteLevel uses its regular expression without adding a prefix space.
+  When no raw added token can match and no normalized added tokens exist,
+  a qualifying span goes directly from normalization to native encoding.
+  With a complete byte alphabet and a shared raw marker initial, ASCII
+  input can bypass normalization when the graph uses no normalizer or
+  only NFC, NFD, NFKC or NFKD and the marker checks exclude a match.
+  Mixed Unicode text uses the same marker check but still passes through
+  normalization and Unicode compatibility checks.
+  The same shortcut applies between raw markers when there are no normalized
+  added tokens. With dropout disabled, the encoder can reuse the last eligible
+  span of up to 64 characters within that call. If the first 16 spans
+  include several distinct short fragments and at least one repeat, it
+  also caches up to eight short normalized spans until the call ends.
   Spans containing bytes absent from the vocabulary use the saved split stages
   so absent bytes can be discarded inside each piece.
 - The explicit serialized adapter offers `encode_with_offsets` for these
@@ -206,7 +224,10 @@ current messages, configuration, and keyword arguments.
   checks a shared list of characters whose letter or number categories
   differ between the host and the saved graph. The Qwen3.5 variant uses
   a separate check that also includes differences in the mark category.
-  Spans that contain any of those characters use saved pre-tokenization
+  When many supplementary ranges differ, the scan can group nearby ranges
+  and recheck each candidate against the exact class at the same position.
+  Characters in the gaps still qualify for native scanning.
+  Spans with an exact category mismatch use saved pre-tokenization
   with native BPE per piece.
   Both paths use the Unicode White_Space property. The
   ByteLevel decoder uses the native table for representable ID lists and
@@ -225,6 +246,22 @@ current messages, configuration, and keyword arguments.
   Skip-special behavior and omission of absent IDs follow the saved graph.
   When reusing a model-only native BPE table, the graph decodes contiguous
   model ID spans to bytes and joins them with added pieces before UTF-8 decoding.
+  The graph decodes compact spans separated by added ASCII markers
+  independently because ASCII cannot complete a pending UTF-8 sequence.
+  If a marker precedes the final model ID, as in a chat turn ending with
+  a newline, the graph tries both spans before scanning the whole row.
+  For long prefixes, the graph checks blocks of IDs for model-only spans
+  and starts the marker scan at the first unchecked index.
+  It discards the probe text and decodes the complete span at the marker
+  boundary so a block split cannot break a UTF-8 character.
+  At the first internal ASCII marker, the graph tries decoding the remaining
+  IDs together once. For an early marker in a long row, it reuses the private
+  snapshot for this suffix and restores the prefix if scanning must resume.
+  For a late marker, it temporarily removes the short ending to decode the
+  long prefix in place, then restores the ending before scanning continues.
+  Other added pieces retain byte joining.
+  Once the loader has checked that no virtual special IDs exceed 32 bits,
+  unfiltered calls can go directly to the saved graph.
   On supported CPython builds, exact lists and tuples of compact integer IDs
   decode directly from the native table. With `skip_special_tokens=True`,
   the loop checks a shared immutable bitset that includes checkpoint and
@@ -239,6 +276,10 @@ current messages, configuration, and keyword arguments.
   checkpoints skip unmapped IDs during decode. The loader uses the saved
   graph when distinct vocabulary entries decode to identical byte strings
   or an added token shares an ID with a different model piece.
+  Saved ByteLevel graphs cache ASCII added pieces as bytes. Other pieces
+  still use the ByteLevel character map before the combined UTF-8 decode.
+  When unfiltered compact decoding falls back, exact unsigned 32-bit integers
+  bypass Python index conversion. Other IDs retain index and range checks.
   The saved ByteLevel decoder also applies its byte alphabet to added specials.
   DeepSeek V4-style isolated split sequences use a single native BPE pattern
   that preserves numeric, CJK, and unmatched spans. When the linked PCRE2 lacks
@@ -264,6 +305,18 @@ current messages, configuration, and keyword arguments.
   unknown-token rules, `ignore_merges`, custom decoders, or an explicitly
   absent decoder use the serialized pipeline. Versioned graphs that mix
   raw and normalized added specials also use it to preserve matching order.
+  If all added tokens in a matching stage share one initial character and
+  the stage input lacks it, the entire span passes through unchanged.
+  For up to 64 distinct literals of at most 128 characters with a shared
+  initial and a common terminator absent from their interiors, the matcher
+  checks the delimited substring while splitting spans. Raw encoding keeps
+  the matched ID and offset without copying the marker text a second time.
+  For inputs of at least 64 characters, the matcher can rule out an entire
+  span when a shared two-character prefix and up to two exceptional literals
+  are all absent. This avoids scanning each HTML tag as a potential marker.
+  Other vocabularies retain longest prefix matching through the trie. Both paths apply the same whitespace
+  and word boundary rules. If no literal in a stage uses `single_word`,
+  `lstrip`, or `rstrip`, both paths skip per-match flag checks.
   Saved `single_word` added tokens use Unicode 16 word boundaries, including
   alphabetic symbols and decimal digits.
   Saved `Whitespace` uses the same word character set. `WhitespaceSplit` uses

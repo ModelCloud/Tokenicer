@@ -484,6 +484,91 @@ def test_saved_split_supports_nested_positive_character_classes(tmp_path):
         assert actual.encode(text) == reference.encode(text).ids
 
 
+def test_added_tokens_skip_search_only_when_shared_initial_absent(monkeypatch):
+    from tokenicer.engines._saved_graph import _AddedTokens
+
+    tokens = _AddedTokens(
+        [{"content": "界a", "id": 1}, {"content": "界abc", "id": 2}], str
+    )
+
+    class UnexpectedSearch:
+        def finditer(self, text):
+            pytest.fail("searched for an absent added-token initial")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tokens, "start_chars", UnexpectedSearch())
+        assert tokens.split("🙂abc") == [("🙂abc", None, 0)]
+        assert tokens.split("") == []
+
+    class CustomText(str):
+        def __contains__(self, value):
+            return False
+
+    assert tokens.split(CustomText("界x界abc")) == [("界x", None, 0), ("界abc", 2, 2)]
+
+
+def test_delimited_added_tokens_match_trie():
+    from tokenicer.engines._saved_graph import _AddedTokens
+
+    entries = [
+        {"id": 1, "content": "<a>", "lstrip": True},
+        {"id": 2, "content": "<界>", "rstrip": True},
+        {"id": 3, "content": "<ab>", "single_word": True},
+        {"id": 4, "content": "<A>", "normalized": True},
+    ]
+    fast = _AddedTokens(entries, str.lower)
+    slow = _AddedTokens(entries, str.lower)
+    assert fast.delimited is not None
+    slow.delimited = None
+    for text in (
+        "",
+        "<",
+        "<unknown>",
+        "<<" * 1000,
+        "<bad<a><界>  <a>",
+        "x<ab> <ab> y",
+        "<界>  <a><A>",
+        "🙂 <a>  <界>   <ab>",
+    ):
+        assert fast.split(text) == slow.split(text)
+        expected_ids = [
+            (piece if number is None else None, number, start)
+            for piece, number, start in slow.split(text)
+        ]
+        assert fast.split_candidates(text, ids_only=True) == expected_ids
+        assert slow.split_candidates(text, ids_only=True) == expected_ids
+    assert fast.split("<a>") == [("<a>", 1, 0)]
+
+    # Plain markers can bypass boundary handling on either lookup path.
+    plain = _AddedTokens([{"id": 1, "content": "<a>"}, {"id": 2, "content": "<界>"}], str.lower)
+    text = "x<a><界> <bad<a>!"
+    expected = [("x", None, 0), ("<a>", 1, 1), ("<界>", 2, 4),
+                (" <bad", None, 7), ("<a>", 1, 12), ("!", None, 15)]
+    assert plain.split(text) == expected
+    plain.delimited = None
+    assert plain.split(text) == expected
+
+    # An interior terminator makes the first possible end ambiguous.
+    nested = _AddedTokens(entries + [{"id": 5, "content": "<a>b>"}], str.lower)
+    assert nested.delimited is None
+    assert nested.split("<a>b>") == [("<a>b>", 5, 0)]
+
+
+def test_delimited_prefix_filter_preserves_late_matches():
+    from tokenicer.engines._saved_graph import _AddedTokens
+
+    pieces = ["<tool>", "<|a|>", "<|b|>", "</tool>", "<|界|>"]
+    entries = [{"id": i, "content": piece} for i, piece in enumerate(pieces)]
+    fast = _AddedTokens(entries, str)
+    oracle = _AddedTokens(entries, str)
+    oracle.delimited = None
+    for length in (63, 64, 4096):
+        markup = ("<b>x</b>" * 512)[:length]
+        for suffix in ("", "<|unknown|>", *pieces):
+            text = markup + suffix
+            assert fast.split(text) == oracle.split_candidates(text)
+
+
 def test_saved_added_tokens_scale_past_regex_size_limit(tmp_path):
     reference = Tokenizer(models.WordLevel({"[UNK]": 0}, "[UNK]"))
     reference.add_special_tokens(
@@ -773,6 +858,20 @@ def test_saved_qwen_allows_qualified_unicode_on_old_pcre(
         assert saved._can_encode_native_span(text) == (probe.search(text) is None)
 
 
+def test_unicode_guard_rechecks_gaps_and_match_positions():
+    from tokenicer.engines import _saved_text
+
+    ranges = [(0x897, 0x898), (0x1C89, 0x1C8B)]
+    ranges.extend((point, point + 2) for point in range(0x10000, 0x20000, 4096))
+    guard = _saved_text._compile_unicode_guard(ranges)
+    gaps = "".join(chr(start - 1) + chr(stop) for start, stop in ranges)
+    assert guard.search(gaps) is None
+    for start, stop in ranges:
+        for point in (start, stop - 1):
+            match = guard.search(gaps + chr(point) + gaps)
+            assert match.span() == (len(gaps), len(gaps) + 1)
+
+
 def test_saved_qwen_unicode_probe_fails_closed_and_caches_failure(monkeypatch):
     from tokenicer.engines import _saved_text
 
@@ -886,6 +985,88 @@ def test_saved_bytelevel_decoder_runs_native_for_distinct_ids_and_added_tokens()
     assert tokenizer.decode([], skip_special_tokens=False) == ""
 
 
+def test_direct_ascii_respects_normalizer_and_recompiled_markers(monkeypatch):
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    vocab = {c: b for b, c in _bytes_to_unicode().items()}
+    vocab["ABC"] = 256  # Only available as a whole after registration.
+    reference = Tokenizer(models.BPE(vocab, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.add_special_tokens(["<end>"])
+    reference.normalizer = normalizers.NFC()
+    graph = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
+    if not graph._native_scan:
+        pytest.skip("native scanning unavailable")
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "normalize", lambda _: pytest.fail("normalized ASCII"))
+        assert graph.encode("ABC").ids == reference.encode("ABC").ids
+    for mixed in ("Cafe\u0301 世界", "🙂<end>é", "✈ <unknown> 中国"):
+        assert graph.encode(mixed).ids == reference.encode(mixed).ids
+    graph.register_special_tokens({"ABC": {"normalized": False}})
+    assert graph.encode("ABC").ids == [256]
+    reference.normalizer = normalizers.Lowercase()
+    lower = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
+    assert lower.encode("ABC").ids == reference.encode("ABC").ids
+
+
+def test_saved_native_span_respects_normalization_and_added_tokens(monkeypatch):
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    reference = Tokenizer(
+        models.BPE({c: b for b, c in _bytes_to_unicode().items()}, [])
+    )
+    reference.normalizer = normalizers.NFC()
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens([AddedToken("<end>", normalized=False, special=True)])
+    graph = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
+    if not graph._native_scan:
+        pytest.skip("native scanning unavailable")
+    text = "e\u0301  日本語 🙂"
+    with monkeypatch.context() as patch:
+
+        def unexpected_split(_text):
+            pytest.fail("split a single native span without a candidate")
+
+        patch.setattr(graph.normalized_tokens, "split", unexpected_split)
+        assert graph.encode(text).ids == reference.encode(text).ids
+        marked = (text + "<end>") * 8 + "other<end>" + text
+        assert graph.encode(marked).ids == reference.encode(marked).ids
+        alternating = (text + "<end>assistant<end>") * 10
+        qualify = graph._can_encode_native_span
+        calls = []
+        patch.setattr(graph, "_can_encode_native_span", lambda x: calls.append(x) or qualify(x))
+        for _ in range(2):
+            calls.clear()
+            assert graph.encode(alternating).ids == reference.encode(alternating).ids
+            assert len(calls) == 2
+    for value in ("", "<", text + "<end>" + text, "<end><end>"):
+        assert graph.encode(value).ids == reference.encode(value).ids
+
+    # A failed qualification still applies the normalizer only once.
+    calls = []
+    normalize = graph.normalize
+    monkeypatch.setattr(graph, "normalize", lambda x: calls.append(x) or normalize(x))
+    monkeypatch.setattr(graph, "_can_encode_native_span", lambda _: False)
+    assert graph.encode(text).ids == reference.encode(text).ids
+    assert calls == [text]
+
+
+def test_saved_bytelevel_prefix_probe_preserves_split_utf8():
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    alphabet = _bytes_to_unicode()
+    reference = Tokenizer(models.BPE({"a": 0, alphabet[195]: 1, alphabet[169]: 2}, []))
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens([AddedToken("<eos>", normalized=False, special=True)])
+    tokenizer = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
+    for length in (127, 255, 511):
+        row = [0] * length + [1, 2, 3, 0, 0]
+        assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
+            row, skip_special_tokens=False
+        )
+
+
 def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monkeypatch):
     from tokenicer.engines._saved_graph import SavedGraph
 
@@ -907,12 +1088,116 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
 
             patch.setattr(tokenizer, "decode_pieces", reject_interpreted_decode)
 
-        for ids in ([0, 2, 1, 3, 0], [3, 3], [0, 2], [3, 1], [1, 3]):
+        for ids in (
+            [3, 0, 2, 3] * 64,
+            [0, 2, 1, 3, 0],
+            [3, 3],
+            [0, 2],
+            [3, 1],
+            [1, 3],
+            [0, 1] * 512 + [3],
+            [0, 3],  # Incomplete UTF-8 before an ASCII marker.
+            [1, 3, 2],  # Non-ASCII last ID needs byte joining.
+            [3],
+            [1, 0, 2, 3],
+        ):
             for skip in (False, True):
                 assert tokenizer.decode(
                     ids, skip_special_tokens=skip
                 ) == reference.decode(ids, skip_special_tokens=skip)
 
+    if tokenizer._native_decode and tokenizer._compact_decode is not None:
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                tokenizer, "_decode_with_added_pieces",
+                lambda _: pytest.fail("decoded a compact span in Python"),
+            )
+            assert tokenizer.decode((1, 3), skip_special_tokens=False) == "a<eos>"
+            assert tokenizer.decode((3, 1), skip_special_tokens=False) == "<eos>a"
+            for row in ([3, 1, 3], [3, 0, 3], [0, 3, 1], [1, 3, 1, 3, 1]):
+                original = row.copy()
+                assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
+                    original, skip_special_tokens=False
+                )
+                assert row == original
+            with pytest.raises(OverflowError):
+                tokenizer.decode([-1, 3], skip_special_tokens=False)
+
+            class GuardedMarkers(dict):
+                def __contains__(self, number):
+                    if number == 0:
+                        pytest.fail("scanned a verified compact prefix in Python")
+                    return super().__contains__(number)
+
+            class IndexedRow(list):
+                def __iter__(self):
+                    pytest.fail("iterated over an already verified prefix")
+
+            long_row = [1] * 127 + [0] + [1] * 390 + [3] + [1] * 128
+            assert tokenizer._decode_ascii_spans(
+                IndexedRow(long_row), GuardedMarkers(tokenizer._native_added_pieces)
+            ) == reference.decode(long_row, skip_special_tokens=False)
+
+            row = [1, 3] + [0, 1] * 256
+            repeated = [1, 3] * 200 + [1, 1]
+            original = repeated.copy()
+            assert tokenizer.decode(repeated, skip_special_tokens=False) == reference.decode(
+                original, skip_special_tokens=False
+            )
+            assert repeated == original
+            snapshot = row.copy()
+            compact = tokenizer._compact_decode
+
+            def check_snapshot(ids):
+                if len(ids) == 512:
+                    assert ids is snapshot
+                return compact(ids)
+
+            with monkeypatch.context() as probe:
+                probe.setattr(tokenizer, "_compact_decode", check_snapshot)
+                assert tokenizer._decode_ascii_spans(
+                    snapshot, GuardedMarkers(tokenizer._native_added_pieces)
+                ) == reference.decode(row, skip_special_tokens=False)
+            assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
+                row, skip_special_tokens=False
+            )
+            for ending in ([3, 1, 1], [3, 1, 3, 1, 1]):
+                late = [1] * 512 + ending
+                snapshot = late.copy()
+                with monkeypatch.context() as probe:
+                    probe.setattr(tokenizer, "_compact_decode", check_snapshot)
+                    assert tokenizer._decode_ascii_spans(
+                        snapshot, tokenizer._native_added_pieces
+                    ) == reference.decode(late, skip_special_tokens=False)
+                assert snapshot == late
+            patch.setattr(
+                tokenizer, "_decode_ascii_spans",
+                lambda *_: pytest.fail("scanned a model prefix for a penultimate marker"),
+            )
+            for row in ([1] * 512 + [3, 1], [0, 3, 0], [3, 1, 3, 1, 3]):
+                assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
+                    row, skip_special_tokens=False
+                )
+
+    class Index:
+        calls = 0
+
+        def __index__(self):
+            self.calls += 1
+            return 1
+
+    value = Index()
+    assert tokenizer.decode(
+        (3, value, 0), skip_special_tokens=False
+    ) == reference.decode([3, 1, 0], skip_special_tokens=False)
+    assert value.calls == 1
+    with pytest.raises(OverflowError, match="unsigned 32-bit"):
+        tokenizer.decode([3, 1 << 32], skip_special_tokens=False)
+
+    missing = [1, 3, 0xFFFFFFFF]
+    assert tokenizer.decode(missing, skip_special_tokens=False) == reference.decode(
+        missing, skip_special_tokens=False
+    )
     ids = [0, 2, 0xFFFFFFFF, 3, 0]
     assert tokenizer.decode(ids, skip_special_tokens=False) == reference.decode(
         ids, skip_special_tokens=False
@@ -1145,8 +1430,8 @@ def test_public_wordpiece_vocabulary_mutation_updates_encode():
 def test_saved_bytelevel_decode_uses_compact_ids_without_python_validation(monkeypatch):
     from tokenicer.engines import _saved_graph
 
-    if sys.byteorder != "little" or sys.version_info[:2] not in {(3, 13), (3, 14)}:
-        pytest.skip("compact decode requires little-endian CPython 3.13 or 3.14")
+    if sys.byteorder != "little" or not (3, 12) <= sys.version_info[:2] < (3, 15):
+        pytest.skip("compact decode requires little-endian CPython 3.12–3.14")
     reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
     reference.add_special_tokens(["<skip>"])
     reference.pre_tokenizer = pre_tokenizers.ByteLevel(use_regex=False)
@@ -1212,6 +1497,8 @@ def test_saved_bytelevel_decode_uses_compact_ids_without_python_validation(monke
 def test_lean_saved_skip_decode_combines_checkpoint_and_graph_ids(
     tmp_path, monkeypatch, virtual_id
 ):
+    import pickle
+
     from tokenicer.engines import _saved_graph
 
     reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
@@ -1225,7 +1512,7 @@ def test_lean_saved_skip_decode_combines_checkpoint_and_graph_ids(
     actual = load(tmp_path)
     graph = actual._backend._backend
     if getattr(graph, "_filtered_decode", None) is None:
-        pytest.skip("compact decode requires little-endian CPython 3.13 or 3.14")
+        pytest.skip("compact decode requires little-endian CPython 3.12–3.14")
 
     ids = [0, 2, 1, virtual_id] * 3000
     expected = ("b" if virtual_id == 0 else "ab") * 3000
@@ -1246,6 +1533,8 @@ def test_lean_saved_skip_decode_combines_checkpoint_and_graph_ids(
 
     assert actual.decode([Index(), 1, 2, 200], skip_special_tokens=True) == "b"
     assert actual.decode(iter(ids), skip_special_tokens=True) == expected
+    restored = pickle.loads(pickle.dumps(actual))
+    assert restored.decode(tuple(ids), skip_special_tokens=True) == expected
 
 
 def test_native_compact_decode_uses_one_snapshot_when_a_list_resizes():
@@ -1258,7 +1547,7 @@ def test_native_compact_decode_uses_one_snapshot_when_a_list_resizes():
     )
     decode = getattr(encoding._native_encoder, "_try_decode_compact", None)
     if decode is None:
-        pytest.skip("compact decode requires little-endian CPython 3.13 or 3.14")
+        pytest.skip("compact decode requires little-endian CPython 3.12–3.14")
 
     rows = ([0] * 16384, [1] * 32768)
     expected = tuple(piece.decode() * len(row) for piece, row in zip(spellings, rows))

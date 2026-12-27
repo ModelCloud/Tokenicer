@@ -376,6 +376,7 @@ def bind_bytelevel_bpe(vocabulary, ranks, byte_decoder):
 
 
 class _SerializedTokenizer:
+    _direct_ids = False
     _input_copies = 1
     _input_template = None
     _fixed_special_count = None
@@ -405,6 +406,8 @@ class _SerializedTokenizer:
             self._detach_post_processor()
 
     def encode(self, text: str, *, special_tokens: bool = True) -> list[int]:
+        if self._direct_ids:
+            return self._backend._content(text)
         row = self._backend.encode(text, add_special_tokens=special_tokens)
         return self._row_ids(row, special_tokens)
 
@@ -566,6 +569,13 @@ def _load_serialized_graph(
         # With specials disabled no content slots are visible. Separate
         # the processor so truncation can still access the raw encoding.
         tokenizer._detach_post_processor()
+    # Identity processors leave both special-token modes unchanged. The
+    # content pass already returns a fresh list, so no row wrappers are needed.
+    tokenizer._direct_ids = (
+        not backend.truncation
+        and not backend.padding
+        and processor.get("type") in (None, "ByteLevel")
+    )
     return tokenizer
 
 

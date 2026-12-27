@@ -118,8 +118,25 @@ def _build_qwen_unicode_guard(*, include_marks=False):
     merged = _unicode_disagreement_ranges(endpoints, patterns, unexpected_fold)
     if merged is None:
         return None
-    contents = _unicode_class_contents(merged)
-    return pcre.compile(f"[{contents}]" if contents else r"(?!)")
+    if not merged:
+        return pcre.compile(r"(?!)")
+    return _compile_unicode_guard(merged)
+
+
+def _compile_unicode_guard(ranges):
+    exact = f"[{_unicode_class_contents(ranges)}]"
+    # An interpreted PCRE scan checks many disjoint supplementary ranges
+    # per character. Bridge small gaps for the scan, then verify the same
+    # scalar against the exact class. Never broaden the fallback decision.
+    coarse = []
+    for start, stop in ranges:
+        if coarse and coarse[-1][0] >= 0x10000 and start - coarse[-1][1] <= 0x4000:
+            coarse[-1] = coarse[-1][0], stop
+        else:
+            coarse.append((start, stop))
+    if len(coarse) * 2 >= len(ranges):
+        return pcre.compile(exact)
+    return pcre.compile(f"[{_unicode_class_contents(coarse)}](?<={exact})")
 
 
 def _unicode_disagreement_ranges(endpoints, patterns, unexpected_fold=None):

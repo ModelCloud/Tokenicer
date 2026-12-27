@@ -9,6 +9,7 @@ import operator
 import random
 from array import array
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache, cached_property, partial
@@ -689,27 +690,75 @@ class _PieceTrie:
 
 class _AddedTokens:
     def __init__(self, entries, normalize):
-        self.trie = _PieceTrie(
-            (
-                normalize(entry["content"])
-                if entry.get("normalized")
-                else entry["content"],
-                entry,
-            )
-            for entry in entries
-        )
+        literals = {}
+        self.adjust_boundaries = False
 
+        def pieces():
+            for entry in entries:
+                piece = entry["content"]
+                if entry.get("normalized"):
+                    piece = normalize(piece)
+                if piece:
+                    if entry.get("single_word") or entry.get("lstrip") or entry.get("rstrip"):
+                        self.adjust_boundaries = True
+                    # Keep the auxiliary lookup small even for huge vocabularies.
+                    if len(literals) <= 64:
+                        literals.setdefault(piece, entry)
+                    yield piece, entry
+
+        self.trie = _PieceTrie(pieces())
+        self.delimited = None
+        self.marker_prefixes = ()
+        root = self.trie.root
+        self.shared_initial = next(iter(root)) if len(root) == 1 else None
+        if self.shared_initial and len(literals) <= 64:
+            end = next(iter(literals))[-1]
+            if all(
+                len(piece) <= 128 and piece.endswith(end) and end not in piece[:-1]
+                for piece in literals
+            ):
+                self.delimited = end, max(map(len, literals)), literals
+                # A common two-character prefix plus a few literal exceptions
+                # can rule out whole stretches of markup after the first miss.
+                prefix = Counter(piece[:2] for piece in literals).most_common(1)[0][0]
+                others = tuple(piece for piece in literals if not piece.startswith(prefix))
+                if len(prefix) == 2 and len(others) <= 2:
+                    self.marker_prefixes = (prefix, *others)
         self.start_chars = (
-            pcre.compile("[" + "".join(map(pcre.escape, self.trie.root)) + "]")
-            if 0 < len(self.trie.root) <= 64
+            pcre.compile("[" + "".join(map(pcre.escape, root)) + "]")
+            if 0 < len(root) <= 64
             else None
         )
 
-    def split(self, text):
+    def may_match(self, text):
+        # Qwen-style markers all start with '<'. A missing shared initial
+        # rules out every literal before running the candidate regex.
+        initial = self.shared_initial
         if not self.trie.root:
+            return False
+        if initial is None:
+            return True
+        if not str.__contains__(text, initial):
+            return False
+        return self.prefix_may_match(text)
+
+    def prefix_may_match(self, text):
+        # Only scan longer subjects where skipping Python-level matches
+        # amortizes the extra substring searches.
+        if len(text) < 64 or not self.marker_prefixes:
+            return True
+        for prefix in self.marker_prefixes:
+            if str.__contains__(text, prefix):
+                return True
+        return False
+
+    def split(self, text):
+        if not self.may_match(text):
             return [(text, None, 0)] if text else []
-        output = []
-        cursor = literal_end = 0
+        return self.split_candidates(text)
+
+    def _trie_matches(self, text):
+        literal_end = 0
         candidates = (
             (match.start() for match in self.start_chars.finditer(text))
             if self.start_chars is not None
@@ -724,29 +773,59 @@ class _AddedTokens:
             if match is None:
                 continue
             right, entry = match
-            # Search boundaries belong to the literal match. Added-token
-            # spans can still overlap after expanding trailing whitespace.
             literal_end = right
-            if entry.get("single_word") and (
-                (left and _word_character(text[left - 1]))
-                or (right < len(text) and _word_character(text[right]))
-            ):
-                continue
-            if entry.get("lstrip"):
-                while left > cursor and text[left - 1] in SPACE:
-                    left -= 1
-                left = max(left, cursor)
-            if entry.get("rstrip"):
-                while right < len(text) and text[right] in SPACE:
-                    right += 1
-            if left > right:
-                raise ValueError(
-                    "Tokenicer: added-token whitespace flags inverted a span"
-                )
+            yield left, right, entry
+
+    def split_candidates(self, text, *, ids_only=False):
+        output = []
+        cursor = 0
+        if self.delimited and type(text) is str:
+            end, limit, literals = self.delimited
+            initial = self.shared_initial
+            search = 0
+            matches = None
+        else:
+            matches = self._trie_matches(text)
+        while True:
+            if matches is None:
+                # A shared terminator absent from each interior gives one
+                # possible end per start. Bound misses by the longest token.
+                left = text.find(initial, search)
+                if left < 0:
+                    break
+                right = text.find(end, left, left + limit) + 1
+                if not right or (entry := literals.get(text[left:right])) is None:
+                    search = left + 1
+                    continue
+                search = right
+            else:
+                match = next(matches, None)
+                if match is None:
+                    break
+                left, right, entry = match
+            if self.adjust_boundaries:
+                # Search boundaries belong to the literal match. Added-token
+                # spans can still overlap after expanding trailing whitespace.
+                if entry.get("single_word") and (
+                    (left and _word_character(text[left - 1]))
+                    or (right < len(text) and _word_character(text[right]))
+                ):
+                    continue
+                if entry.get("lstrip"):
+                    while left > cursor and text[left - 1] in SPACE:
+                        left -= 1
+                    left = max(left, cursor)
+                if entry.get("rstrip"):
+                    while right < len(text) and text[right] in SPACE:
+                        right += 1
+                if left > right:
+                    raise ValueError(
+                        "Tokenicer: added-token whitespace flags inverted a span"
+                    )
             if left > cursor:
                 output.append((text[cursor:left], None, cursor))
             if left < right:
-                output.append((text[left:right], entry["id"], left))
+                output.append((None if ids_only else text[left:right], entry["id"], left))
             cursor = right
         if cursor < len(text):
             output.append((text[cursor:], None, cursor))
@@ -1069,7 +1148,7 @@ class SavedGraph:
             )
         )
         self._native_added_pieces = {
-            number: piece
+            number: piece.encode("ascii") if piece.isascii() else piece
             for number, piece in added_pieces.items()
             if self._native_decode and number not in model_pieces
         }
@@ -1118,10 +1197,17 @@ class SavedGraph:
             or self._byte_fallback_decoder[0]
             or (self._native_bpe if self._native_decode else None)
         )
-        if hasattr(native_decoder, "_try_decode_compact_filtered"):
+        # Byte fallback needs strict UTF-8 and its own replacement policy.
+        self._compact_decode = (
+            getattr(native_decoder, "_try_decode_compact", None)
+            if self._byte_fallback_decoder[0] is None
+            else None
+        )
+        filtered = getattr(native_decoder, "_try_decode_compact_filtered", None)
+        if filtered is not None:
             byte_fallback, strip = self._byte_fallback_decoder
             self._filtered_decode = (
-                native_decoder,
+                filtered,
                 byte_fallback is not None,
                 strip,
                 _decode_skip_bits(self.special_ids, len(self.id_to_piece)),
@@ -1133,6 +1219,18 @@ class SavedGraph:
         self.normalized_tokens = _AddedTokens(
             (entry for entry in self.entries if entry.get("normalized")), self.normalize
         )
+
+        # For complete byte alphabets, ASCII is already normalized in all
+        # four Unicode forms. A missing shared initial rules out raw markers.
+        self._native_marker_initial = None
+        if (
+            self._native_scan
+            and not self._missing_bytes
+            and not self.normalized_tokens.trie.root
+            and (self.graph.get("normalizer") or {}).get("type")
+            in (None, "NFC", "NFD", "NFKC", "NFKD")
+        ):
+            self._native_marker_initial = self.raw_tokens.shared_initial
 
     def register_special_tokens(self, entries):
         for piece, entry in entries.items():
@@ -1190,22 +1288,85 @@ class SavedGraph:
     def _content(self, text):
         if not isinstance(text, str):
             raise TypeError("Tokenicer: text must be a string")
-        if not text.isascii():
+        ascii_text = text.isascii()
+        if not ascii_text:
             text.encode()  # Reject lone surrogates before running graph stages.
+        if not text:
+            return []
+        normalized = None
+        if self._native_marker_initial and type(text) is str:
+            if self._native_marker_initial not in text or not self.raw_tokens.prefix_may_match(text):
+                if ascii_text:
+                    return self._native_bpe.encode_ordinary(text)
+                raw_candidate = False
+            else:
+                raw_candidate = True
+        else:
+            raw_candidate = self.raw_tokens.may_match(text)
+        if raw_candidate:
+            spans = self.raw_tokens.split_candidates(text, ids_only=True)
+        else:
+            # A single native span needs neither split lists nor an ID copy.
+            if self._native_scan and not self.normalized_tokens.trie.root:
+                normalized = self.normalize(text)
+                if not normalized:
+                    return []
+                if self._can_encode_native_span(normalized):
+                    return self._native_bpe.encode_ordinary(normalized)
+            spans = [(text, None, 0)]
         ids = []
         first = True
         # Keep warm repeated pieces within this request and retain no text
         # or token lists after the request completes.
         cache = {} if self.cache_pieces else None
-        for raw, raw_id, _ in self.raw_tokens.split(text):
+        native_spans = self._native_scan and not self.normalized_tokens.trie.root
+        previous = previous_ids = None
+        # Reuse alternating chat fragments only when the first few spans
+        # contain a repeat. Avoid hashing the whole row for distinct messages.
+        span_cache = None
+        if native_spans and self.cache_pieces and len(spans) >= 16:
+            sample = [
+                raw for raw, number, _ in spans[:16]
+                if number is None and type(raw) is str and len(raw) <= _PIECE_CACHE_MAX_LENGTH
+            ]
+            if 1 < len(set(sample)) < len(sample):
+                span_cache = {}
+        for raw, raw_id, _ in spans:
             if raw_id is not None:
                 ids.append(raw_id)
                 first = False
                 continue
-            for part, token_id, _ in self.normalized_tokens.split(self.normalize(raw)):
+            # Reuse the single normalized span when native qualification failed.
+            content = normalized if normalized is not None else self.normalize(raw)
+            if native_spans and content:
+                # Raw markers often separate repeated chat fragments. Only
+                # reuse a complete normalized span within this request.
+                if content == previous:
+                    ids.extend(previous_ids)
+                    first = False
+                    continue
+                if (
+                    span_cache is not None
+                    and type(content) is str
+                    and len(content) <= _PIECE_CACHE_MAX_LENGTH
+                    and (cached := span_cache.get(content)) is not None
+                ):
+                    ids.extend(cached)
+                    first = False
+                    continue
+                if normalized is None and self._can_encode_native_span(content):
+                    encoded = self._native_bpe.encode_ordinary(content)
+                    if self.cache_pieces and len(content) <= _PIECE_CACHE_MAX_LENGTH:
+                        previous, previous_ids = content, encoded
+                        if span_cache is not None and len(span_cache) < 8 and type(content) is str:
+                            span_cache[content] = encoded
+                    ids.extend(encoded)
+                    first = False
+                    continue
+            for part, token_id, _ in self.normalized_tokens.split(content):
                 if token_id is not None:
                     ids.append(token_id)
-                elif self._can_encode_native_span(part):
+                elif not native_spans and self._can_encode_native_span(part):
                     ids.extend(self._native_bpe.encode_ordinary(part))
                 elif self._native_pair_bpe is not None:
                     ids.extend(self.encode_piece(part))
@@ -1268,24 +1429,87 @@ class SavedGraph:
         return EncodingRow(ids)
 
     def _decode_with_added_pieces(self, ids):
-        from ..lean import _token_bytes
-
         # Decode UTF-8 only after collecting raw bytes. One Unicode scalar can
         # begin in a model piece and end in an added piece or vice versa.
         output = bytearray()
         start = 0
+        added = self._native_added_pieces
         for offset, number in enumerate(ids):
-            if (piece := self._native_added_pieces.get(number)) is not None:
+            if number in added:
+                piece = added[number]
+                if isinstance(piece, str):
+                    from ..lean import _token_bytes
+
+                    piece = _token_bytes(piece)
                 if start < offset:
                     output.extend(self._native_bpe.decode_bytes(ids[start:offset]))
-                output.extend(_token_bytes(piece))
+                output.extend(piece)
                 start = offset + 1
         if start < len(ids):
             output.extend(self._native_bpe.decode_bytes(ids[start:]))
         return output.decode(errors="replace")
 
+    def _decode_ascii_spans(self, row, added):
+        # Only ASCII boundaries let us decode each model span independently.
+        compact = self._compact_decode
+        parts = []
+        start = 0
+        # Probe long model prefixes in blocks. A block may split UTF-8, so
+        # discard its text and decode the whole span at the marker boundary.
+        skip = 0
+        while skip + 128 < len(row):
+            if compact(row[skip : skip + 128]) is None:
+                break
+            skip += 128
+        for offset in range(skip, len(row)):
+            number = row[offset]
+            if type(number) is not int:
+                return None
+            if number not in added:
+                continue
+            if type(added[number]) is not bytes:
+                return None
+            if start < offset:
+                if not start and offset > 256 and len(row) - offset < 128:
+                    # Keep the long prefix in the snapshot and restore the
+                    # short ending before scanning any further markers.
+                    ending = row[offset:]
+                    del row[offset:]
+                    span = compact(row)
+                    row.extend(ending)
+                else:
+                    span = compact(row[start:offset])
+                if span is None:
+                    return None
+                parts.append(span)
+            parts.append(self.id_to_piece[number])
+            # Probe only once so repeated markers cannot cause quadratic copying.
+            if start == 0 and offset + 1 < len(row):
+                if len(row) > 256 and offset < 128:
+                    # Reuse the private snapshot for a long suffix. Restore
+                    # the prefix before scanning the next ID on a miss.
+                    head = row[: offset + 1]
+                    del row[: offset + 1]
+                    tail = compact(row)
+                    if tail is None:
+                        row[:0] = head
+                else:
+                    tail = compact(row[offset + 1 :])
+                if tail is not None:
+                    parts.append(tail)
+                    return "".join(parts)
+            start = offset + 1
+        if not parts:
+            return None
+        if start < len(row):
+            span = compact(row[start:])
+            if span is None:
+                return None
+            parts.append(span)
+        return "".join(parts)
+
     def _extra_decode_skip_bits(self, extra):
-        state = getattr(self, "_filtered_decode", None)
+        state = self._filtered_decode
         if state is None:
             return None
         if extra.issubset(self.special_ids):
@@ -1293,8 +1517,8 @@ class SavedGraph:
         return _decode_skip_bits(self.special_ids | extra, len(self.id_to_piece))
 
     def _try_decode_filtered(self, ids, skip_bits=None):
-        state = getattr(self, "_filtered_decode", None)
-        if state is None or type(ids) not in (list, tuple):
+        state = self._filtered_decode
+        if state is None or (type(ids) is not list and type(ids) is not tuple):
             return None
         decoder, strict, strip, graph_skip_bits = state
         if skip_bits is None:
@@ -1302,7 +1526,7 @@ class SavedGraph:
         if skip_bits is None:
             return None
         try:
-            decoded = decoder._try_decode_compact_filtered(ids, skip_bits, strict)
+            decoded = decoder(ids, skip_bits, strict)
         except UnicodeDecodeError:
             # The saved graph replaces every byte in a malformed fallback run.
             return None
@@ -1354,14 +1578,57 @@ class SavedGraph:
         return decoded.removesuffix(_BPE_END_MARKER).replace(_BPE_END_MARKER, " ")
 
     def decode(self, ids: Iterable[int], *, skip_special_tokens):
+        unfiltered = skip_special_tokens is False or (
+            skip_special_tokens is True and not self.special_ids
+        )
+        if (
+            unfiltered
+            and self._compact_decode is not None
+            and (type(ids) is list or type(ids) is tuple)
+        ):
+            decoded = self._compact_decode(ids)
+            if decoded is not None:
+                return decoded
+            # ASCII markers cannot join UTF-8 sequences across either edge.
+            # Split one snapshot so concurrent mutations cannot mix rows.
+            added = self._native_added_pieces
+            if added:
+                row = list(ids)
+                prefix = suffix = ""
+                if row and type(row[-1]) is int and type(added.get(row[-1])) is bytes:
+                    suffix = self.id_to_piece[row.pop()]
+                    decoded = self._compact_decode(row)
+                    if decoded is not None:
+                        return decoded + suffix
+                if row and type(row[0]) is int and type(added.get(row[0])) is bytes:
+                    prefix = self.id_to_piece[row.pop(0)]
+                    decoded = self._compact_decode(row)
+                    if decoded is not None:
+                        return prefix + decoded + suffix
+                # Chat turns often end in a marker followed by one newline ID.
+                # Check that boundary before scanning the entire model prefix.
+                if (
+                    len(row) >= 2
+                    and type(row[-2]) is int
+                    and type(added.get(row[-2])) is bytes
+                ):
+                    last = row.pop()
+                    marker = row.pop()
+                    left = self._compact_decode(row)
+                    if left is not None:
+                        right = self._compact_decode((last,))
+                        if right is not None:
+                            return prefix + left + self.id_to_piece[marker] + right + suffix
+                    row.extend((marker, last))
+                decoded = self._decode_ascii_spans(row, added)
+                if decoded is not None:
+                    return prefix + decoded + suffix
+                del row
         wordpiece_decoder, first_offset = self._wordpiece_decoder
         piece_decoder = (
             self._bytelevel_decoder or self._fused_unigram_decoder or wordpiece_decoder
         )
         metaspace_decoder = self._metaspace_unigram_decoder
-        unfiltered = skip_special_tokens is False or (
-            skip_special_tokens is True and not self.special_ids
-        )
         if self._bpe_suffix_decoder is not None:
             return self._decode_bpe_suffix(
                 self._bpe_suffix_decoder, ids, skip_special_tokens, unfiltered
@@ -1375,18 +1642,10 @@ class SavedGraph:
             return self._decode_byte_fallback(
                 byte_fallback, strip, ids, skip_special_tokens, unfiltered
             )
-        if wordpiece_decoder is None and type(ids) in (list, tuple):
-            if unfiltered and metaspace_decoder is not None and type(ids) is list:
-                decoded = metaspace_decoder.decode(ids, None)
-                if decoded is not None:
-                    return decoded
-            decoder = piece_decoder
-            if decoder is None and self._native_decode:
-                decoder = self._native_bpe
-            if unfiltered and (try_decode := getattr(decoder, "_try_decode_compact", None)):
-                decoded = try_decode(ids)
-                if decoded is not None:
-                    return decoded
+        if unfiltered and metaspace_decoder is not None and type(ids) is list:
+            decoded = metaspace_decoder.decode(ids, None)
+            if decoded is not None:
+                return decoded
         if piece_decoder is not None or metaspace_decoder is not None:
             if wordpiece_decoder is not None:
                 skip_bits = None
@@ -1420,19 +1679,27 @@ class SavedGraph:
         if self._native_decode and type(ids) in (list, tuple):
             # Validate and skip specials exactly once before attempting the
             # native decode. Added and absent IDs still use saved graph rules.
-            ids = [
-                number for number in map(_id, ids)
-                if not skip_special_tokens or number not in self.special_ids
-            ]
+            if skip_special_tokens is not False:
+                ids = [
+                    number for number in map(_id, ids)
+                    if not skip_special_tokens or number not in self.special_ids
+                ]
+            else:
+                ids = [
+                    value
+                    if type(value) is int and 0 <= value <= 0xFFFFFFFF
+                    else _id(value)
+                    for value in ids
+                ]
             skip_special_tokens = False
             try:
+                # Avoid decoding a prefix twice when an added ID interrupts it.
+                added = self._native_added_pieces
+                if added and not added.keys().isdisjoint(ids):
+                    return self._decode_with_added_pieces(ids)
                 return self._native_bpe.decode_str(ids)
-            except KeyError as error:
-                if error.args[0] in self._native_added_pieces:
-                    try:
-                        return self._decode_with_added_pieces(ids)
-                    except KeyError:
-                        pass  # An unknown or decode-only model ID needs the graph.
+            except KeyError:
+                pass  # An unknown or decode-only model ID needs the graph.
         return self._decode_saved_pieces(ids, skip_special_tokens)
 
     def _decode_saved_pieces(self, ids, skip_special_tokens):

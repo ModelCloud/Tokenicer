@@ -171,6 +171,24 @@ def test_lean_wordpiece_applies_template_input_slots_without_specials(tmp_path, 
         )
 
 
+def test_unfiltered_decode_reuses_checked_serialized_graph(tmp_path, monkeypatch):
+    reference = Tokenizer(models.WordLevel({"[UNK]": 0, "a": 1, "b": 2}, unk_token="[UNK]"))
+    reference.add_special_tokens(["[SEP]"])
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+    ids = [1, 2, 3]
+    expected = reference.decode(ids, skip_special_tokens=False)
+    assert tokenizer.decode(ids) == expected
+
+    def unexpected_adapter(*args, **kwargs):
+        pytest.fail("repeated the serialized decode forwarding call")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tokenizer._backend, "decode", unexpected_adapter)
+        assert tokenizer.decode(iter(ids)) == expected
+    assert tokenizer.decode(ids, skip_special_tokens=True) == reference.decode([1, 2])
+
+
 def test_overridden_graph_padding_id_is_not_dropped_from_decode(tmp_path):
     reference = Tokenizer(models.WordPiece({"[UNK]": 0, "a": 1, "[PAD]": 2}))
     reference.enable_padding(pad_id=0, pad_token="[UNK]")
@@ -563,3 +581,42 @@ def test_saved_empty_literal_replace_matches_bytelevel_pre_tokenizers(
     tokenizer = load(tmp_path)
     for text in ("", "a", "ab", "a b", "a\nb"):
         assert tokenizer.encode(text) == reference.encode(text).ids
+
+
+@pytest.mark.parametrize("defaults", [False, True])
+def test_identity_graph_ids_after_restore(defaults, monkeypatch):
+    from tokenicer.engines import _saved_graph
+    from tokenicer.local_asset import _load_serialized_graph
+
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.post_processor = processors.ByteLevel()
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens(["<end>"])
+    reference.enable_truncation(3)
+    reference.enable_padding(length=5, pad_id=3)
+    graph = json.loads(reference.to_str())
+    tokenizer = _load_serialized_graph(graph, apply_batch_defaults=defaults)
+    if not defaults:
+        reference.no_truncation()
+        reference.no_padding()
+
+        def reject_row(*args, **kwargs):
+            pytest.fail("identity graph wrapped a content-only ID list")
+
+        monkeypatch.setattr(_saved_graph, "EncodingRow", reject_row)
+
+    for adapter in (tokenizer, pickle.loads(pickle.dumps(tokenizer))):
+        for text in ("", "ab", "ab<end>ba"):
+            for special in (False, True):
+                ids = adapter.encode(text, special_tokens=special)
+                assert ids == reference.encode(text, add_special_tokens=special).ids
+                for skip in (False, True):
+                    assert adapter.decode(
+                        ids, skip_special_tokens=skip
+                    ) == reference.decode(ids, skip_special_tokens=skip)
+                ids.clear()
+                assert (
+                    adapter.encode(text, special_tokens=special)
+                    == reference.encode(text, add_special_tokens=special).ids
+                )
