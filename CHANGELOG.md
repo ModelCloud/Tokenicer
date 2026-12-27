@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce forwarding overhead for unfiltered saved-graph decoding.
+
 - Reuse the private row snapshot for long prefixes before late ASCII markers in saved ByteLevel graphs.
 
 - Skip verified model prefixes when scanning saved ByteLevel rows for ASCII markers.

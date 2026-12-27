@@ -1518,6 +1518,12 @@ class LeanTokenizer:
         self, ids: Sequence[int] | Iterator[int], *, skip_special_tokens: bool = False
     ) -> str:
         backend = self._backend
+        # After the first wide-ID check, ordinary rows can go straight to
+        # the graph. Subclasses retain their own decode dispatch.
+        if skip_special_tokens is False and type(backend) is _SerializedTokenizer:
+            wide = self._serialized_wide_special_ids
+            if wide is not None and not wide:
+                return backend._backend.decode(ids, skip_special_tokens=False)
         if skip_special_tokens is True and isinstance(backend, _SerializedTokenizer):
             skip_bits = self._serialized_decode_skip_bits
             if skip_bits is False:
