@@ -260,6 +260,8 @@ current messages, configuration, and keyword arguments.
   For a late marker, it temporarily removes the short ending to decode the
   long prefix in place, then restores the ending before scanning continues.
   Other added pieces retain byte joining.
+  Once the loader has checked that no virtual special IDs exceed 32 bits,
+  unfiltered calls can go directly to the saved graph.
   On supported CPython builds, exact lists and tuples of compact integer IDs
   decode directly from the native table. With `skip_special_tokens=True`,
   the loop checks a shared immutable bitset that includes checkpoint and

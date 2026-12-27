@@ -171,6 +171,24 @@ def test_lean_wordpiece_applies_template_input_slots_without_specials(tmp_path, 
         )
 
 
+def test_unfiltered_decode_reuses_checked_serialized_graph(tmp_path, monkeypatch):
+    reference = Tokenizer(models.WordLevel({"[UNK]": 0, "a": 1, "b": 2}, unk_token="[UNK]"))
+    reference.add_special_tokens(["[SEP]"])
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+    ids = [1, 2, 3]
+    expected = reference.decode(ids, skip_special_tokens=False)
+    assert tokenizer.decode(ids) == expected
+
+    def unexpected_adapter(*args, **kwargs):
+        pytest.fail("repeated the serialized decode forwarding call")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tokenizer._backend, "decode", unexpected_adapter)
+        assert tokenizer.decode(iter(ids)) == expected
+    assert tokenizer.decode(ids, skip_special_tokens=True) == reference.decode([1, 2])
+
+
 def test_overridden_graph_padding_id_is_not_dropped_from_decode(tmp_path):
     reference = Tokenizer(models.WordPiece({"[UNK]": 0, "a": 1, "[PAD]": 2}))
     reference.enable_padding(pad_id=0, pad_token="[UNK]")
