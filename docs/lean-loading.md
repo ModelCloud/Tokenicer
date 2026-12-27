@@ -163,6 +163,8 @@ current messages, configuration, and keyword arguments.
   With a complete byte alphabet and a shared raw marker initial, ASCII
   input can bypass normalization when the graph uses no normalizer or
   only NFC, NFD, NFKC or NFKD and the marker checks exclude a match.
+  Mixed Unicode text uses the same marker check but still passes through
+  normalization and Unicode compatibility checks.
   The same shortcut applies between raw markers when there are no normalized
   added tokens. With dropout disabled, the encoder can reuse the last eligible
   span of up to 64 characters within that call. If the first 16 spans
