@@ -1631,10 +1631,12 @@ class LeanTokenizer:
         truncation_length = (
             max_length if max_length is not None else self._graph_truncation_length
         )
-        if truncation and truncation_length is not None:
+        truncate = truncation and truncation_length is not None
+        if truncate:
             side = self.config.get("truncation_side") or self._graph_truncation_side
             only_second = self._graph_truncate_second_only
-            if self._serialized_post_processor:
+        if self._serialized_post_processor:
+            if truncate:
                 limit = self._backend._truncation_limit(truncation_length)
                 rows = self._backend._encode_truncated_batch(
                     batch,
@@ -1644,24 +1646,27 @@ class LeanTokenizer:
                     threads=self.runtime.threads,
                 )
             else:
-                limit = self._content_limit(truncation_length)
-                keep = slice(-limit, None) if side == "left" and limit else slice(limit)
-                content = self._encode_content_batch(batch)
-                if limit and only_second and any(len(ids) > limit for ids in content):
-                    raise ValueError("Truncation error: Second sequence not provided")
-                rows = [self._add_boundary_tokens(ids[keep]) for ids in content]
-        elif self._serialized_post_processor:
-            rows = self._backend._encode_batch(
-                batch, special_tokens=True, threads=self.runtime.threads
-            )
+                rows = self._backend._encode_batch(
+                    batch, special_tokens=True, threads=self.runtime.threads
+                )
         else:
-            rows = self._encode_content_batch(batch)
-            if (
+            boundaries = (
                 self._post_processor is not None
                 or self._add_bos
                 or self._add_eos
                 or type(self) is not LeanTokenizer
-            ):
+            )
+            if truncate:
+                limit = (
+                    self._content_limit(truncation_length) if boundaries else truncation_length
+                )
+                keep = slice(-limit, None) if side == "left" and limit else slice(limit)
+            rows = self._encode_content_batch(batch)
+            if truncate and max(map(len, rows), default=0) > limit:
+                if limit and only_second:
+                    raise ValueError("Truncation error: Second sequence not provided")
+                rows = [ids[keep] if len(ids) > limit else ids for ids in rows]
+            if boundaries:
                 rows = [self._add_boundary_tokens(ids) for ids in rows]
         width = 0
         if padding in (True, "longest", "max_length"):
