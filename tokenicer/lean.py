@@ -1530,7 +1530,14 @@ class LeanTokenizer:
                 skip_bits = backend._extra_decode_skip_bits(self._decode_special_ids())
                 self._serialized_decode_skip_bits = skip_bits
             if skip_bits is not None:
-                decoded = backend._try_decode_filtered(ids, skip_bits)
+                if (
+                    type(backend) is _SerializedTokenizer
+                    and (type(ids) is list or type(ids) is tuple)
+                    and (decoder := backend._backend._compact_filtered_decode) is not None
+                ):
+                    decoded = decoder(ids, skip_bits, False)
+                else:
+                    decoded = backend._try_decode_filtered(ids, skip_bits)
                 if decoded is not None:
                     return decoded
         if skip_special_tokens:

@@ -1122,6 +1122,7 @@ class SavedGraph:
 
     def _compile_added_tokens(self):
         self._filtered_decode = None
+        self._compact_filtered_decode = None
         self.added_ids = {entry["content"]: entry["id"] for entry in self.entries}
         if isinstance(self.encode_piece, _SavedUnigram):
             # Unigram row positions remain valid IDs even for repeated spellings.
@@ -1206,6 +1207,10 @@ class SavedGraph:
         filtered = getattr(native_decoder, "_try_decode_compact_filtered", None)
         if filtered is not None:
             byte_fallback, strip = self._byte_fallback_decoder
+            # Only expose direct filtered decoding when no graph-specific
+            # UTF-8 recovery or prefix stripping is needed.
+            if byte_fallback is None and not strip:
+                self._compact_filtered_decode = filtered
             self._filtered_decode = (
                 filtered,
                 byte_fallback is not None,

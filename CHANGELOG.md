@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce decode overhead for saved graphs when skipping special tokens.
+
 - Support adjacent string literals in chat-template expressions, call arguments,
   filters, and conditions by concatenating them as Jinja2 does.
 

@@ -264,7 +264,10 @@ current messages, configuration, and keyword arguments.
   unfiltered calls can go directly to the saved graph.
   On supported CPython builds, exact lists and tuples of compact integer IDs
   decode directly from the native table. With `skip_special_tokens=True`,
-  the loop checks a shared immutable bitset that includes checkpoint and
+  eligible lists and tuples use the native filtered decoder directly.
+  Graphs requiring strict byte recovery or prefix stripping keep their
+  decoder-specific handling. The loop checks a shared immutable bitset
+  that includes checkpoint and
   saved-graph specials. Other inputs still use the saved graph's ID validation.
   Eligible saved Unigram Fuse and ByteFallback decoders share this fast path.
   Malformed byte-fallback runs still use the saved graph's replacement rules.
