@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Speed up saved ByteLevel decoding with a single retained ASCII marker at the end.
+
 - Reduce marker lookup overhead on short mixed Unicode inputs in saved ByteLevel graphs.
 
 - Encode plain ASCII directly in eligible saved ByteLevel graphs.
