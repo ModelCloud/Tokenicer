@@ -1603,15 +1603,19 @@ class SavedGraph:
             # Split one snapshot so concurrent mutations cannot mix rows.
             added = self._native_added_pieces
             if added:
-                row = list(ids)
+                row = ids.copy() if type(ids) is list else list(ids)
                 prefix = suffix = ""
                 if row and type(row[-1]) is int and type(added.get(row[-1])) is bytes:
                     suffix = self.id_to_piece[row.pop()]
+                    if not row:
+                        return suffix
                     decoded = self._compact_decode(row)
                     if decoded is not None:
                         return decoded + suffix
                 if row and type(row[0]) is int and type(added.get(row[0])) is bytes:
                     prefix = self.id_to_piece[row.pop(0)]
+                    if not row:
+                        return prefix + suffix
                     decoded = self._compact_decode(row)
                     if decoded is not None:
                         return prefix + decoded + suffix

@@ -256,6 +256,8 @@ current messages, configuration, and keyword arguments.
   model ID spans to bytes and joins them with added pieces before UTF-8 decoding.
   The graph decodes compact spans separated by added ASCII markers
   independently because ASCII cannot complete a pending UTF-8 sequence.
+  When removing the boundary markers leaves no model IDs, the graph
+  returns the marker text directly.
   If a marker precedes the final model ID, as in a chat turn ending with
   a newline, the graph tries both spans before scanning the whole row.
   For long prefixes, the graph checks blocks of IDs for model-only spans

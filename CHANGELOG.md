@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip empty model spans when decoding isolated ASCII chat markers.
+
 - Build short list attention masks from a bounded per-batch template.
 
 - Reduce temporary list allocations when padding wide batches.
