@@ -270,6 +270,11 @@ current messages, configuration, and keyword arguments.
   raw and normalized added specials also use it to preserve matching order.
   If all added tokens in a matching stage share one initial character and
   the stage input lacks it, the entire span passes through unchanged.
+  For up to 64 distinct literals of at most 128 characters with a shared
+  initial and a common terminator absent from their interiors, the matcher
+  checks the delimited substring directly. Other vocabularies retain longest
+  prefix matching through the trie. Both paths apply the same whitespace
+  and word boundary rules.
   Saved `single_word` added tokens use Unicode 16 word boundaries, including
   alphabetic symbols and decimal digits.
   Saved `Whitespace` uses the same word character set. `WhitespaceSplit` uses
