@@ -1129,9 +1129,13 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
                         pytest.fail("scanned a verified compact prefix in Python")
                     return super().__contains__(number)
 
+            class IndexedRow(list):
+                def __iter__(self):
+                    pytest.fail("iterated over an already verified prefix")
+
             long_row = [1] * 127 + [0] + [1] * 390 + [3, 1, 1]
             assert tokenizer._decode_ascii_spans(
-                long_row.copy(), GuardedMarkers(tokenizer._native_added_pieces)
+                IndexedRow(long_row), GuardedMarkers(tokenizer._native_added_pieces)
             ) == reference.decode(long_row, skip_special_tokens=False)
 
             row = [1, 3] + [0, 1] * 256
