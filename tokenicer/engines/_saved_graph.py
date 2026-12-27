@@ -14,7 +14,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache, cached_property, partial
 from heapq import heappop, heappush
-from itertools import islice
 
 import pcre
 
@@ -1461,8 +1460,8 @@ class SavedGraph:
             if self._compact_decode(row[skip : skip + 128]) is None:
                 break
             skip += 128
-        remaining = islice(row, skip, None) if skip else row
-        for offset, number in enumerate(remaining, skip):
+        for offset in range(skip, len(row)):
+            number = row[offset]
             if type(number) is not int:
                 return None
             if number not in added:
@@ -1479,7 +1478,7 @@ class SavedGraph:
             if start == 0 and offset + 1 < len(row):
                 if len(row) > 256 and offset < 128:
                     # Reuse the private snapshot for a long suffix. Restore
-                    # the prefix before advancing the iterator on a miss.
+                    # the prefix before scanning the next ID on a miss.
                     head = row[: offset + 1]
                     del row[: offset + 1]
                     tail = self._compact_decode(row)

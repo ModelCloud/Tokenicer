@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip verified model prefixes when scanning saved ByteLevel rows for ASCII markers.
+
 - Avoid copying long model suffixes after early ASCII markers in saved ByteLevel graphs.
 
 - Speed up saved ByteLevel decoding when a long model prefix precedes an internal ASCII marker.
