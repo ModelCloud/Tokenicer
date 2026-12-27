@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse short alternating chat fragments within a single native BPE encode call.
+
 - Skip unnecessary added-token searches when encoding long markup and code in saved graphs.
 
 - Speed up encoding around delimited added tokens in saved graphs.

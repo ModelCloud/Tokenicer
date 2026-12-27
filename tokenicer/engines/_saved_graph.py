@@ -1296,6 +1296,16 @@ class SavedGraph:
         cache = {} if self.cache_pieces else None
         native_spans = self._native_scan and not self.normalized_tokens.trie.root
         previous = previous_ids = None
+        # Reuse alternating chat fragments only when the first few spans
+        # contain a repeat. Avoid hashing the whole row for distinct messages.
+        span_cache = None
+        if native_spans and self.cache_pieces and len(spans) >= 16:
+            sample = [
+                raw for raw, number, _ in spans[:16]
+                if number is None and type(raw) is str and len(raw) <= _PIECE_CACHE_MAX_LENGTH
+            ]
+            if 1 < len(set(sample)) < len(sample):
+                span_cache = {}
         for raw, raw_id, _ in spans:
             if raw_id is not None:
                 ids.append(raw_id)
@@ -1310,10 +1320,21 @@ class SavedGraph:
                     ids.extend(previous_ids)
                     first = False
                     continue
+                if (
+                    span_cache is not None
+                    and type(content) is str
+                    and len(content) <= _PIECE_CACHE_MAX_LENGTH
+                    and (cached := span_cache.get(content)) is not None
+                ):
+                    ids.extend(cached)
+                    first = False
+                    continue
                 if normalized is None and self._can_encode_native_span(content):
                     encoded = self._native_bpe.encode_ordinary(content)
                     if self.cache_pieces and len(content) <= _PIECE_CACHE_MAX_LENGTH:
                         previous, previous_ids = content, encoded
+                        if span_cache is not None and len(span_cache) < 8 and type(content) is str:
+                            span_cache[content] = encoded
                     ids.extend(encoded)
                     first = False
                     continue
