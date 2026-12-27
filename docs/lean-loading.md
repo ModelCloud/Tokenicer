@@ -16,6 +16,9 @@ text = tokenizer.decode(ids)
 batch = tokenizer(["Hello", "How are you?"], padding=True)
 ```
 
+Single-text encoding returns content IDs directly when the lean tokenizer has
+no post-processor and both automatic boundary tokens are disabled.
+
 For lean tokenizers, `padding=True` pads to the longest sequence in the
 batch. Use `padding="max_length", max_length=128` to pad shorter sequences
 to 128 tokens. Also pass `truncation=True` to limit longer sequences.

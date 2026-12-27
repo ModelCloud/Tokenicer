@@ -1504,6 +1504,13 @@ class LeanTokenizer:
             return self._backend.encode(text, special_tokens=special_tokens)
         ids = self._encode_content(text)
         if special_tokens:
+            if (
+                self._post_processor is None
+                and not self._add_bos
+                and not self._add_eos
+                and type(self) is LeanTokenizer
+            ):
+                return ids
             return self._add_boundary_tokens(ids)
         if self._post_processor is not None:
             return self._post_processor.content_only(ids)

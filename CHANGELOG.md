@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Skip redundant boundary processing for single inputs without configured boundaries.
+
 ## 0.1.18
 
 - Add the model compatibility layer for checkpoint tokenizer loading, conversion, encode/decode, and chat templating. It can consume an integrating runtime's checkpoint asset policy.
