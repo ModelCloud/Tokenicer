@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip redundant boundary processing and padding copies in batch encoding.
+
 - Reduce encoding overhead for saved graphs with identity post-processing.
 
 - Decode eligible unfiltered ID lists and tuples directly through the saved graph’s compact decoder.

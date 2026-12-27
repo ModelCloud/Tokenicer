@@ -659,3 +659,22 @@ def test_identity_graph_ids_after_restore(defaults, monkeypatch):
                     adapter.encode(text, special_tokens=special)
                     == reference.encode(text, add_special_tokens=special).ids
                 )
+
+
+def test_batch_without_boundaries_skips_row_dispatch(tmp_path, monkeypatch):
+    reference = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+
+    def reject_dispatch(ids):
+        pytest.fail("dispatched boundary processing with no boundaries")
+
+    monkeypatch.setattr(tokenizer, "_add_boundary_tokens", reject_dispatch)
+    texts = ["x", "x", "é"]
+    expected = [row.ids for row in reference.encode_batch(texts)]
+    for padding in (False, True):
+        batch = tokenizer(texts, padding=padding)
+        assert batch["input_ids"] == expected
+        assert batch["attention_mask"] == [[1], [1], [1]]
+        batch["input_ids"][0].clear()
+        assert batch["input_ids"][1] == [1]

@@ -1655,10 +1655,14 @@ class LeanTokenizer:
                 batch, special_tokens=True, threads=self.runtime.threads
             )
         else:
-            rows = [
-                self._add_boundary_tokens(ids)
-                for ids in self._encode_content_batch(batch)
-            ]
+            rows = self._encode_content_batch(batch)
+            if (
+                self._post_processor is not None
+                or self._add_bos
+                or self._add_eos
+                or type(self) is not LeanTokenizer
+            ):
+                rows = [self._add_boundary_tokens(ids) for ids in rows]
         width = 0
         if padding in (True, "longest", "max_length"):
             if padding == "max_length":
@@ -1668,12 +1672,14 @@ class LeanTokenizer:
                 if width is None and truncation:
                     width = truncation_length
             if padding != "max_length" or width is None:
-                width = max((len(row) for row in rows), default=0)
+                width = max(map(len, rows), default=0)
             multiple = self._graph_pad_multiple
             width = ((width + multiple - 1) // multiple) * multiple
             pad_id = self._pad if self._pad is not None else self._graph_pad_id
             side = self.config.get("padding_side") or self._graph_padding_side
-            if side == "left":
+            if not rows or min(map(len, rows)) >= width:
+                masks = [[1] * len(row) for row in rows]
+            elif side == "left":
                 masks = [[0] * (width - len(row)) + [1] * len(row) for row in rows]
                 rows = [[pad_id] * (width - len(row)) + row for row in rows]
             else:
