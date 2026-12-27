@@ -1183,8 +1183,8 @@ done:
     return status;
 }
 
-/* This loop uses CPython 3.13 and 3.14's compact-integer layout. */
-#if PY_VERSION_HEX >= 0x030D0000 && PY_VERSION_HEX < 0x030F0000 && \
+/* This loop uses CPython 3.12–3.14's compact-integer layout. */
+#if PY_VERSION_HEX >= 0x030C0000 && PY_VERSION_HEX < 0x030F0000 && \
     !defined(Py_LIMITED_API) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #define TC_PY_INLINE_DECODE 1
 
@@ -1228,7 +1228,9 @@ static inline int tc_inline_decode_row_impl(PyObject *row, const uint64_t *table
         return 0;
     }
     size_t index = start_index, position = start_position, count;
+#ifdef Py_GIL_DISABLED
     Py_BEGIN_CRITICAL_SECTION(row);
+#endif
     count = (size_t)(list ? PyList_GET_SIZE(row) : PyTuple_GET_SIZE(row));
     PyObject *const *items = list ? ((PyListObject *)row)->ob_item
                                   : ((PyTupleObject *)row)->ob_item;
@@ -1303,7 +1305,9 @@ static inline int tc_inline_decode_row_impl(PyObject *row, const uint64_t *table
             position += (size_t)size;
         }
     }
+#ifdef Py_GIL_DISABLED
     Py_END_CRITICAL_SECTION();
+#endif
     if (grow) {
         return -3;
     }
@@ -1372,7 +1376,9 @@ static int tc_inline_wordpiece_row(PyObject *row, const uint64_t *table,
     if (!list && !PyTuple_CheckExact(row)) {
         return 0;
     }
+#ifdef Py_GIL_DISABLED
     Py_BEGIN_CRITICAL_SECTION(row);
+#endif
     count = (size_t)(list ? PyList_GET_SIZE(row) : PyTuple_GET_SIZE(row));
     PyObject *const *items = list ? ((PyListObject *)row)->ob_item
                                   : ((PyTupleObject *)row)->ob_item;
@@ -1444,7 +1450,9 @@ static int tc_inline_wordpiece_row(PyObject *row, const uint64_t *table,
         total += size;
         first = 0;
     }
+#ifdef Py_GIL_DISABLED
     Py_END_CRITICAL_SECTION();
+#endif
     if (fallback) {
         return 0;
     }

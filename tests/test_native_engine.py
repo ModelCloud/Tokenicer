@@ -467,7 +467,7 @@ def test_native_compact_decode_accepts_long_vocabulary_pieces(piece_size):
     encoder = encoding._native_encoder
     compact = getattr(encoder, "_try_decode_compact", None)
     if compact is None:
-        pytest.skip("compact decoding needs little-endian CPython 3.13 or 3.14")
+        pytest.skip("compact decoding needs little-endian CPython 3.12–3.14")
 
     assert compact([0] * 128) == "a" * 128
     expected = "a" + piece.decode() + "a"
@@ -2014,10 +2014,10 @@ def test_native_decode_peak_memory_is_bounded():
     del output
     gc.collect()
     retained = heap() - before
-    # CPython 3.13 and 3.14 decode compact lists without materializing ids, so
+    # CPython 3.12–3.14 decode compact lists without materializing ids, so
     # the peak is the three-byte scratch. Older builds also copy four bytes of
     # ids per token before decoding.
-    inline = (3, 13) <= sys.version_info[:2] < (3, 15)
+    inline = (3, 12) <= sys.version_info[:2] < (3, 15)
     bound = count * (4 if inline else 8)
     assert peak - before <= bound, peak - before
     assert retained <= (1 << 20), retained

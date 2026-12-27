@@ -264,6 +264,8 @@ current messages, configuration, and keyword arguments.
   unknown-token rules, `ignore_merges`, custom decoders, or an explicitly
   absent decoder use the serialized pipeline. Versioned graphs that mix
   raw and normalized added specials also use it to preserve matching order.
+  If all added tokens in a matching stage share one initial character and
+  the stage input lacks it, the entire span passes through unchanged.
   Saved `single_word` added tokens use Unicode 16 word boundaries, including
   alphabetic symbols and decimal digits.
   Saved `Whitespace` uses the same word character set. `WhitespaceSplit` uses
