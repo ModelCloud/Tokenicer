@@ -1175,10 +1175,11 @@ class SavedGraph:
             if self._byte_fallback_decoder[0] is None
             else None
         )
-        if hasattr(native_decoder, "_try_decode_compact_filtered"):
+        filtered = getattr(native_decoder, "_try_decode_compact_filtered", None)
+        if filtered is not None:
             byte_fallback, strip = self._byte_fallback_decoder
             self._filtered_decode = (
-                native_decoder,
+                filtered,
                 byte_fallback is not None,
                 strip,
                 _decode_skip_bits(self.special_ids, len(self.id_to_piece)),
@@ -1378,7 +1379,7 @@ class SavedGraph:
         return output.decode(errors="replace")
 
     def _extra_decode_skip_bits(self, extra):
-        state = getattr(self, "_filtered_decode", None)
+        state = self._filtered_decode
         if state is None:
             return None
         if extra.issubset(self.special_ids):
@@ -1386,8 +1387,8 @@ class SavedGraph:
         return _decode_skip_bits(self.special_ids | extra, len(self.id_to_piece))
 
     def _try_decode_filtered(self, ids, skip_bits=None):
-        state = getattr(self, "_filtered_decode", None)
-        if state is None or type(ids) not in (list, tuple):
+        state = self._filtered_decode
+        if state is None or (type(ids) is not list and type(ids) is not tuple):
             return None
         decoder, strict, strip, graph_skip_bits = state
         if skip_bits is None:
@@ -1395,7 +1396,7 @@ class SavedGraph:
         if skip_bits is None:
             return None
         try:
-            decoded = decoder._try_decode_compact_filtered(ids, skip_bits, strict)
+            decoded = decoder(ids, skip_bits, strict)
         except UnicodeDecodeError:
             # The saved graph replaces every byte in a malformed fallback run.
             return None
@@ -1450,7 +1451,11 @@ class SavedGraph:
         unfiltered = skip_special_tokens is False or (
             skip_special_tokens is True and not self.special_ids
         )
-        if unfiltered and self._compact_decode is not None and type(ids) in (list, tuple):
+        if (
+            unfiltered
+            and self._compact_decode is not None
+            and (type(ids) is list or type(ids) is tuple)
+        ):
             decoded = self._compact_decode(ids)
             if decoded is not None:
                 return decoded

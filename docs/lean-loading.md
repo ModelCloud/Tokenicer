@@ -152,8 +152,9 @@ current messages, configuration, and keyword arguments.
 - The serialized adapter returns the newly encoded ID list directly when
   padding and truncation are inactive and the post-processor is absent or
   ByteLevel. Templates and active batch defaults retain full row processing.
-  For ordinary list and tuple decode, the graph resolves the compact decoder
-  when compiling added tokens. Byte fallback keeps its strict UTF-8 handling.
+  For exact lists and tuples, the graph resolves both ordinary and filtered
+  compact decoders when compiling added tokens. Byte fallback keeps its
+  strict UTF-8 handling.
 - Eligible graphs with ByteLevel alone or an individual Digits stage followed
   by ByteLevel can also pre-tokenize compatible spans in the native engine
   when ByteLevel uses its regular expression without adding a prefix space.
