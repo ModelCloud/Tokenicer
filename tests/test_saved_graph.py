@@ -828,6 +828,20 @@ def test_saved_qwen_allows_qualified_unicode_on_old_pcre(
         assert saved._can_encode_native_span(text) == (probe.search(text) is None)
 
 
+def test_unicode_guard_rechecks_gaps_and_match_positions():
+    from tokenicer.engines import _saved_text
+
+    ranges = [(0x897, 0x898), (0x1C89, 0x1C8B)]
+    ranges.extend((point, point + 2) for point in range(0x10000, 0x20000, 4096))
+    guard = _saved_text._compile_unicode_guard(ranges)
+    gaps = "".join(chr(start - 1) + chr(stop) for start, stop in ranges)
+    assert guard.search(gaps) is None
+    for start, stop in ranges:
+        for point in (start, stop - 1):
+            match = guard.search(gaps + chr(point) + gaps)
+            assert match.span() == (len(gaps), len(gaps) + 1)
+
+
 def test_saved_qwen_unicode_probe_fails_closed_and_caches_failure(monkeypatch):
     from tokenicer.engines import _saved_text
 

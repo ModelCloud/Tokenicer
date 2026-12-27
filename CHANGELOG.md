@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Accelerate Unicode compatibility checks for saved Qwen tokenizers on
+  hosts whose character categories differ from the checkpoint.
+
 - Return content IDs directly for saved graphs with identity post-processing
   and no active truncation or padding. Resolve compact decode support when
   building the graph to reduce overhead on short rows.
