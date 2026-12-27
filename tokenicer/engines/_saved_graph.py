@@ -1594,6 +1594,11 @@ class SavedGraph:
             decoded = self._compact_decode(ids)
             if decoded is not None:
                 return decoded
+            return self._decode_remaining(ids, skip_special_tokens, unfiltered, compact_miss=True)
+        return self._decode_remaining(ids, skip_special_tokens, unfiltered)
+
+    def _decode_remaining(self, ids, skip_special_tokens, unfiltered, *, compact_miss=False):
+        if compact_miss:
             # ASCII markers cannot join UTF-8 sequences across either edge.
             # Split one snapshot so concurrent mutations cannot mix rows.
             added = self._native_added_pieces

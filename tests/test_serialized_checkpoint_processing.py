@@ -51,6 +51,19 @@ def test_serialized_bpe_applies_repeated_template_once(tmp_path, monkeypatch):
     tokenizer = load(tmp_path)
 
     ids = [0, 1]
+    assert tokenizer.decode(ids) == "ab"
+    graph = tokenizer._backend._backend
+    if graph._compact_decode is not None:
+        def reject_dispatch(*args, **kwargs):
+            pytest.fail("dispatched a compact row through the general decoder")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(graph, "decode", reject_dispatch)
+            assert tokenizer.decode(ids) == "ab"
+            assert tokenizer.decode(tuple(ids)) == "ab"
+            missing = [0, 0xFFFFFFFF, 1]
+            assert tokenizer.decode(missing) == reference.decode(missing, skip_special_tokens=False)
+        assert tokenizer.decode(iter(ids)) == "ab"
     assert tokenizer.decode(ids, skip_special_tokens=True) == "ab"
     if tokenizer._serialized_decode_skip_bits is not None:
         def reject_forwarding(*args):

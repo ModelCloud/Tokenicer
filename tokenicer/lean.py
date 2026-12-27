@@ -1523,7 +1523,16 @@ class LeanTokenizer:
         if skip_special_tokens is False and type(backend) is _SerializedTokenizer:
             wide = self._serialized_wide_special_ids
             if wide is not None and not wide:
-                return backend._backend.decode(ids, skip_special_tokens=False)
+                graph = backend._backend
+                compact = graph._compact_decode
+                if compact is not None and (type(ids) is list or type(ids) is tuple):
+                    decoded = compact(ids)
+                    if decoded is not None:
+                        return decoded
+                    return graph._decode_remaining(
+                        ids, skip_special_tokens=False, unfiltered=True, compact_miss=True
+                    )
+                return graph.decode(ids, skip_special_tokens=False)
         if skip_special_tokens is True and isinstance(backend, _SerializedTokenizer):
             skip_bits = self._serialized_decode_skip_bits
             if skip_bits is False:
