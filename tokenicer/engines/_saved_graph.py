@@ -1477,7 +1477,16 @@ class SavedGraph:
             parts.append(self.id_to_piece[number])
             # Probe only once so repeated markers cannot cause quadratic copying.
             if start == 0 and offset + 1 < len(row):
-                tail = self._compact_decode(row[offset + 1 :])
+                if len(row) > 256 and offset < 128:
+                    # Reuse the private snapshot for a long suffix. Restore
+                    # the prefix before advancing the iterator on a miss.
+                    head = row[: offset + 1]
+                    del row[: offset + 1]
+                    tail = self._compact_decode(row)
+                    if tail is None:
+                        row[:0] = head
+                else:
+                    tail = self._compact_decode(row[offset + 1 :])
                 if tail is not None:
                     parts.append(tail)
                     return "".join(parts)
