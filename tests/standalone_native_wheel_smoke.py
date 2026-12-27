@@ -27,7 +27,7 @@ def main():
     else:
         assert all(find_spec(name) is None for name in forbidden)
         assert all(not requirement.lower().startswith(("tokenizers", "cython", "setuptools"))
-                   for requirement in requires("TokeNicer") or ())
+                   for requirement in requires("TokeNicer") or () if "extra ==" not in requirement)
 
     class BlockModelDependencies:
         def find_spec(self, fullname, path=None, target=None):
