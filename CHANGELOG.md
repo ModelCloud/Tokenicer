@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce encoding overhead for saved graphs with identity post-processing.
+
 - Decode eligible unfiltered ID lists and tuples directly through the saved graph’s compact decoder.
 
 - Reduce decode overhead for saved graphs when skipping special tokens.

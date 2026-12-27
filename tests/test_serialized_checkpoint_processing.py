@@ -85,6 +85,23 @@ def test_serialized_bpe_applies_repeated_template_once(tmp_path, monkeypatch):
     ]
 
 
+def test_direct_saved_content_skips_identity_adapter(tmp_path, monkeypatch):
+    reference = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
+    reference.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load(tmp_path)
+    assert tokenizer._backend._direct_ids
+
+    def reject_adapter(*args, **kwargs):
+        pytest.fail("routed unchanged content through the serialized adapter")
+
+    monkeypatch.setattr(tokenizer._backend, "encode", reject_adapter)
+    for text in ("x", "é"):
+        for specials in (False, True):
+            assert tokenizer.encode(text, special_tokens=specials) == reference.encode(
+                text, add_special_tokens=specials
+            ).ids
+
+
 def test_serialized_graph_takes_precedence_over_vocab_txt(tmp_path):
     reference = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
     graph_path = tmp_path / "tokenizer.json"

@@ -1412,21 +1412,29 @@ class LeanTokenizer:
         return self._backend.encode(text)
 
     def _encode_content(self, text: str) -> list[int]:
+        backend = self._backend
+        if (
+            type(backend) is _SerializedTokenizer
+            and backend._direct_ids
+            and self._normalizer is None
+            and self._unicode_content is None
+        ):
+            return backend._backend._content(text)
         normalized = self._normalize(text)
         saved_content = self._unicode_content
         if saved_content is not None and not normalized.isascii():
             ids = saved_content.encode(text)
             if ids is not None:
                 return ids
-        if isinstance(self._backend, _SerializedTokenizer):
-            return self._backend.encode(normalized, special_tokens=False)
-        if isinstance(self._backend, WordPieceProcessor):
-            return self._backend.encode(
+        if isinstance(backend, _SerializedTokenizer):
+            return backend.encode(normalized, special_tokens=False)
+        if isinstance(backend, WordPieceProcessor):
+            return backend.encode(
                 normalized, allowed_special=self._special, special_tokens=False
             )
-        if hasattr(self._backend, "special_tokens_set"):
+        if hasattr(backend, "special_tokens_set"):
             try:
-                return self._backend.encode(normalized, allowed_special=self._special)
+                return backend.encode(normalized, allowed_special=self._special)
             except KeyError:
                 retry = self._missing_symbol_content
                 if saved_content is not None and normalized.isascii():
