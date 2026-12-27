@@ -1052,6 +1052,21 @@ def test_saved_native_span_respects_normalization_and_added_tokens(monkeypatch):
     assert calls == [text]
 
 
+def test_saved_bytelevel_prefix_probe_preserves_split_utf8():
+    from tokenicer.engines._saved_graph import SavedGraph
+
+    alphabet = _bytes_to_unicode()
+    reference = Tokenizer(models.BPE({"a": 0, alphabet[195]: 1, alphabet[169]: 2}, []))
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens([AddedToken("<eos>", normalized=False, special=True)])
+    tokenizer = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
+    for length in (127, 255, 511):
+        row = [0] * length + [1, 2, 3, 0, 0]
+        assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
+            row, skip_special_tokens=False
+        )
+
+
 def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monkeypatch):
     from tokenicer.engines._saved_graph import SavedGraph
 
@@ -1112,6 +1127,17 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
                 def __iter__(self):
                     yield from self[:2]
                     pytest.fail("scanned the compact suffix in Python")
+
+            class GuardedMarkers(dict):
+                def __contains__(self, number):
+                    if number == 0:
+                        pytest.fail("scanned a verified compact prefix in Python")
+                    return super().__contains__(number)
+
+            long_row = [1] * 127 + [0] + [1] * 390 + [3, 1, 1]
+            assert tokenizer._decode_ascii_spans(
+                long_row, GuardedMarkers(tokenizer._native_added_pieces)
+            ) == reference.decode(long_row, skip_special_tokens=False)
 
             row = [1, 3] + [0, 1] * 256
             assert tokenizer._decode_ascii_spans(

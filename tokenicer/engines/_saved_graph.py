@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cache, cached_property, partial
 from heapq import heappop, heappush
+from itertools import islice
 
 import pcre
 
@@ -1453,7 +1454,15 @@ class SavedGraph:
         # Only ASCII boundaries let us decode each model span independently.
         parts = []
         start = 0
-        for offset, number in enumerate(row):
+        # Probe long model prefixes in blocks. A block may split UTF-8, so
+        # discard its text and decode the whole span at the marker boundary.
+        skip = 0
+        while skip + 128 < len(row):
+            if self._compact_decode(row[skip : skip + 128]) is None:
+                break
+            skip += 128
+        remaining = islice(row, skip, None) if skip else row
+        for offset, number in enumerate(remaining, skip):
             if type(number) is not int:
                 return None
             if number not in added:
