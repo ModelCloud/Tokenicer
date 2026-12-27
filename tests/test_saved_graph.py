@@ -507,6 +507,38 @@ def test_added_tokens_skip_search_only_when_shared_initial_absent(monkeypatch):
     assert tokens.split(CustomText("界x界abc")) == [("界x", None, 0), ("界abc", 2, 2)]
 
 
+def test_delimited_added_tokens_match_trie():
+    from tokenicer.engines._saved_graph import _AddedTokens
+
+    entries = [
+        {"id": 1, "content": "<a>", "lstrip": True},
+        {"id": 2, "content": "<界>", "rstrip": True},
+        {"id": 3, "content": "<ab>", "single_word": True},
+        {"id": 4, "content": "<A>", "normalized": True},
+    ]
+    fast = _AddedTokens(entries, str.lower)
+    slow = _AddedTokens(entries, str.lower)
+    assert fast.delimited is not None
+    slow.delimited = None
+    for text in (
+        "",
+        "<",
+        "<unknown>",
+        "<<" * 1000,
+        "<bad<a><界>  <a>",
+        "x<ab> <ab> y",
+        "<界>  <a><A>",
+        "🙂 <a>  <界>   <ab>",
+    ):
+        assert fast.split(text) == slow.split(text)
+    assert fast.split("<a>") == [("<a>", 1, 0)]
+
+    # An interior terminator makes the first possible end ambiguous.
+    nested = _AddedTokens(entries + [{"id": 5, "content": "<a>b>"}], str.lower)
+    assert nested.delimited is None
+    assert nested.split("<a>b>") == [("<a>b>", 5, 0)]
+
+
 def test_saved_added_tokens_scale_past_regex_size_limit(tmp_path):
     reference = Tokenizer(models.WordLevel({"[UNK]": 0}, "[UNK]"))
     reference.add_special_tokens(
@@ -963,7 +995,14 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
 
             patch.setattr(tokenizer, "decode_pieces", reject_interpreted_decode)
 
-        for ids in ([0, 2, 1, 3, 0], [3, 3], [0, 2], [3, 1], [1, 3]):
+        for ids in (
+            [0, 2, 1, 3, 0],
+            [3, 3],
+            [0, 2],
+            [3, 1],
+            [1, 3],
+            [0, 1] * 512 + [3],
+        ):
             for skip in (False, True):
                 assert tokenizer.decode(
                     ids, skip_special_tokens=skip

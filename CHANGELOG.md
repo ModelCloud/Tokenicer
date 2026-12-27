@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Match bounded, delimiter-based chat markers directly in saved graphs.
+  Decode ByteLevel rows containing added IDs without first retrying the
+  entire row against the model vocabulary.
+
 - Encode eligible saved ByteLevel spans without building intermediate split
   lists. Speed up unfiltered decoding of rows containing added token IDs.
 

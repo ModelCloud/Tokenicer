@@ -689,18 +689,30 @@ class _PieceTrie:
 
 class _AddedTokens:
     def __init__(self, entries, normalize):
-        self.trie = _PieceTrie(
-            (
-                normalize(entry["content"])
-                if entry.get("normalized")
-                else entry["content"],
-                entry,
-            )
-            for entry in entries
-        )
+        literals = {}
 
+        def pieces():
+            for entry in entries:
+                piece = entry["content"]
+                if entry.get("normalized"):
+                    piece = normalize(piece)
+                if piece:
+                    # Keep the auxiliary lookup small even for huge vocabularies.
+                    if len(literals) <= 64:
+                        literals.setdefault(piece, entry)
+                    yield piece, entry
+
+        self.trie = _PieceTrie(pieces())
+        self.delimited = None
         root = self.trie.root
         self.shared_initial = next(iter(root)) if len(root) == 1 else None
+        if self.shared_initial and len(literals) <= 64:
+            end = next(iter(literals))[-1]
+            if all(
+                len(piece) <= 128 and piece.endswith(end) and end not in piece[:-1]
+                for piece in literals
+            ):
+                self.delimited = end, max(map(len, literals)), literals
         self.start_chars = (
             pcre.compile("[" + "".join(map(pcre.escape, root)) + "]")
             if 0 < len(root) <= 64
@@ -720,9 +732,21 @@ class _AddedTokens:
             return [(text, None, 0)] if text else []
         return self.split_candidates(text)
 
-    def split_candidates(self, text):
-        output = []
-        cursor = literal_end = 0
+    def _delimited_matches(self, text):
+        # A shared terminator absent from every interior gives exactly one
+        # possible end per start. Bound failed searches by the longest token.
+        end, limit, literals = self.delimited
+        left = text.find(self.shared_initial)
+        while left >= 0:
+            right = text.find(end, left, left + limit) + 1
+            if right and (entry := literals.get(text[left:right])) is not None:
+                yield left, right, entry
+                left = text.find(self.shared_initial, right)
+            else:
+                left = text.find(self.shared_initial, left + 1)
+
+    def _trie_matches(self, text):
+        literal_end = 0
         candidates = (
             (match.start() for match in self.start_chars.finditer(text))
             if self.start_chars is not None
@@ -737,9 +761,19 @@ class _AddedTokens:
             if match is None:
                 continue
             right, entry = match
+            literal_end = right
+            yield left, right, entry
+
+    def split_candidates(self, text):
+        output = []
+        cursor = 0
+        if self.delimited and type(text) is str:
+            matches = self._delimited_matches(text)
+        else:
+            matches = self._trie_matches(text)
+        for left, right, entry in matches:
             # Search boundaries belong to the literal match. Added-token
             # spans can still overlap after expanding trailing whitespace.
-            literal_end = right
             if entry.get("single_word") and (
                 (left and _word_character(text[left - 1]))
                 or (right < len(text) and _word_character(text[right]))
@@ -1303,8 +1337,10 @@ class SavedGraph:
         # begin in a model piece and end in an added piece or vice versa.
         output = bytearray()
         start = 0
+        added = self._native_added_pieces
         for offset, number in enumerate(ids):
-            if (piece := self._native_added_pieces.get(number)) is not None:
+            if number in added:
+                piece = added[number]
                 if start < offset:
                     output.extend(self._native_bpe.decode_bytes(ids[start:offset]))
                 output.extend(_token_bytes(piece))
@@ -1463,13 +1499,13 @@ class SavedGraph:
                 ]
             skip_special_tokens = False
             try:
+                # Avoid decoding a prefix twice when an added ID interrupts it.
+                added = self._native_added_pieces
+                if added and not added.keys().isdisjoint(ids):
+                    return self._decode_with_added_pieces(ids)
                 return self._native_bpe.decode_str(ids)
-            except KeyError as error:
-                if error.args[0] in self._native_added_pieces:
-                    try:
-                        return self._decode_with_added_pieces(ids)
-                    except KeyError:
-                        pass  # An unknown or decode-only model ID needs the graph.
+            except KeyError:
+                pass  # An unknown or decode-only model ID needs the graph.
         return self._decode_saved_pieces(ids, skip_special_tokens)
 
     def _decode_saved_pieces(self, ids, skip_special_tokens):
