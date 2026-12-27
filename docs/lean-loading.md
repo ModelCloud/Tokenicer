@@ -288,8 +288,10 @@ current messages, configuration, and keyword arguments.
   initial and a common terminator absent from their interiors, the matcher
   checks the delimited substring while splitting spans. Raw encoding keeps
   the matched ID and offset without copying the marker text a second time.
-  Other vocabularies retain longest
-  prefix matching through the trie. Both paths apply the same whitespace
+  For inputs of at least 64 characters, the matcher can rule out an entire
+  span when a shared two-character prefix and up to two exceptional literals
+  are all absent. This avoids scanning each HTML tag as a potential marker.
+  Other vocabularies retain longest prefix matching through the trie. Both paths apply the same whitespace
   and word boundary rules. If no literal in a stage uses `single_word`,
   `lstrip`, or `rstrip`, both paths skip per-match flag checks.
   Saved `single_word` added tokens use Unicode 16 word boundaries, including

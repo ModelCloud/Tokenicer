@@ -554,6 +554,21 @@ def test_delimited_added_tokens_match_trie():
     assert nested.split("<a>b>") == [("<a>b>", 5, 0)]
 
 
+def test_delimited_prefix_filter_preserves_late_matches():
+    from tokenicer.engines._saved_graph import _AddedTokens
+
+    pieces = ["<tool>", "<|a|>", "<|b|>", "</tool>", "<|界|>"]
+    entries = [{"id": i, "content": piece} for i, piece in enumerate(pieces)]
+    fast = _AddedTokens(entries, str)
+    oracle = _AddedTokens(entries, str)
+    oracle.delimited = None
+    for length in (63, 64, 4096):
+        markup = ("<b>x</b>" * 512)[:length]
+        for suffix in ("", "<|unknown|>", *pieces):
+            text = markup + suffix
+            assert fast.split(text) == oracle.split_candidates(text)
+
+
 def test_saved_added_tokens_scale_past_regex_size_limit(tmp_path):
     reference = Tokenizer(models.WordLevel({"[UNK]": 0}, "[UNK]"))
     reference.add_special_tokens(

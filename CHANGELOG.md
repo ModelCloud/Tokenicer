@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip unnecessary added-token searches when encoding long markup and code in saved graphs.
+
 - Speed up encoding around delimited added tokens in saved graphs.
 
 - Reduce saved graph decode overhead for short lists, especially when skipping special tokens.
