@@ -1594,50 +1594,52 @@ class SavedGraph:
             decoded = self._compact_decode(ids)
             if decoded is not None:
                 return decoded
-            return self._decode_remaining(ids, skip_special_tokens, unfiltered, compact_miss=True)
+            return self._decode_compact_miss(ids, skip_special_tokens)
         return self._decode_remaining(ids, skip_special_tokens, unfiltered)
 
-    def _decode_remaining(self, ids, skip_special_tokens, unfiltered, *, compact_miss=False):
-        if compact_miss:
-            # ASCII markers cannot join UTF-8 sequences across either edge.
-            # Split one snapshot so concurrent mutations cannot mix rows.
-            added = self._native_added_pieces
-            if added:
-                row = ids.copy() if type(ids) is list else list(ids)
-                prefix = suffix = ""
-                if row and type(row[-1]) is int and type(added.get(row[-1])) is bytes:
-                    suffix = self.id_to_piece[row.pop()]
-                    if not row:
-                        return suffix
-                    decoded = self._compact_decode(row)
-                    if decoded is not None:
-                        return decoded + suffix
-                if row and type(row[0]) is int and type(added.get(row[0])) is bytes:
-                    prefix = self.id_to_piece[row.pop(0)]
-                    if not row:
-                        return prefix + suffix
-                    decoded = self._compact_decode(row)
-                    if decoded is not None:
-                        return prefix + decoded + suffix
-                # Chat turns often end in a marker followed by one newline ID.
-                # Check that boundary before scanning the entire model prefix.
-                if (
-                    len(row) >= 2
-                    and type(row[-2]) is int
-                    and type(added.get(row[-2])) is bytes
-                ):
-                    last = row.pop()
-                    marker = row.pop()
-                    left = self._compact_decode(row)
-                    if left is not None:
-                        right = self._compact_decode((last,))
-                        if right is not None:
-                            return prefix + left + self.id_to_piece[marker] + right + suffix
-                    row.extend((marker, last))
-                decoded = self._decode_ascii_spans(row, added)
+    def _decode_compact_miss(self, ids, skip_special_tokens=False):
+        # ASCII markers cannot join UTF-8 sequences across either edge.
+        # Split one snapshot so concurrent mutations cannot mix rows.
+        added = self._native_added_pieces
+        if added:
+            row = ids.copy() if type(ids) is list else list(ids)
+            prefix = suffix = ""
+            if row and type(row[-1]) is int and type(added.get(row[-1])) is bytes:
+                suffix = self.id_to_piece[row.pop()]
+                if not row:
+                    return suffix
+                decoded = self._compact_decode(row)
+                if decoded is not None:
+                    return decoded + suffix
+            if row and type(row[0]) is int and type(added.get(row[0])) is bytes:
+                prefix = self.id_to_piece[row.pop(0)]
+                if not row:
+                    return prefix + suffix
+                decoded = self._compact_decode(row)
                 if decoded is not None:
                     return prefix + decoded + suffix
-                del row
+            # Chat turns often end in a marker followed by one newline ID.
+            # Check that boundary before scanning the entire model prefix.
+            if (
+                len(row) >= 2
+                and type(row[-2]) is int
+                and type(added.get(row[-2])) is bytes
+            ):
+                last = row.pop()
+                marker = row.pop()
+                left = self._compact_decode(row)
+                if left is not None:
+                    right = self._compact_decode((last,))
+                    if right is not None:
+                        return "".join((prefix, left, self.id_to_piece[marker], right, suffix))
+                row.extend((marker, last))
+            decoded = self._decode_ascii_spans(row, added)
+            if decoded is not None:
+                return prefix + decoded + suffix
+            del row
+        return self._decode_remaining(ids, skip_special_tokens, unfiltered=True)
+
+    def _decode_remaining(self, ids, skip_special_tokens, unfiltered):
         wordpiece_decoder, first_offset = self._wordpiece_decoder
         piece_decoder = (
             self._bytelevel_decoder or self._fused_unigram_decoder or wordpiece_decoder
