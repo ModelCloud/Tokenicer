@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce temporary list allocations when padding wide batches.
+
 - Generate short padded NumPy attention masks in one comparison per batch.
 
 - Build padded NumPy batches directly in int64 arrays.
