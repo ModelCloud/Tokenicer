@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce saved graph decode overhead for short lists, especially when skipping special tokens.
+
 - Speed up saved added-token matching when no whitespace or word-boundary flags apply.
 
 - Reduce encoding overhead between raw added tokens in saved native BPE graphs.

@@ -1348,6 +1348,8 @@ def test_saved_bytelevel_decode_uses_compact_ids_without_python_validation(monke
 def test_lean_saved_skip_decode_combines_checkpoint_and_graph_ids(
     tmp_path, monkeypatch, virtual_id
 ):
+    import pickle
+
     from tokenicer.engines import _saved_graph
 
     reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
@@ -1382,6 +1384,8 @@ def test_lean_saved_skip_decode_combines_checkpoint_and_graph_ids(
 
     assert actual.decode([Index(), 1, 2, 200], skip_special_tokens=True) == "b"
     assert actual.decode(iter(ids), skip_special_tokens=True) == expected
+    restored = pickle.loads(pickle.dumps(actual))
+    assert restored.decode(tuple(ids), skip_special_tokens=True) == expected
 
 
 def test_native_compact_decode_uses_one_snapshot_when_a_list_resizes():
