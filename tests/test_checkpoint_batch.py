@@ -677,12 +677,13 @@ def test_short_numpy_masks_follow_lengths_even_for_pad_ids(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
-def test_wide_list_padding_owns_each_row(tmp_path, side):
+@pytest.mark.parametrize("width", [4, 63, 64, 128])
+def test_list_padding_owns_each_row(tmp_path, side, width):
     reference = _wordpiece(tmp_path)
-    reference.enable_padding(direction=side, length=128, pad_id=5, pad_token="[PAD]")
+    reference.enable_padding(direction=side, length=width, pad_id=5, pad_token="[PAD]")
     reference.save(str(tmp_path / "tokenizer.json"))
     tokenizer = load(tmp_path)
-    texts = ["", "a", "a", "a b", "a " * 129]
+    texts = ["", "a", "a", "a b", "a " * width, "a " * (width + 1)]
     expected = reference.encode_batch(texts)
     result = tokenizer(texts, padding="max_length")
     for key, attr in (("input_ids", "ids"), ("attention_mask", "attention_mask")):
