@@ -1123,6 +1123,19 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
             with pytest.raises(OverflowError):
                 tokenizer.decode([-1, 3], skip_special_tokens=False)
 
+            compact_decoder = tokenizer._compact_decode
+
+            def reject_empty_span(row):
+                assert row
+                return compact_decoder(row)
+
+            with monkeypatch.context() as probe:
+                probe.setattr(tokenizer, "_compact_decode", reject_empty_span)
+                for row in ([3], [3, 3], [3, 1, 3], (3,), (3, 3)):
+                    assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
+                        list(row), skip_special_tokens=False
+                    )
+
             class GuardedMarkers(dict):
                 def __contains__(self, number):
                     if number == 0:
