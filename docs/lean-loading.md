@@ -265,8 +265,8 @@ current messages, configuration, and keyword arguments.
   If both spans decode, it joins the text and markers in a single operation.
   For turns ending in a verified newline, the graph checks the remaining
   model span after both markers of a marker-newline-marker separator.
-  For long prefixes, the graph checks blocks of IDs for model-only spans
-  and starts the marker scan at the first unchecked index.
+  For long rows, the graph checks blocks of IDs for model-only spans
+  and skips those blocks during the Python marker scan.
   It discards the probe text and decodes the complete span at the marker
   boundary so a block split cannot break a UTF-8 character.
   At the first internal ASCII marker, the graph tries decoding the remaining

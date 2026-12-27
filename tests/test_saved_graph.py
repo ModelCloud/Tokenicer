@@ -1057,14 +1057,16 @@ def test_saved_bytelevel_prefix_probe_preserves_split_utf8():
 
     alphabet = _bytes_to_unicode()
     reference = Tokenizer(models.BPE({"a": 0, alphabet[195]: 1, alphabet[169]: 2}, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     reference.decoder = decoders.ByteLevel()
     reference.add_special_tokens([AddedToken("<eos>", normalized=False, special=True)])
     tokenizer = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
-    for length in (127, 255, 511):
+    for length in (63, 127, 255, 511):
         row = [0] * length + [1, 2, 3, 0, 0]
-        assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
-            row, skip_special_tokens=False
-        )
+        for ids in (row, [0, 3] + row[2:]):
+            assert tokenizer.decode(ids, skip_special_tokens=False) == reference.decode(
+                ids, skip_special_tokens=False
+            )
 
 
 def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monkeypatch):
@@ -1160,6 +1162,13 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
             assert tokenizer._decode_ascii_spans(
                 IndexedRow(long_row), GuardedMarkers(tokenizer._native_added_pieces)
             ) == reference.decode(long_row, skip_special_tokens=False)
+
+            # A long interior model span also contains blocks that need no
+            # Python marker checks. Decoding still uses the complete span.
+            interior = [1, 3] + [1] * 253 + [0] + [1] * 300 + [3, 1]
+            assert tokenizer._decode_ascii_spans(
+                interior.copy(), GuardedMarkers(tokenizer._native_added_pieces)
+            ) == reference.decode(interior, skip_special_tokens=False)
 
             row = [1, 3] + [0, 1] * 256
             repeated = [1, 3] * 200 + [1, 1]
