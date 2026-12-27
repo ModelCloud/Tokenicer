@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Speed up ByteLevel decoding across newline-separated chat turns.
+
 - Reuse verified ByteLevel newline IDs after ASCII chat markers.
 
 - Reduce decoding overhead for ASCII markers and newline-terminated chat turns.
