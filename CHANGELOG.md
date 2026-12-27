@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Avoid copying batch rows that already fit the truncation limit.
+
 ## 0.1.16
 
 - Skip redundant boundary processing and padding copies in batch encoding.

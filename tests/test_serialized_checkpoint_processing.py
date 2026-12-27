@@ -672,8 +672,8 @@ def test_batch_without_boundaries_skips_row_dispatch(tmp_path, monkeypatch):
     monkeypatch.setattr(tokenizer, "_add_boundary_tokens", reject_dispatch)
     texts = ["x", "x", "é"]
     expected = [row.ids for row in reference.encode_batch(texts)]
-    for padding in (False, True):
-        batch = tokenizer(texts, padding=padding)
+    for padding, truncate in product((False, True), repeat=2):
+        batch = tokenizer(texts, padding=padding, truncation=truncate, max_length=1)
         assert batch["input_ids"] == expected
         assert batch["attention_mask"] == [[1], [1], [1]]
         batch["input_ids"][0].clear()
