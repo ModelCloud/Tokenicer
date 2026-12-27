@@ -159,6 +159,9 @@ current messages, configuration, and keyword arguments.
   when ByteLevel uses its regular expression without adding a prefix space.
   When no raw added token can match and no normalized added tokens exist,
   a qualifying span goes directly from normalization to native encoding.
+  The same shortcut applies between raw markers when there are no normalized
+  added tokens. With dropout disabled, the encoder can reuse the last eligible
+  span of up to 64 characters within that call.
   Spans containing bytes absent from the vocabulary use the saved split stages
   so absent bytes can be discarded inside each piece.
 - The explicit serialized adapter offers `encode_with_offsets` for these

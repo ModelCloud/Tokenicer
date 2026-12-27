@@ -1264,6 +1264,8 @@ class SavedGraph:
         # Keep warm repeated pieces within this request and retain no text
         # or token lists after the request completes.
         cache = {} if self.cache_pieces else None
+        native_spans = self._native_scan and not self.normalized_tokens.trie.root
+        previous = previous_ids = None
         for raw, raw_id, _ in spans:
             if raw_id is not None:
                 ids.append(raw_id)
@@ -1271,10 +1273,24 @@ class SavedGraph:
                 continue
             # Reuse the single normalized span when native qualification failed.
             content = normalized if normalized is not None else self.normalize(raw)
+            if native_spans and content:
+                # Raw markers often separate repeated chat fragments. Only
+                # reuse a complete normalized span within this request.
+                if content == previous:
+                    ids.extend(previous_ids)
+                    first = False
+                    continue
+                if normalized is None and self._can_encode_native_span(content):
+                    encoded = self._native_bpe.encode_ordinary(content)
+                    if self.cache_pieces and len(content) <= _PIECE_CACHE_MAX_LENGTH:
+                        previous, previous_ids = content, encoded
+                    ids.extend(encoded)
+                    first = False
+                    continue
             for part, token_id, _ in self.normalized_tokens.split(content):
                 if token_id is not None:
                     ids.append(token_id)
-                elif self._can_encode_native_span(part):
+                elif not native_spans and self._can_encode_native_span(part):
                     ids.extend(self._native_bpe.encode_ordinary(part))
                 elif self._native_pair_bpe is not None:
                     ids.extend(self.encode_piece(part))

@@ -976,6 +976,8 @@ def test_saved_native_span_respects_normalization_and_added_tokens(monkeypatch):
 
         patch.setattr(graph.normalized_tokens, "split", unexpected_split)
         assert graph.encode(text).ids == reference.encode(text).ids
+        marked = (text + "<end>") * 8 + "other<end>" + text
+        assert graph.encode(marked).ids == reference.encode(marked).ids
     for value in ("", "<", text + "<end>" + text, "<end><end>"):
         assert graph.encode(value).ids == reference.encode(value).ids
 
