@@ -752,8 +752,11 @@ class _Parser:
                 return ("const", None)
             return ("name", token[1])
         if token[0] == "str":
-            self.pos += 1
-            return ("const", token[1])
+            parts = []
+            while self.peek()[0] == "str":
+                parts.append(self.peek()[1])
+                self.pos += 1
+            return ("const", "".join(parts))
         if token[0] == "int":
             self.pos += 1
             return ("const", token[1])

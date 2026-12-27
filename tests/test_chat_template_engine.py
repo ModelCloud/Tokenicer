@@ -23,6 +23,9 @@ from tokenicer.chat_template import Template, TemplateError, Unsupported
         ("A{# note +#}\nB", "A\nB"),
         (r"{{ 'é\u0020\u4f60\U0001f44b' }}", "é 你👋"),
         (r"{{ '\x41\101\b\f\v' }}", "AA\x08\x0c\x0b"),
+        ('{{ "a" "b" }}', "ab"),
+        ("{{ 'a' \"b\" 'c' }}", "abc"),
+        ('{{ "a" "b"|upper }}', "AB"),
         ("{{ -2|string }}", "-2"),
         ("{{ 2 ** 3 ** 2 }} {{ 2 ** (3 ** 2) }}", "64 512"),
         ("{{ 1 < 2 < 2 }} {{ 1 < 2 <= 3 }}", "False True"),
@@ -56,6 +59,20 @@ def test_template_expression_and_scope_regressions(source, expected):
 )
 def test_template_whitespace_modifiers(source, expected):
     assert Template(source).render() == expected
+
+
+def test_adjacent_string_literals_in_call_arguments():
+    from tokenicer.chat_template import parse
+
+    source = (
+        "{% macro show(value) %}{{ value }}{% endmacro %}"
+        '{{ show("chatml v5: unsupported role. " '
+        '"Put reasoning into reasoning_content instead.") }}'
+    )
+    assert Template(source).render() == (
+        "chatml v5: unsupported role. Put reasoning into reasoning_content instead."
+    )
+    assert parse('{{ "hidden " "payload" }}') == [("out", ("const", "hidden payload"))]
 
 
 @pytest.mark.parametrize("arguments", ["1, 2", "1, x=2", "1, a=2"])

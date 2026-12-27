@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Support adjacent string literals in chat-template expressions, call arguments,
+  filters, and conditions by concatenating them as Jinja2 does.
+
 ## 0.1.15
 
 - Reduce forwarding overhead for unfiltered saved-graph decoding.
