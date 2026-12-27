@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.16
 
 - Skip redundant boundary processing and padding copies in batch encoding.
 
