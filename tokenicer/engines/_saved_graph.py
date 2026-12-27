@@ -1574,6 +1574,21 @@ class SavedGraph:
                     decoded = self._compact_decode(row)
                     if decoded is not None:
                         return prefix + decoded + suffix
+                # Chat turns often end in a marker followed by one newline ID.
+                # Check that boundary before scanning the entire model prefix.
+                if (
+                    len(row) >= 2
+                    and type(row[-2]) is int
+                    and type(added.get(row[-2])) is bytes
+                ):
+                    last = row.pop()
+                    marker = row.pop()
+                    left = self._compact_decode(row)
+                    if left is not None:
+                        right = self._compact_decode((last,))
+                        if right is not None:
+                            return prefix + left + self.id_to_piece[marker] + right + suffix
+                    row.extend((marker, last))
                 decoded = self._decode_ascii_spans(row, added)
                 if decoded is not None:
                     return prefix + decoded + suffix

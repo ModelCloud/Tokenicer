@@ -1082,6 +1082,7 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
             [1, 3],
             [0, 1] * 512 + [3],
             [0, 3],  # Incomplete UTF-8 before an ASCII marker.
+            [1, 3, 2],  # Non-ASCII last ID needs byte joining.
             [3],
             [1, 0, 2, 3],
         ):
@@ -1106,6 +1107,14 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
                 assert row == original
             with pytest.raises(OverflowError):
                 tokenizer.decode([-1, 3], skip_special_tokens=False)
+            patch.setattr(
+                tokenizer, "_decode_ascii_spans",
+                lambda *_: pytest.fail("scanned a model prefix for a penultimate marker"),
+            )
+            for row in ([1] * 512 + [3, 1], [0, 3, 0], [3, 1, 3, 1, 3]):
+                assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
+                    row, skip_special_tokens=False
+                )
 
     class Index:
         calls = 0
@@ -1122,6 +1131,10 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
     with pytest.raises(OverflowError, match="unsigned 32-bit"):
         tokenizer.decode([3, 1 << 32], skip_special_tokens=False)
 
+    missing = [1, 3, 0xFFFFFFFF]
+    assert tokenizer.decode(missing, skip_special_tokens=False) == reference.decode(
+        missing, skip_special_tokens=False
+    )
     ids = [0, 2, 0xFFFFFFFF, 3, 0]
     assert tokenizer.decode(ids, skip_special_tokens=False) == reference.decode(
         ids, skip_special_tokens=False

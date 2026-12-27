@@ -248,6 +248,8 @@ current messages, configuration, and keyword arguments.
   model ID spans to bytes and joins them with added pieces before UTF-8 decoding.
   The graph decodes compact spans separated by added ASCII markers
   independently because ASCII cannot complete a pending UTF-8 sequence.
+  If a marker precedes the final model ID, as in a chat turn ending with
+  a newline, the graph tries both spans before scanning the whole row.
   Other added pieces retain byte joining.
   On supported CPython builds, exact lists and tuples of compact integer IDs
   decode directly from the native table. With `skip_special_tokens=True`,

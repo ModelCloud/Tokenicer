@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Speed up saved ByteLevel decoding when a retained ASCII marker precedes the final model ID.
+
 - Speed up saved ByteLevel decoding across internal ASCII markers.
 
 - Speed up saved ByteLevel decoding with a retained ASCII marker at either or both ends.
