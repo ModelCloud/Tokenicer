@@ -1010,6 +1010,7 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
             patch.setattr(tokenizer, "decode_pieces", reject_interpreted_decode)
 
         for ids in (
+            [3, 0, 2, 3] * 64,
             [0, 2, 1, 3, 0],
             [3, 3],
             [0, 2],
