@@ -1123,11 +1123,6 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
             with pytest.raises(OverflowError):
                 tokenizer.decode([-1, 3], skip_special_tokens=False)
 
-            class GuardedRow(list):
-                def __iter__(self):
-                    yield from self[:2]
-                    pytest.fail("scanned the compact suffix in Python")
-
             class GuardedMarkers(dict):
                 def __contains__(self, number):
                     if number == 0:
@@ -1136,13 +1131,29 @@ def test_saved_bytelevel_bpe_decodes_added_tokens_without_interpreting_row(monke
 
             long_row = [1] * 127 + [0] + [1] * 390 + [3, 1, 1]
             assert tokenizer._decode_ascii_spans(
-                long_row, GuardedMarkers(tokenizer._native_added_pieces)
+                long_row.copy(), GuardedMarkers(tokenizer._native_added_pieces)
             ) == reference.decode(long_row, skip_special_tokens=False)
 
             row = [1, 3] + [0, 1] * 256
-            assert tokenizer._decode_ascii_spans(
-                GuardedRow(row), tokenizer._native_added_pieces
-            ) == reference.decode(row, skip_special_tokens=False)
+            repeated = [1, 3] * 200 + [1, 1]
+            original = repeated.copy()
+            assert tokenizer.decode(repeated, skip_special_tokens=False) == reference.decode(
+                original, skip_special_tokens=False
+            )
+            assert repeated == original
+            snapshot = row.copy()
+            compact = tokenizer._compact_decode
+
+            def check_snapshot(ids):
+                if len(ids) == 512:
+                    assert ids is snapshot
+                return compact(ids)
+
+            with monkeypatch.context() as probe:
+                probe.setattr(tokenizer, "_compact_decode", check_snapshot)
+                assert tokenizer._decode_ascii_spans(
+                    snapshot, GuardedMarkers(tokenizer._native_added_pieces)
+                ) == reference.decode(row, skip_special_tokens=False)
             assert tokenizer.decode(row, skip_special_tokens=False) == reference.decode(
                 row, skip_special_tokens=False
             )

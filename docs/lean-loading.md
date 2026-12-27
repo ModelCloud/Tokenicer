@@ -254,7 +254,8 @@ current messages, configuration, and keyword arguments.
   It discards the probe text and decodes the complete span at the marker
   boundary so a block split cannot break a UTF-8 character.
   At the first internal ASCII marker, the graph tries decoding the remaining
-  IDs together once. If another marker interrupts that span, scanning resumes.
+  IDs together once. For an early marker in a long row, it reuses the private
+  snapshot for this suffix and restores the prefix if scanning must resume.
   Other added pieces retain byte joining.
   On supported CPython builds, exact lists and tuples of compact integer IDs
   decode directly from the native table. With `skip_special_tokens=True`,
