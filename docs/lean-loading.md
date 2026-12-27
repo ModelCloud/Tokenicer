@@ -28,6 +28,8 @@ when the same processor emits no input with specials disabled.
 A saved `only_second` truncation strategy raises `ValueError` when a single
 input exceeds a positive content budget. With zero room for content, the
 encoder emits any configured boundary tokens before padding.
+When no row needs padding, the batch keeps the encoded rows and creates
+only the all-ones attention masks. Each row remains independently mutable.
 The padding ID comes from `pad_token_id`, the vocabulary entry named by
 `pad_token`, the saved graph's padding ID, or `config.json`'s
 `pad_token_id` in that order. The attention mask marks inserted
