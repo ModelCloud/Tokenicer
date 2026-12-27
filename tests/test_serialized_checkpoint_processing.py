@@ -563,3 +563,42 @@ def test_saved_empty_literal_replace_matches_bytelevel_pre_tokenizers(
     tokenizer = load(tmp_path)
     for text in ("", "a", "ab", "a b", "a\nb"):
         assert tokenizer.encode(text) == reference.encode(text).ids
+
+
+@pytest.mark.parametrize("defaults", [False, True])
+def test_identity_graph_ids_after_restore(defaults, monkeypatch):
+    from tokenicer.engines import _saved_graph
+    from tokenicer.local_asset import _load_serialized_graph
+
+    reference = Tokenizer(models.BPE({"a": 0, "b": 1}, []))
+    reference.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    reference.post_processor = processors.ByteLevel()
+    reference.decoder = decoders.ByteLevel()
+    reference.add_special_tokens(["<end>"])
+    reference.enable_truncation(3)
+    reference.enable_padding(length=5, pad_id=3)
+    graph = json.loads(reference.to_str())
+    tokenizer = _load_serialized_graph(graph, apply_batch_defaults=defaults)
+    if not defaults:
+        reference.no_truncation()
+        reference.no_padding()
+
+        def reject_row(*args, **kwargs):
+            pytest.fail("identity graph wrapped a content-only ID list")
+
+        monkeypatch.setattr(_saved_graph, "EncodingRow", reject_row)
+
+    for adapter in (tokenizer, pickle.loads(pickle.dumps(tokenizer))):
+        for text in ("", "ab", "ab<end>ba"):
+            for special in (False, True):
+                ids = adapter.encode(text, special_tokens=special)
+                assert ids == reference.encode(text, add_special_tokens=special).ids
+                for skip in (False, True):
+                    assert adapter.decode(
+                        ids, skip_special_tokens=skip
+                    ) == reference.decode(ids, skip_special_tokens=skip)
+                ids.clear()
+                assert (
+                    adapter.encode(text, special_tokens=special)
+                    == reference.encode(text, add_special_tokens=special).ids
+                )
