@@ -171,6 +171,8 @@ current messages, configuration, and keyword arguments.
   when ByteLevel uses its regular expression without adding a prefix space.
   When no raw added token can match and no normalized added tokens exist,
   a qualifying span goes directly from normalization to native encoding.
+  For delimited tokens with a common prefix and up to two exceptions,
+  the graph checks the prefix and exception literals even in short markup.
   With a complete byte alphabet and a shared raw marker initial, ASCII
   input can bypass normalization when the graph uses no normalizer or
   only NFC, NFD, NFKC or NFKD and the marker checks exclude a match.

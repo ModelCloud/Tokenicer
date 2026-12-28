@@ -740,15 +740,14 @@ class _AddedTokens:
             return True
         if not str.__contains__(text, initial):
             return False
-        return self.prefix_may_match(text)
+        return self.prefix_may_match(str.__str__(text))
 
     def prefix_may_match(self, text):
-        # Only scan longer subjects where skipping Python-level matches
-        # amortizes the extra substring searches.
-        if len(text) < 64 or not self.marker_prefixes:
+        prefixes = self.marker_prefixes
+        if not prefixes or prefixes[0] in text:
             return True
-        for prefix in self.marker_prefixes:
-            if str.__contains__(text, prefix):
+        for literal in prefixes[1:]:
+            if literal in text:
                 return True
         return False
 
