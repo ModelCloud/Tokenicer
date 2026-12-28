@@ -51,6 +51,20 @@ jobs:
           python -m pip install "setuptools==${{ matrix.version }}"
           python -m pip install --no-build-isolation .
 
+      - name: Compare the cached PyPcre wheel with a fresh local build
+        run: |
+          lscpu | sed -n '1,24p'
+          python -m pip show pypcre
+          set +e
+          python -I -X faulthandler -c "import pcre; print(pcre.__file__)"
+          echo "Cached PyPcre isolated import status: $?"
+          python -I -X faulthandler -c "from tokenicer.engines import _jit; print(_jit.kernels(_jit.EngineConfig()).__name__)"
+          echo "Cached PyPcre Tokenicer JIT import status: $?"
+          set -e
+          python -m pip install --no-cache-dir --no-deps --force-reinstall pypcre==0.9.2
+          python -I -X faulthandler -c "import pcre; print(pcre.__file__)"
+          python -I -X faulthandler -c "from tokenicer.engines import _jit; assert _jit.kernels(_jit.EngineConfig()).__name__ == 'tokenicer.engines._native_kernels'"
+
       - name: Check runtime requirements
         run: |
           python -I -c "from importlib.metadata import requires; reqs = requires('TokeNicer'); print(reqs); assert not [r for r in reqs if 'extra ==' not in r and not r.startswith('pypcre')], reqs"
