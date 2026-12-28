@@ -1171,6 +1171,13 @@ class SavedGraph:
             for number, piece in added_pieces.items()
             if self._native_decode and number not in model_pieces
         }
+        # Keep text references for ASCII boundaries so one lookup both
+        # qualifies a marker and supplies its decoded text.
+        self._ascii_markers = {
+            number: added_pieces[number]
+            for number, piece in self._native_added_pieces.items()
+            if type(piece) is bytes
+        }
         self.id_to_piece = model_pieces
         self.id_to_piece.update(added_pieces)
         self._bytelevel_decoder = None
@@ -1665,12 +1672,13 @@ class SavedGraph:
         added = self._native_added_pieces
         if added:
             row = ids.copy() if type(ids) is list else list(ids)
+            markers = self._ascii_markers
             prefix = suffix = ""
             if not row:
                 return ""
             last = row[-1]
-            if type(last) is int and type(added.get(last)) is bytes:
-                suffix = self.id_to_piece[last]
+            if type(last) is int and (marker := markers.get(last)) is not None:
+                suffix = marker
                 del row[-1]
                 if not row:
                     return suffix
@@ -1678,8 +1686,8 @@ class SavedGraph:
                 if decoded is not None:
                     return decoded + suffix
             first = row[0]
-            if type(first) is int and type(added.get(first)) is bytes:
-                prefix = self.id_to_piece[first]
+            if type(first) is int and (marker := markers.get(first)) is not None:
+                prefix = marker
                 row.pop(0)
                 if not row:
                     return prefix + suffix
@@ -1694,7 +1702,7 @@ class SavedGraph:
             if (
                 len(row) >= 2
                 and type(row[-2]) is int
-                and type(added.get(row[-2])) is bytes
+                and (ending := markers.get(row[-2])) is not None
             ):
                 last = row.pop()
                 marker = row.pop()
@@ -1703,12 +1711,12 @@ class SavedGraph:
                     if left is None:
                         left = self._decode_ascii_spans(row, added, chat_turn=True)
                     if left is not None:
-                        return "".join((prefix, left, self.id_to_piece[marker], "\n", suffix))
+                        return f"{prefix}{left}{ending}\n{suffix}"
                     return self._decode_remaining(ids, skip_special_tokens, unfiltered=True)
                 if left is not None:
                     right = self._compact_decode((last,))
                     if right is not None:
-                        return "".join((prefix, left, self.id_to_piece[marker], right, suffix))
+                        return f"{prefix}{left}{ending}{right}{suffix}"
                 row.extend((marker, last))
             elif prefix and last is self._newline_id:
                 decoded = self._compact_decode(row)

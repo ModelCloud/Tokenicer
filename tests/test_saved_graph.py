@@ -1852,6 +1852,18 @@ def test_bytelevel_marker_newline_uses_model_id(monkeypatch):
     graph = SavedGraph(json.loads(reference.to_str()), apply_batch_defaults=False)
     compact = graph._compact_decode
     if compact and graph._native_decode:
+        class GuardedPieces(dict):
+            def __getitem__(self, number):
+                assert number != 2, "ASCII boundary text should already be available"
+                return super().__getitem__(number)
+
+        with monkeypatch.context() as probe:
+            probe.setattr(graph, "id_to_piece", GuardedPieces(graph.id_to_piece))
+            for ids in ([2, 0], [0, 2], [2, 0, 0, 2], [2, 0, 2, 1]):
+                assert graph.decode(ids, skip_special_tokens=False) == reference.decode(
+                    ids, skip_special_tokens=False
+                )
+
         def reject_newline_probe(row):
             assert row != [0, 0, 2, 1]
             assert row != (1,) and row != [1]
