@@ -999,7 +999,8 @@ def test_direct_ascii_respects_normalizer_and_recompiled_markers(monkeypatch):
         pytest.skip("native scanning unavailable")
     with monkeypatch.context() as patch:
         patch.setattr(graph, "normalize", lambda _: pytest.fail("normalized ASCII"))
-        assert graph.encode("ABC").ids == reference.encode("ABC").ids
+        for text in ("ABC", "ABC<end>", "<end>ABC", "<end>", "<end><end>", "<end>ABC<end>"):
+            assert graph.encode(text).ids == reference.encode(text).ids
     for mixed in ("Cafe\u0301 世界", "🙂<end>é", "✈ <unknown> 中国"):
         assert graph.encode(mixed).ids == reference.encode(mixed).ids
     graph.register_special_tokens({"ABC": {"normalized": False}})
