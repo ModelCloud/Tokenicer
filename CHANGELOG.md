@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse ASCII marker text when decoding the interior of multi-turn chats.
+
 - Decode ASCII boundary markers with one lookup per marker.
 
 - Avoid a redundant compact decode for chat turns ending in a marker and newline.

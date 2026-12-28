@@ -269,6 +269,8 @@ current messages, configuration, and keyword arguments.
   A table of references to added ASCII token strings lets the graph check
   a boundary ID and retrieve its text in one lookup. It grows only with
   the number of added ASCII tokens outside the model vocabulary.
+  Interior spans reuse the same text after checking for added IDs.
+  A non-ASCII added token still triggers the full decoder.
   When removing the boundary markers leaves no model IDs, the graph
   returns the marker text directly.
   If a marker precedes the final model ID, as in a chat turn ending with

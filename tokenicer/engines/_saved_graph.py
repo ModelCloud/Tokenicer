@@ -1505,6 +1505,7 @@ class SavedGraph:
     def _decode_ascii_spans(self, row, added, *, chat_turn=False):
         # Only ASCII boundaries let us decode each model span independently.
         compact = self._compact_decode
+        markers = self._ascii_markers
         parts = []
         start = 0
         probe_tail = True
@@ -1527,7 +1528,7 @@ class SavedGraph:
                     return None
                 if number not in added:
                     continue
-                if type(added[number]) is not bytes:
+                if (marker := markers.get(number)) is None:
                     return None
                 if start < offset:
                     if start and offset == start + 1 and row[start] == self._newline_id:
@@ -1544,7 +1545,7 @@ class SavedGraph:
                     if span is None:
                         return None
                     parts.append(span)
-                parts.append(self.id_to_piece[number])
+                parts.append(marker)
                 # Probe only once so repeated markers cannot cause quadratic copying.
                 if probe_tail and offset + 1 < len(row):
                     # Defer the one tail probe past a marker-newline-marker boundary.
