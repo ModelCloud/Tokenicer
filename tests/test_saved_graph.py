@@ -999,6 +999,22 @@ def test_direct_ascii_respects_normalizer_and_recompiled_markers(monkeypatch):
         pytest.skip("native scanning unavailable")
     with monkeypatch.context() as patch:
         normalize = graph.normalize
+        initial = graph._native_marker_initial
+        reads = []
+        patch.setattr(
+            SavedGraph, "_native_marker_initial",
+            property(lambda self: reads.append(self) or initial), raising=False,
+        )
+        turn = "<end>ABC<end>\n"
+        assert graph.encode(turn).ids == reference.encode(turn).ids
+        assert reads == [graph]
+
+        class CustomText(str):
+            def __contains__(self, value):
+                return False
+
+        assert graph.encode(CustomText(turn)).ids == reference.encode(turn).ids
+        assert reads == [graph]
         patch.setattr(graph, "normalize", lambda _: pytest.fail("normalized ASCII"))
         for text in (
             "ABC", "ABC<end>", "<end>ABC", "<end>", "<end><end>", "<end>ABC<end>",
