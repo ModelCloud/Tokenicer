@@ -65,6 +65,23 @@ jobs:
           python -I -X faulthandler -c "import pcre; print(pcre.__file__)"
           python -I -X faulthandler -c "from tokenicer.engines import _jit; assert _jit.kernels(_jit.EngineConfig()).__name__ == 'tokenicer.engines._native_kernels'"
 
+      - name: Compare the cached wheel on a constrained x86 CPU
+        run: |
+          if ! command -v qemu-x86_64 >/dev/null; then
+            sudo apt-get -q update
+            sudo apt-get -qy install qemu-user
+          fi
+          python -m pip install --no-deps --force-reinstall pypcre==0.9.2
+          extension=$(python -I -c 'import importlib.util; print(importlib.util.find_spec("pcre_ext_c").origin)')
+          objdump -d -M intel "$extension" | awk '/zmm[0-9]/ { any=1; if (++n <= 12) print } END { print "Cached wheel includes AVX512 register instructions:", any+0 }'
+          set +e
+          qemu-x86_64 -cpu Haswell "$(command -v python)" -I -X faulthandler -c 'import pcre; print(pcre.__file__)'
+          echo "Cached PyPcre on Haswell status: $?"
+          set -e
+          PYPCRE_DISABLE_NATIVE_FLAGS=1 python -m pip install --no-cache-dir --no-deps --force-reinstall pypcre==0.9.2
+          qemu-x86_64 -cpu Haswell "$(command -v python)" -I -X faulthandler -c 'import pcre; print(pcre.__file__)'
+          python -I -X faulthandler -c "from tokenicer.engines import _jit; assert _jit.kernels(_jit.EngineConfig()).__name__ == 'tokenicer.engines._native_kernels'"
+
       - name: Check runtime requirements
         run: |
           python -I -c "from importlib.metadata import requires; reqs = requires('TokeNicer'); print(reqs); assert not [r for r in reqs if 'extra ==' not in r and not r.startswith('pypcre')], reqs"
