@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce splitting overhead for delimited markers with fixed boundaries.
+
 - Speed up short ASCII input containing raw chat markers.
 
 ## 0.1.19
