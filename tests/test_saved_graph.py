@@ -1047,6 +1047,8 @@ def test_direct_ascii_respects_normalizer_and_recompiled_markers(monkeypatch):
         turn = "<end>ABC<end>\n"
         assert graph.encode(turn).ids == reference.encode(turn).ids
         patch.setattr(graph, "normalize", normalize)
+        for text in ("<end>Cafe\u0301 世界<end>", "世界<end>", "<end>🙂"):
+            assert graph.encode(text).ids == reference.encode(text).ids
         turn = "<end>Cafe\u0301 世界<end>\n"
         assert graph.encode(turn).ids == reference.encode(turn).ids
     with monkeypatch.context() as patch:

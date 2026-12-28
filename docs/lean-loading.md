@@ -179,8 +179,9 @@ current messages, configuration, and keyword arguments.
   the graph checks the prefix and exception literals even in short markup.
   The encoder checks the shared initial and exact string type once per
   request and reuses that decision after raw marker splitting.
-  Eligible ASCII inputs with up to three spans
-  use native encoding directly for each text span. With dropout disabled,
+  Eligible ASCII inputs with up to three spans use native encoding directly
+  for each text span. A single text body with a leading marker, trailing
+  marker or both can also use this path for Unicode. With dropout disabled,
   a marker, text body, marker and standalone newline can reuse the newline
   IDs encoded once at graph compilation. A Unicode body is normalized and
   checked for native support first. On a miss, the fallback reuses that
@@ -188,8 +189,7 @@ current messages, configuration, and keyword arguments.
   that graph and is rebuilt when markers change. For these framed turns
   and short ASCII sequences, the encoder can insert a single leading ID
   into the private native result and append trailing IDs in place.
-  Other longer inputs use
-  the request-local repeated-span cache.
+  Other longer inputs use the request-local repeated-span cache.
   With a complete byte alphabet and a shared raw marker initial, ASCII
   input can bypass normalization when the graph uses no normalizer or
   only NFC, NFD, NFKC or NFKD and the marker checks exclude a match.

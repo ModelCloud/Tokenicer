@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Encode a single eligible Unicode body directly with leading or trailing markers.
+
 - Reuse native token lists when adding markers around short span sequences.
 
 - Reuse the raw marker eligibility check throughout each encode call.
