@@ -1018,7 +1018,7 @@ def test_direct_ascii_respects_normalizer_and_recompiled_markers(monkeypatch):
         patch.setattr(graph, "normalize", lambda _: pytest.fail("normalized ASCII"))
         for text in (
             "ABC", "ABC<end>", "<end>ABC", "<end>", "<end><end>", "<end>ABC<end>",
-            "ABC<end><end>\n", "<end><end><end>\n", "<end>ABC<end>\n\n",
+            "A<end>ABC", "<end><end>ABC", "ABC<end><end>\n", "<end><end><end>\n", "<end>ABC<end>\n\n",
             "ABC<end>" * 8, "ABC<end>DEF<end>" * 16,
         ):
             assert graph.encode(text).ids == reference.encode(text).ids
@@ -1032,9 +1032,17 @@ def test_direct_ascii_respects_normalizer_and_recompiled_markers(monkeypatch):
         class GuardedEncoder:
             def encode_ordinary(self, text):
                 assert text != "\n"
-                return native.encode_ordinary(text)
+                self.result = native.encode_ordinary(text)
+                return self.result
 
-        patch.setattr(graph, "_native_bpe", GuardedEncoder())
+        encoder = GuardedEncoder()
+        patch.setattr(graph, "_native_bpe", encoder)
+        for text in ("ABC<end>", "<end>ABC", "<end>ABC<end>", "<end>ABC<end>\n"):
+            ids = graph._content(text)
+            assert ids == reference.encode(text).ids
+            assert ids is encoder.result
+            ids.clear()
+            assert graph._content(text) == reference.encode(text).ids
         patch.setattr(graph, "cache_pieces", UnexpectedCache())
         turn = "<end>ABC<end>\n"
         assert graph.encode(turn).ids == reference.encode(turn).ids
