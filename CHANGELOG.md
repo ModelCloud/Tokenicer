@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.20
 
 - Reduce splitting overhead for delimited markers with fixed boundaries.
 
