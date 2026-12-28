@@ -96,6 +96,8 @@ use the Transformers tokenizer call conventions. It owns tokenizer selection,
 initialization, encode/decode, and chat templating. An integrating package can
 register its checkpoint asset policy with
 `tokenicer.compat.host.bind_asset_services`. The default resolves local assets.
+The Parakeet CTC provider preserves the serialized normalizer and decoder so
+checkpoints such as OmniASR produce the published grouped transcripts.
 
 Install `tokenicer[compat]` to use this layer. It uses Hugging Face Hub,
 Hugging Face Tokenizers, NumPy, packaging, and PyTorch. Checkpoints that use
