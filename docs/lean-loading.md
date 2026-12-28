@@ -180,7 +180,9 @@ current messages, configuration, and keyword arguments.
   After raw marker splitting, eligible ASCII inputs with up to three spans
   use native encoding directly for each text span. With dropout disabled,
   a marker, text body, marker and standalone newline can reuse the newline
-  IDs encoded once at graph compilation. The immutable tuple belongs to
+  IDs encoded once at graph compilation. A Unicode body is normalized and
+  checked for native support first. On a miss, the fallback reuses that
+  normalized body for one span only. The immutable newline tuple belongs to
   that graph and is rebuilt when markers change. Other longer inputs use
   the request-local repeated-span cache.
   With a complete byte alphabet and a shared raw marker initial, ASCII

@@ -1353,8 +1353,8 @@ class SavedGraph:
         if raw_candidate:
             spans = self.raw_tokens.split_candidates(text, ids_only=True)
             # The same ASCII qualification holds after splitting raw markers.
-            if ascii_text and self._native_marker_initial and type(text) is str:
-                if len(spans) <= 3:
+            if self._native_marker_initial and type(text) is str:
+                if ascii_text and len(spans) <= 3:
                     ids = []
                     for raw, raw_id, _ in spans:
                         if raw_id is None:
@@ -1368,11 +1368,16 @@ class SavedGraph:
                     and spans[0][1] is not None and spans[1][1] is None
                     and spans[2][1] is not None and self._newline_ids is not None
                 ):
-                    ids = [spans[0][1]]
-                    ids.extend(self._native_bpe.encode_ordinary(spans[1][0]))
-                    ids.append(spans[2][1])
-                    ids.extend(self._newline_ids)
-                    return ids
+                    body = spans[1][0]
+                    if not ascii_text:
+                        body = self.normalize(body)
+                    if ascii_text or self._can_encode_native_span(body):
+                        ids = [spans[0][1]]
+                        ids.extend(self._native_bpe.encode_ordinary(body))
+                        ids.append(spans[2][1])
+                        ids.extend(self._newline_ids)
+                        return ids
+                    normalized = body
         else:
             # A single native span needs neither split lists nor an ID copy.
             if self._native_scan and not self.normalized_tokens.trie.root:
@@ -1407,7 +1412,7 @@ class SavedGraph:
                 ids.append(raw_id)
                 first = False
                 continue
-            # Reuse the single normalized span when native qualification failed.
+            # Reuse the first normalized text span after a failed native check.
             if direct_ascii:
                 content = raw
             else:
@@ -1465,6 +1470,7 @@ class SavedGraph:
                                 cache[piece] = encoded
                         ids.extend(encoded)
                 first = False
+            normalized = None
         return ids
 
     def post_process(self, row, *, add_special_tokens=True):

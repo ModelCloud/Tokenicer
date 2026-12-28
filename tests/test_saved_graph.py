@@ -998,6 +998,7 @@ def test_direct_ascii_respects_normalizer_and_recompiled_markers(monkeypatch):
     if not graph._native_scan:
         pytest.skip("native scanning unavailable")
     with monkeypatch.context() as patch:
+        normalize = graph.normalize
         patch.setattr(graph, "normalize", lambda _: pytest.fail("normalized ASCII"))
         for text in (
             "ABC", "ABC<end>", "<end>ABC", "<end>", "<end><end>", "<end>ABC<end>",
@@ -1021,6 +1022,15 @@ def test_direct_ascii_respects_normalizer_and_recompiled_markers(monkeypatch):
         patch.setattr(graph, "cache_pieces", UnexpectedCache())
         turn = "<end>ABC<end>\n"
         assert graph.encode(turn).ids == reference.encode(turn).ids
+        patch.setattr(graph, "normalize", normalize)
+        turn = "<end>Cafe\u0301 世界<end>\n"
+        assert graph.encode(turn).ids == reference.encode(turn).ids
+    with monkeypatch.context() as patch:
+        calls = []
+        patch.setattr(graph, "normalize", lambda text: calls.append(text) or normalize(text))
+        patch.setattr(graph, "_can_encode_native_span", lambda text: text.isascii())
+        assert graph.encode(turn).ids == reference.encode(turn).ids
+        assert calls == ["Cafe\u0301 世界", "\n"]
     for mixed in ("Cafe\u0301 世界", "🙂<end>é", "✈ <unknown> 中国"):
         assert graph.encode(mixed).ids == reference.encode(mixed).ids
     graph.register_special_tokens({"ABC": {"normalized": False}})

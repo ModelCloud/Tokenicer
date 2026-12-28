@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Encode eligible Unicode chat turns directly after normalizing the message body.
+
 - Reuse the standalone newline encoding for single ASCII chat turns.
 
 - Resolve fixed-boundary marker IDs at load time and reuse matched text during splitting.
