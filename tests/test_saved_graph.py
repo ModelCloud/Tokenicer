@@ -1866,3 +1866,13 @@ def test_bytelevel_marker_newline_uses_model_id(monkeypatch):
         assert graph.decode(row, skip_special_tokens=False) == reference.decode(
             row, skip_special_tokens=False
         )
+
+
+def test_short_markup_rejects_missing_marker_prefixes():
+    from tokenicer.engines._saved_graph import _AddedTokens
+
+    entries = [{"id": i, "content": s} for i, s in enumerate(("<|a|>", "<|b|>", "<x>"))]
+    tokens = _AddedTokens(entries, str)
+    assert not tokens.may_match("<p>界</p>")
+    assert tokens.may_match("<|a|>")
+    assert tokens.may_match("<x>")

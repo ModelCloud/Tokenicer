@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip added-token splitting for short markup without a matching marker prefix.
+
 - Skip redundant boundary processing for single inputs without configured boundaries.
 
 ## 0.1.18
