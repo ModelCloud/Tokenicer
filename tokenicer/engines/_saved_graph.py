@@ -717,6 +717,8 @@ class _AddedTokens:
                 len(piece) <= 128 and piece.endswith(end) and end not in piece[:-1]
                 for piece in literals
             ):
+                if not self.adjust_boundaries:
+                    literals = {piece: entry["id"] for piece, entry in literals.items()}
                 self.delimited = end, max(map(len, literals)), literals
                 # A common two-character prefix plus a few literal exceptions
                 # can rule out whole stretches of markup after the first miss.
@@ -782,23 +784,28 @@ class _AddedTokens:
             end, limit, literals = self.delimited
             initial = self.shared_initial
             search = 0
-            # A literal match fixes both boundaries. Emit IDs without the
+            # A literal match fixes both boundaries. Skip the
             # general whitespace, word-boundary and trie dispatch below.
-            if ids_only and not self.adjust_boundaries:
+            if not self.adjust_boundaries:
+                size = len(text)
                 while True:
                     left = text.find(initial, search)
                     if left < 0:
-                        if cursor < len(text):
+                        if cursor < size:
                             output.append((text[cursor:], None, cursor))
                         return output
                     right = text.find(end, left, left + limit) + 1
-                    if not right or (entry := literals.get(text[left:right])) is None:
+                    if not right:
+                        search = left + 1
+                        continue
+                    piece = text[left:right]
+                    if (number := literals.get(piece)) is None:
                         search = left + 1
                         continue
                     if left > cursor:
                         output.append((text[cursor:left], None, cursor))
-                    output.append((None, entry["id"], left))
-                    if right == len(text):
+                    output.append((None if ids_only else piece, number, left))
+                    if right == size:
                         return output
                     search = cursor = right
             matches = None

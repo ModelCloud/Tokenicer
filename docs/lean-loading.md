@@ -171,7 +171,9 @@ current messages, configuration, and keyword arguments.
   when ByteLevel uses its regular expression without adding a prefix space.
   When no raw added token can match and no normalized added tokens exist,
   a qualifying span goes directly from normalization to native encoding.
-  Delimited markers without whitespace or word-boundary rules emit IDs and
+  Delimited markers without whitespace or word-boundary rules store IDs
+  directly in the literal table. Splitting reuses each matched substring
+  when text is requested. The ID-only path emits IDs and
   offsets directly during encoding.
   For delimited tokens with a common prefix and up to two exceptions,
   the graph checks the prefix and exception literals even in short markup.

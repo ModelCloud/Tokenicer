@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Resolve fixed-boundary marker IDs at load time and reuse matched text during splitting.
+
 - Skip span cache setup for short ASCII chat turns ending in a newline.
 
 - Reuse ASCII marker text when decoding the interior of multi-turn chats.
