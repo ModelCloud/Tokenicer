@@ -1877,3 +1877,16 @@ def test_short_markup_rejects_missing_marker_prefixes():
     assert not tokens.may_match("<p>界</p>")
     assert tokens.may_match("<|a|>")
     assert tokens.may_match("<x>")
+
+
+def test_delimited_id_spans_preserve_misses_and_offsets():
+    from tokenicer.engines._saved_graph import _AddedTokens
+
+    entries = [{"id": 0, "content": "<a>"}, {"id": 1, "content": "<界>"}]
+    fast = _AddedTokens(entries, str)
+    slow = _AddedTokens(entries, str)
+    slow.delimited = None
+    for text in ("", "<", "<<a>", "<a><界>", "<a> <bad>界<界>!", "<a>" * 256):
+        assert fast.split_candidates(text, ids_only=True) == slow.split_candidates(
+            text, ids_only=True
+        )
