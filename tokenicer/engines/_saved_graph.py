@@ -1273,6 +1273,11 @@ class SavedGraph:
             in (None, "NFC", "NFD", "NFKC", "NFKD")
         ):
             self._native_marker_initial = self.raw_tokens.shared_initial
+        # Cache only the standalone separator, never a substring of a BPE span.
+        self._newline_ids = (
+            tuple(self._native_bpe.encode_ordinary("\n"))
+            if self._native_marker_initial and self.cache_pieces else None
+        )
 
     def register_special_tokens(self, entries):
         for piece, entry in entries.items():
@@ -1348,18 +1353,26 @@ class SavedGraph:
         if raw_candidate:
             spans = self.raw_tokens.split_candidates(text, ids_only=True)
             # The same ASCII qualification holds after splitting raw markers.
-            if (
-                ascii_text and self._native_marker_initial
-                and type(text) is str
-                and (len(spans) <= 3 or (len(spans) == 4 and spans[-1][0] == "\n"))
-            ):
-                ids = []
-                for raw, raw_id, _ in spans:
-                    if raw_id is None:
-                        ids.extend(self._native_bpe.encode_ordinary(raw))
-                    else:
-                        ids.append(raw_id)
-                return ids
+            if ascii_text and self._native_marker_initial and type(text) is str:
+                if len(spans) <= 3:
+                    ids = []
+                    for raw, raw_id, _ in spans:
+                        if raw_id is None:
+                            ids.extend(self._native_bpe.encode_ordinary(raw))
+                        else:
+                            ids.append(raw_id)
+                    return ids
+                # A framed chat turn has one body and a standalone newline.
+                if (
+                    len(spans) == 4 and spans[3][0] == "\n"
+                    and spans[0][1] is not None and spans[1][1] is None
+                    and spans[2][1] is not None and self._newline_ids is not None
+                ):
+                    ids = [spans[0][1]]
+                    ids.extend(self._native_bpe.encode_ordinary(spans[1][0]))
+                    ids.append(spans[2][1])
+                    ids.extend(self._newline_ids)
+                    return ids
         else:
             # A single native span needs neither split lists nor an ID copy.
             if self._native_scan and not self.normalized_tokens.trie.root:
