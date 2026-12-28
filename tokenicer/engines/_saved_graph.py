@@ -1666,20 +1666,29 @@ class SavedGraph:
         if added:
             row = ids.copy() if type(ids) is list else list(ids)
             prefix = suffix = ""
-            if row and type(row[-1]) is int and type(added.get(row[-1])) is bytes:
-                suffix = self.id_to_piece[row.pop()]
+            if not row:
+                return ""
+            last = row[-1]
+            if type(last) is int and type(added.get(last)) is bytes:
+                suffix = self.id_to_piece[last]
+                del row[-1]
                 if not row:
                     return suffix
                 decoded = self._compact_decode(row)
                 if decoded is not None:
                     return decoded + suffix
-            if row and type(row[0]) is int and type(added.get(row[0])) is bytes:
-                prefix = self.id_to_piece[row.pop(0)]
+            first = row[0]
+            if type(first) is int and type(added.get(first)) is bytes:
+                prefix = self.id_to_piece[first]
+                row.pop(0)
                 if not row:
                     return prefix + suffix
-                decoded = self._compact_decode(row)
-                if decoded is not None:
-                    return prefix + decoded + suffix
+                # Shared newline IDs hint at a chat ending. Equal but distinct
+                # integers take the ordinary retry before the boundary check.
+                if last is not self._newline_id:
+                    decoded = self._compact_decode(row)
+                    if decoded is not None:
+                        return prefix + decoded + suffix
             # Chat turns often end in a marker followed by one newline ID.
             # Check that boundary before scanning the entire model prefix.
             if (
@@ -1701,6 +1710,10 @@ class SavedGraph:
                     if right is not None:
                         return "".join((prefix, left, self.id_to_piece[marker], right, suffix))
                 row.extend((marker, last))
+            elif prefix and last is self._newline_id:
+                decoded = self._compact_decode(row)
+                if decoded is not None:
+                    return prefix + decoded + suffix
             decoded = self._decode_ascii_spans(row, added)
             if decoded is not None:
                 return prefix + decoded + suffix
