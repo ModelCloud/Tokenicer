@@ -31,7 +31,8 @@ class GemmaTokenizer(SavedGraphEncodeMixin, _GemmaTokenizer):
 
 
 class ParakeetTokenizer(SavedGraphEncodeMixin, _ParakeetTokenizer):
-    __init__ = _ParakeetTokenizer.__init__
+    # Inherit the constructor so the loader keeps the serialized tokenizer graph.
+    pass
 
 
 class RobertaTokenizer(SavedGraphEncodeMixin, _RobertaTokenizer):

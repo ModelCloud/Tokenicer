@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import os
 import subprocess
 import sys
@@ -65,3 +66,45 @@ assert reloaded.decode(ids, skip_special_tokens=True) == text
         capture_output=True,
         text=True,
     )
+
+
+def test_owned_parakeet_preserves_saved_unigram_graph(tmp_path):
+    tokenizers = pytest.importorskip("tokenizers")
+    pytest.importorskip("torch")
+    pytest.importorskip("huggingface_hub")
+    from tokenicer.compat.models.owned_serialized_providers import ParakeetTokenizer
+
+    special = ["<s>", "<pad>", "</s>", "<unk>"]
+    graph = tokenizers.Tokenizer(
+        tokenizers.models.Unigram(
+            [(piece, 0.0) for piece in [*special, "a", "b", " "]],
+            unk_id=3,
+        )
+    )
+    graph.normalizer = tokenizers.normalizers.Lowercase()
+    graph.decoder = tokenizers.decoders.Fuse()
+    graph.add_special_tokens(special)
+    graph.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "tokenizer_class": "ParakeetTokenizer",
+                "bos_token": "<s>",
+                "pad_token": "<pad>",
+                "eos_token": "</s>",
+                "unk_token": "<unk>",
+            }
+        )
+    )
+
+    tokenizer = ParakeetTokenizer.load(tmp_path, local_files_only=True)
+    assert tokenizer.encode("A b", add_special_tokens=False) == graph.encode("A b").ids
+    frame_ids = [0, 4, 4, 0, 4, 5, 5, 1]
+    assert (
+        tokenizer.decode(frame_ids, skip_special_tokens=True)
+        == graph.decode([0, 4, 0, 4, 5, 1])
+        == "aab"
+    )
+    tokenizer.save(tmp_path / "export")
+    reloaded = ParakeetTokenizer.load(tmp_path / "export", local_files_only=True)
+    assert reloaded.batch_decode([frame_ids], skip_special_tokens=True) == ["aab"]
