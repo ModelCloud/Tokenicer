@@ -1914,3 +1914,20 @@ def test_delimited_id_spans_preserve_misses_and_offsets():
         assert fast.split_candidates(text, ids_only=True) == slow.split_candidates(
             text, ids_only=True
         )
+
+
+def test_fixed_markers_resolve_ids_at_compile_time():
+    from tokenicer.engines._saved_graph import _AddedTokens
+
+    class Entry(dict):
+        compiled = False
+
+        def __getitem__(self, key):
+            assert not self.compiled
+            return super().__getitem__(key)
+
+    entry = Entry(id=0, content="<a>")
+    tokens = _AddedTokens([entry], str)
+    entry.compiled = True
+    assert tokens.split("<a>!") == [("<a>", 0, 0), ("!", None, 3)]
+    assert tokens.split_candidates("<a>!", ids_only=True) == [(None, 0, 0), ("!", None, 3)]
