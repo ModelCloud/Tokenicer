@@ -1314,6 +1314,19 @@ class SavedGraph:
             raw_candidate = self.raw_tokens.may_match(text)
         if raw_candidate:
             spans = self.raw_tokens.split_candidates(text, ids_only=True)
+            # The same ASCII qualification holds after splitting raw markers.
+            # Longer inputs still benefit from the repeated-span cache below.
+            if (
+                ascii_text and self._native_marker_initial
+                and type(text) is str and len(spans) <= 3
+            ):
+                ids = []
+                for raw, raw_id, _ in spans:
+                    if raw_id is None:
+                        ids.extend(self._native_bpe.encode_ordinary(raw))
+                    else:
+                        ids.append(raw_id)
+                return ids
         else:
             # A single native span needs neither split lists nor an ID copy.
             if self._native_scan and not self.normalized_tokens.trie.root:

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Speed up short ASCII input containing raw chat markers.
+
 ## 0.1.19
 
 - Preserve the saved normalization and decoder stages when loading Parakeet CTC tokenizer graphs for OmniASR.
