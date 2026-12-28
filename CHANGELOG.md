@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.20
 
 - Speed up short ASCII input containing raw chat markers.
 
