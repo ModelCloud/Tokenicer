@@ -1859,7 +1859,7 @@ def test_bytelevel_marker_newline_uses_model_id(monkeypatch):
 
         with monkeypatch.context() as probe:
             probe.setattr(graph, "id_to_piece", GuardedPieces(graph.id_to_piece))
-            for ids in ([2, 0], [0, 2], [2, 0, 0, 2], [2, 0, 2, 1]):
+            for ids in ([2, 0], [0, 2], [2, 0, 0, 2], [2, 0, 2, 1], [2, 0, 2, 1] * 3):
                 assert graph.decode(ids, skip_special_tokens=False) == reference.decode(
                     ids, skip_special_tokens=False
                 )
