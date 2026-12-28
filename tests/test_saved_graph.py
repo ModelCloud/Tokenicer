@@ -1004,6 +1004,14 @@ def test_direct_ascii_respects_normalizer_and_recompiled_markers(monkeypatch):
             "ABC<end>" * 8, "ABC<end>DEF<end>" * 16,
         ):
             assert graph.encode(text).ids == reference.encode(text).ids
+
+        class UnexpectedCache:
+            def __bool__(self):
+                raise AssertionError("set up span caching for a single chat turn")
+
+        patch.setattr(graph, "cache_pieces", UnexpectedCache())
+        turn = "<end>ABC<end>\n"
+        assert graph.encode(turn).ids == reference.encode(turn).ids
     for mixed in ("Cafe\u0301 世界", "🙂<end>é", "✈ <unknown> 中国"):
         assert graph.encode(mixed).ids == reference.encode(mixed).ids
     graph.register_special_tokens({"ABC": {"normalized": False}})

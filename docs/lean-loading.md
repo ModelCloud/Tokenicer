@@ -176,7 +176,8 @@ current messages, configuration, and keyword arguments.
   For delimited tokens with a common prefix and up to two exceptions,
   the graph checks the prefix and exception literals even in short markup.
   After raw marker splitting, eligible ASCII inputs with up to three spans
-  use native encoding directly for each text span. Longer ASCII inputs reuse the same qualification
+  use native encoding directly for each text span. This also applies to four
+  spans when the last is a single newline. Longer ASCII inputs reuse the same qualification
   for all spans and retain the repeated-span cache.
   With a complete byte alphabet and a shared raw marker initial, ASCII
   input can bypass normalization when the graph uses no normalizer or
