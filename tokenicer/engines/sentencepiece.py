@@ -4,8 +4,8 @@
 
 This is a small port of the encoding/decoding paths of google/sentencepiece
 (Apache-2.0).  It reads the checkpoint's ``tokenizer.model`` protobuf directly,
-applies the precompiled normalization charsmap, and runs the same BPE or
-unigram Viterbi segmentation as the C++ implementation.  It intentionally
+applies the precompiled normalization charsmap, and segments BPE, unigram or
+character models like the C++ implementation. It intentionally
 implements only the API surface the ports use, so callers get exact token ids
 without installing the ``sentencepiece`` wheel.
 """
@@ -129,10 +129,12 @@ class SentencePieceProcessor:
             else None
         )
         model_type = trainer.model_type
-        if model_type == 2:
+        if model_type == TrainerSpec.BPE:
             encoder = impl._BPEEncoder(vocab)
-        elif model_type == 1:
+        elif model_type == TrainerSpec.UNIGRAM:
             encoder = impl._UnigramEncoder(vocab)
+        elif model_type == TrainerSpec.CHAR:
+            encoder = impl._CharEncoder(vocab)
         else:
             raise RuntimeError(f"unsupported SentencePiece model type {model_type}")
 

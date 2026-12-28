@@ -40,6 +40,7 @@ enum {
     TC_SP_MODEL_UNIGRAM = 1,
     TC_SP_MODEL_BPE = 2,
     TC_SP_MODEL_SAVED_UNIGRAM = 3,
+    TC_SP_MODEL_CHAR = 4,
 };
 
 /* Normalizer flags (NormalizerSpec plus the trainer's suffix flag). */

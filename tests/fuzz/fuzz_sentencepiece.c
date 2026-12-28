@@ -189,7 +189,8 @@ int tokenicer_fuzz_sp_one(const uint8_t *data, size_t size) {
     spec.piece_count = SP_COUNT;
     spec.piece_types = sp_types;
     spec.piece_scores = scores;
-    spec.model_type = (mode & 1) ? TOKENICER_SP_BPE : TOKENICER_SP_UNIGRAM;
+    const int32_t model_types[] = {TOKENICER_SP_UNIGRAM, TOKENICER_SP_BPE, TOKENICER_SP_CHAR};
+    spec.model_type = model_types[mode % 3];
     spec.unk_id = 0;
     spec.flags = (mode & 2) ? TOKENICER_SP_BYTE_FALLBACK : 0;
     spec.unk_surface = (const uint8_t *)" \xe2\x81\x87 ";

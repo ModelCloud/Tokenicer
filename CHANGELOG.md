@@ -2,8 +2,8 @@
 
 ## Unreleased
 
+- Support SentencePiece character models, including the original SpeechT5 tokenizer. The C ABI advances to version 16 and accepts `TOKENICER_SP_CHAR`.
 - Skip added-token splitting for short markup without a matching marker prefix.
-
 - Skip redundant boundary processing for single inputs without configured boundaries.
 
 ## 0.1.18

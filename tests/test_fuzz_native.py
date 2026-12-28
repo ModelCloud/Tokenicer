@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import random
 
-import pcre
 import pytest
 
 from tokenicer.engines import Encoding, EngineConfig, RuntimeConfig

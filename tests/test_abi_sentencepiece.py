@@ -519,6 +519,29 @@ def test_abi_sentencepiece_release_model(probe):
             assert probe.decode(handle, array("I", ids).tobytes()) == (0, python_sp.decode(ids).encode())
 
 
+def test_abi_sentencepiece_character_model(probe):
+    proto = ModelProto()
+    proto.trainer_spec.model_type = 4
+    proto.pieces.add(piece="<unk>", type=UNKNOWN)
+    proto.pieces.add(piece="▁", type=NORMAL)
+    proto.pieces.add(piece="a", type=NORMAL)
+    proto.pieces.add(piece="aa", type=NORMAL)
+    proto.pieces.add(piece="é", type=NORMAL)
+    proto.pieces.add(piece="<u>", type=USER_DEFINED)
+    proto.pieces.add(piece="<u>v", type=USER_DEFINED)
+    raw = proto.SerializeToString()
+    handle = probe.create(tokenicer.abi(), *_spec(raw))
+    # CHAR reads a scalar or the longest user-defined symbol. It does not merge aa.
+    text = "aaé<u>v🦔🦃<u>".encode()
+    ids = [1, 2, 2, 4, 6, 0, 5]
+    assert probe.encode(handle, text) == (0, ids)
+    sp = SentencePieceProcessor(model_proto=raw)
+    assert probe.decode(handle, array("I", ids).tobytes()) == (
+        0,
+        sp.decode(ids).encode(),
+    )
+
+
 def test_abi_sentencepiece_reports_errors(probe):
     proto = ModelProto()
     proto.trainer_spec.model_type = 2

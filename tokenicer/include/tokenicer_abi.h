@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define TOKENICER_ABI_VERSION 15
+#define TOKENICER_ABI_VERSION 16
 #define TOKENICER_UNICODE_GUARD_BYTES (0x110000u / 8u)
 #define TOKENICER_ABI_CAPSULE "tokenicer._abi"
 
@@ -97,6 +97,7 @@ typedef struct tokenicer_saved_unigram tokenicer_saved_unigram;
 /* tokenicer_sentencepiece_spec.model_type (TrainerSpec.model_type). */
 #define TOKENICER_SP_UNIGRAM 1
 #define TOKENICER_SP_BPE 2
+#define TOKENICER_SP_CHAR 4
 
 /* tokenicer_sentencepiece_spec.flags (TrainerSpec). */
 #define TOKENICER_SP_BYTE_FALLBACK (1u << 0)
