@@ -1334,7 +1334,6 @@ class SavedGraph:
         if raw_candidate:
             spans = self.raw_tokens.split_candidates(text, ids_only=True)
             # The same ASCII qualification holds after splitting raw markers.
-            # Longer inputs still benefit from the repeated-span cache below.
             if (
                 ascii_text and self._native_marker_initial
                 and type(text) is str and len(spans) <= 3
@@ -1361,6 +1360,9 @@ class SavedGraph:
         # or token lists after the request completes.
         cache = {} if self.cache_pieces else None
         native_spans = self._native_scan and not self.normalized_tokens.trie.root
+        # Raw marker splitting preserves ASCII. Qualify once for every span
+        # while retaining the request-local cache on longer inputs.
+        direct_ascii = ascii_text and self._native_marker_initial and type(text) is str
         previous = previous_ids = None
         # Reuse alternating chat fragments only when the first few spans
         # contain a repeat. Avoid hashing the whole row for distinct messages.
@@ -1378,7 +1380,10 @@ class SavedGraph:
                 first = False
                 continue
             # Reuse the single normalized span when native qualification failed.
-            content = normalized if normalized is not None else self.normalize(raw)
+            if direct_ascii:
+                content = raw
+            else:
+                content = normalized if normalized is not None else self.normalize(raw)
             if native_spans and content:
                 # Raw markers often separate repeated chat fragments. Only
                 # reuse a complete normalized span within this request.
@@ -1395,7 +1400,7 @@ class SavedGraph:
                     ids.extend(cached)
                     first = False
                     continue
-                if normalized is None and self._can_encode_native_span(content):
+                if direct_ascii or (normalized is None and self._can_encode_native_span(content)):
                     encoded = self._native_bpe.encode_ordinary(content)
                     if self.cache_pieces and len(content) <= _PIECE_CACHE_MAX_LENGTH:
                         previous, previous_ids = content, encoded
