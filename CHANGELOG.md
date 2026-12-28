@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Avoid repeated normalization and native eligibility checks in ASCII chats.
+
 ## 0.1.20
 
 - Reduce splitting overhead for delimited markers with fixed boundaries.
