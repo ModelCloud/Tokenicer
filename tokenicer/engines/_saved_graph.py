@@ -1359,12 +1359,21 @@ class SavedGraph:
             # The same ASCII qualification holds after splitting raw markers.
             if initial:
                 if ascii_text and len(spans) <= 3:
+                    # The native list is private. Move at most one earlier ID
+                    # into it to avoid copying and retaining every body ID.
                     ids = []
                     for raw, raw_id, _ in spans:
-                        if raw_id is None:
-                            ids.extend(self._native_bpe.encode_ordinary(raw))
-                        else:
+                        if raw_id is not None:
                             ids.append(raw_id)
+                        else:
+                            encoded = self._native_bpe.encode_ordinary(raw)
+                            if len(ids) == 1:
+                                encoded.insert(0, ids[0])
+                                ids = encoded
+                            elif ids:
+                                ids.extend(encoded)
+                            else:
+                                ids = encoded
                     return ids
                 # A framed chat turn has one body and a standalone newline.
                 if (
@@ -1376,8 +1385,8 @@ class SavedGraph:
                     if not ascii_text:
                         body = self.normalize(body)
                     if ascii_text or self._can_encode_native_span(body):
-                        ids = [spans[0][1]]
-                        ids.extend(self._native_bpe.encode_ordinary(body))
+                        ids = self._native_bpe.encode_ordinary(body)
+                        ids.insert(0, spans[0][1])
                         ids.append(spans[2][1])
                         ids.extend(self._newline_ids)
                         return ids

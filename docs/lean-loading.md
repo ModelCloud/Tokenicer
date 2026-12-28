@@ -185,7 +185,10 @@ current messages, configuration, and keyword arguments.
   IDs encoded once at graph compilation. A Unicode body is normalized and
   checked for native support first. On a miss, the fallback reuses that
   normalized body for one span only. The immutable newline tuple belongs to
-  that graph and is rebuilt when markers change. Other longer inputs use
+  that graph and is rebuilt when markers change. For these framed turns
+  and short ASCII sequences, the encoder can insert a single leading ID
+  into the private native result and append trailing IDs in place.
+  Other longer inputs use
   the request-local repeated-span cache.
   With a complete byte alphabet and a shared raw marker initial, ASCII
   input can bypass normalization when the graph uses no normalizer or
