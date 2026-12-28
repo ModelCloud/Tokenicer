@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse the raw marker eligibility check throughout each encode call.
+
 - Encode eligible Unicode chat turns directly after normalizing the message body.
 
 - Reuse the standalone newline encoding for single ASCII chat turns.

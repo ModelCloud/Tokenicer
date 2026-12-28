@@ -177,7 +177,9 @@ current messages, configuration, and keyword arguments.
   offsets directly during encoding.
   For delimited tokens with a common prefix and up to two exceptions,
   the graph checks the prefix and exception literals even in short markup.
-  After raw marker splitting, eligible ASCII inputs with up to three spans
+  The encoder checks the shared initial and exact string type once per
+  request and reuses that decision after raw marker splitting.
+  Eligible ASCII inputs with up to three spans
   use native encoding directly for each text span. With dropout disabled,
   a marker, text body, marker and standalone newline can reuse the newline
   IDs encoded once at graph compilation. A Unicode body is normalized and

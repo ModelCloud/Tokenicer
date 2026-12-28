@@ -1333,7 +1333,11 @@ class SavedGraph:
         return len(raw.translate(None, self._missing_bytes)) == len(raw)
 
     def _content(self, text):
-        if not isinstance(text, str):
+        if type(text) is str:
+            initial = self._native_marker_initial
+        elif isinstance(text, str):
+            initial = None
+        else:
             raise TypeError("Tokenicer: text must be a string")
         ascii_text = text.isascii()
         if not ascii_text:
@@ -1341,8 +1345,8 @@ class SavedGraph:
         if not text:
             return []
         normalized = None
-        if self._native_marker_initial and type(text) is str:
-            if self._native_marker_initial not in text or not self.raw_tokens.prefix_may_match(text):
+        if initial:
+            if initial not in text or not self.raw_tokens.prefix_may_match(text):
                 if ascii_text:
                     return self._native_bpe.encode_ordinary(text)
                 raw_candidate = False
@@ -1353,7 +1357,7 @@ class SavedGraph:
         if raw_candidate:
             spans = self.raw_tokens.split_candidates(text, ids_only=True)
             # The same ASCII qualification holds after splitting raw markers.
-            if self._native_marker_initial and type(text) is str:
+            if initial:
                 if ascii_text and len(spans) <= 3:
                     ids = []
                     for raw, raw_id, _ in spans:
@@ -1395,7 +1399,7 @@ class SavedGraph:
         native_spans = self._native_scan and not self.normalized_tokens.trie.root
         # Raw marker splitting preserves ASCII. Qualify once for every span
         # while retaining the request-local cache on longer inputs.
-        direct_ascii = ascii_text and self._native_marker_initial and type(text) is str
+        direct_ascii = ascii_text and initial
         previous = previous_ids = None
         # Reuse alternating chat fragments only when the first few spans
         # contain a repeat. Avoid hashing the whole row for distinct messages.
