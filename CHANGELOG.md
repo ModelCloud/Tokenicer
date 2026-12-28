@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip span cache setup for short ASCII chat turns ending in a newline.
+
 - Reuse ASCII marker text when decoding the interior of multi-turn chats.
 
 - Decode ASCII boundary markers with one lookup per marker.

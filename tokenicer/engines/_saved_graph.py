@@ -1343,7 +1343,8 @@ class SavedGraph:
             # The same ASCII qualification holds after splitting raw markers.
             if (
                 ascii_text and self._native_marker_initial
-                and type(text) is str and len(spans) <= 3
+                and type(text) is str
+                and (len(spans) <= 3 or (len(spans) == 4 and spans[-1][0] == "\n"))
             ):
                 ids = []
                 for raw, raw_id, _ in spans:
