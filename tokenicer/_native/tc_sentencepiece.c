@@ -1188,7 +1188,7 @@ static int tc_sp_eligible(uint8_t type) {
            type == TC_SP_UNUSED;
 }
 
-static int tc_sp_build_bpe(tc_sp_model *model) {
+static int tc_sp_build_piece_index(tc_sp_model *model) {
     uint32_t count = model->count;
     size_t capacity;
     uint32_t i;
@@ -1197,6 +1197,7 @@ static int tc_sp_build_bpe(tc_sp_model *model) {
     uint32_t *lengths;
     int result;
     const int byte_fallback = (model->flags & TC_SP_BYTE_FALLBACK) != 0;
+    const int bpe = model->model_type == TC_SP_MODEL_BPE;
     int crosses_space = 0;
 
     if (tc_sp_capacity(count, &capacity) != TC_SP_OK ||
@@ -1204,10 +1205,7 @@ static int tc_sp_build_bpe(tc_sp_model *model) {
         return TC_SP_NO_MEMORY;
     }
     model->slots = (int32_t *)malloc(capacity * sizeof(int32_t));
-    model->priority = (double *)malloc((size_t)count * sizeof(double));
-    model->mergeable = (uint8_t *)calloc(count, 1);
-    if (model->slots == NULL || model->priority == NULL ||
-        model->mergeable == NULL) {
+    if (model->slots == NULL) {
         return TC_SP_NO_MEMORY;
     }
     memset(model->slots, 0xFF, capacity * sizeof(int32_t));
@@ -1218,10 +1216,10 @@ static int tc_sp_build_bpe(tc_sp_model *model) {
         const uint8_t *piece = tc_sp_piece(model, i, &length);
         size_t slot;
         uint8_t type = model->types[i];
-        if (!tc_sp_eligible(type)) {
+        if (bpe && !tc_sp_eligible(type)) {
             continue;
         }
-        if (byte_fallback && length == 1 && piece[0] == 0) {
+        if (length == 1 && piece[0] == 0 && (bpe ? byte_fallback : type == TC_SP_UNUSED)) {
             continue;
         }
         slot = (size_t)tc_sp_hash(piece, length) & model->mask;
@@ -1242,14 +1240,21 @@ static int tc_sp_build_bpe(tc_sp_model *model) {
             slot = (slot + 1) & model->mask;
         }
     }
-    /* merge_priorities: every canonical id except the unknown id. */
-    for (i = 0; i < count; i++) {
-        model->priority[i] = -(double)model->raw_scores[i];
-    }
-    for (i = 0; i <= model->mask; i++) {
-        int32_t id = model->slots[i];
-        if (id >= 0 && id != model->unk_id) {
-            model->mergeable[id] = 1;
+    if (bpe) {
+        model->priority = (double *)malloc((size_t)count * sizeof(double));
+        model->mergeable = (uint8_t *)calloc(count, 1);
+        if (model->priority == NULL || model->mergeable == NULL) {
+            return TC_SP_NO_MEMORY;
+        }
+        /* merge_priorities: every canonical id except the unknown id. */
+        for (i = 0; i < count; i++) {
+            model->priority[i] = -(double)model->raw_scores[i];
+        }
+        for (i = 0; i <= model->mask; i++) {
+            int32_t id = model->slots[i];
+            if (id >= 0 && id != model->unk_id) {
+                model->mergeable[id] = 1;
+            }
         }
     }
     for (i = 0; i < count; i++) {
@@ -1262,7 +1267,7 @@ static int tc_sp_build_bpe(tc_sp_model *model) {
         if (type == TC_SP_USER_DEFINED) {
             symbol_count++;
         }
-        if (!crosses_space &&
+        if (bpe && !crosses_space &&
             (type == TC_SP_NORMAL || type == TC_SP_USER_DEFINED)) {
             /* "▁" in piece.lstrip("▁") */
             size_t skip = 0;
@@ -1276,7 +1281,7 @@ static int tc_sp_build_bpe(tc_sp_model *model) {
             }
         }
     }
-    model->chunked = !crosses_space && !model->has_unused;
+    model->chunked = bpe && !crosses_space && !model->has_unused;
     if (symbol_count == 0) {
         return TC_SP_OK;
     }
@@ -1689,7 +1694,7 @@ tc_sp_model *tc_sp_model_create(const uint8_t *blob, size_t blob_length,
         return NULL;
     }
     if (model_type != TC_SP_MODEL_NONE && model_type != TC_SP_MODEL_UNIGRAM &&
-        model_type != TC_SP_MODEL_BPE) {
+        model_type != TC_SP_MODEL_BPE && model_type != TC_SP_MODEL_CHAR) {
         tc_sp_error(errbuf, errcap, "unsupported SentencePiece model type");
         return NULL;
     }
@@ -1779,8 +1784,8 @@ tc_sp_model *tc_sp_model_create(const uint8_t *blob, size_t blob_length,
         }
     }
     result = tc_sp_build_decode(model);
-    if (result == TC_SP_OK && model_type == TC_SP_MODEL_BPE) {
-        result = tc_sp_build_bpe(model);
+    if (result == TC_SP_OK && (model_type == TC_SP_MODEL_BPE || model_type == TC_SP_MODEL_CHAR)) {
+        result = tc_sp_build_piece_index(model);
     } else if (result == TC_SP_OK && model_type == TC_SP_MODEL_UNIGRAM) {
         result = tc_sp_sentencepiece_unigram(model);
     }
@@ -2483,6 +2488,33 @@ done:
 /* Public entry points                                                      */
 /* ------------------------------------------------------------------------ */
 
+static int tc_sp_char_encode(const tc_sp_model *model, const uint8_t *data,
+                             size_t length, tc_sp_spans *out) {
+    size_t pos = 0;
+    while (pos < length) {
+        const uint8_t *match;
+        size_t width = 0;
+        if (model->symbol_count) {
+            width = tc_sp_user_match(model->symbols, model->symbol_start,
+                                     model->symbol_length, model->symbol_by_first,
+                                     data, pos, length, &match);
+        }
+        if (width == 0) {
+            width = tc_sp_utf8_width(data, pos, length);
+            if (width == 0) {
+                width = 1;
+            }
+        }
+        int32_t id = tc_sp_lookup(model, data + pos, width);
+        int result = tc_sp_spans_push(out, pos, pos + width, id < 0 ? model->unk_id : id);
+        if (result != TC_SP_OK) {
+            return result;
+        }
+        pos += width;
+    }
+    return TC_SP_OK;
+}
+
 int tc_sp_segment(const tc_sp_model *model, const uint8_t *data,
                   size_t length, tc_sp_spans *out) {
     out->length = 0;
@@ -2491,6 +2523,9 @@ int tc_sp_segment(const tc_sp_model *model, const uint8_t *data,
     }
     if (model->model_type == TC_SP_MODEL_BPE) {
         return tc_sp_bpe_encode(model, data, length, out);
+    }
+    if (model->model_type == TC_SP_MODEL_CHAR) {
+        return tc_sp_char_encode(model, data, length, out);
     }
     if (model->model_type == TC_SP_MODEL_UNIGRAM ||
         model->model_type == TC_SP_MODEL_SAVED_UNIGRAM) {

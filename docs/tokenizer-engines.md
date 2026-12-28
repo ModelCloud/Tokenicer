@@ -4,7 +4,7 @@ Use `tokenicer.load` when you need a checkpoint's special tokens, chat template,
 
 ## SentencePiece
 
-Pass the checkpoint’s SentencePiece model file to the processor. It supports BPE and unigram models. Encoding returns token IDs by default. Pass `out_type=str` for token pieces.
+Pass the checkpoint’s SentencePiece model file to the processor. It supports BPE, unigram, and character models. Character models segment one Unicode scalar at a time after normalization, preserving the longest matching user-defined symbol. Encoding returns token IDs by default. Pass `out_type=str` for token pieces.
 With whitespace collapsing enabled, decoding strips leading SentencePiece
 markers until a piece contributes text, including when a leading marker
 or an unknown piece renders empty.
@@ -147,6 +147,6 @@ cannot use native BPE encoding and ByteLevel decoding on the current host.
 
 ## Execution options
 
-Tokenicer enables JIT compilation by default. Building the extension requires a C compiler and Python development headers; Cython and setuptools are not needed. The one native extension runs both the SentencePiece engine (normalizer, BPE and unigram segmenters, decoder) and the tiktoken-compatible BPE engine. Tokenicer caches the compiled extension under `~/.cache/tokenicer/native` and falls back to the pure-Python kernels, with a warning, if compilation fails. To select Python for a single engine, pass `engine_config=EngineConfig(jit=False)` to `SentencePieceProcessor` or `Encoding`. Import `EngineConfig` from `tokenicer`.
+Tokenicer enables JIT compilation by default. Building the extension requires a C compiler and Python development headers; Cython and setuptools are not needed. The one native extension runs both the SentencePiece engine (normalizer, BPE, unigram and character segmenters, decoder) and the tiktoken-compatible BPE engine. Tokenicer caches the compiled extension under `~/.cache/tokenicer/native` and falls back to the pure-Python kernels, with a warning, if compilation fails. To select Python for a single engine, pass `engine_config=EngineConfig(jit=False)` to `SentencePieceProcessor` or `Encoding`. Import `EngineConfig` from `tokenicer`.
 
 Large SentencePiece encode batches and tiktoken decode batches can use multiple CPU cores automatically on free-threaded CPython. Pass `threads=1` on a batch call to force serial execution, or set the instance default with `runtime=RuntimeConfig(threads=N)`. Omitting `threads` or passing `None` uses the instance default. Passing `0` selects the automatic worker count. [Batch thresholds, accuracy checks, and benchmarks in the full repository](https://github.com/ModelCloud/Tokenicer/blob/main/benchmarks/corpus/README.md)

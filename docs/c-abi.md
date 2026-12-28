@@ -284,6 +284,11 @@ above `first_offset` and IDs absent from the table are skipped as unknown. The
 first retained ID uses `id + first_offset`, and later retained IDs use `id`.
 Return codes and buffer ownership match `decode`.
 
+ABI v16 adds `TOKENICER_SP_CHAR` as a model type for `sp_create`.
+Use `api->version >= 16` before passing a character model. All table fields,
+ownership rules and return codes are unchanged. A consumer requiring an exact
+version must accept v16 before using the current header.
+
 ## Fuzzing
 
 `tests/fuzz/fuzz_encoder.c` is a libFuzzer harness over the same table. See

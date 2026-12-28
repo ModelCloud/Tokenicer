@@ -356,6 +356,49 @@ class _Vocab:
         return text
 
 
+def _user_defined_index(pieces):
+    index: dict[int, list[bytes]] = {}
+    symbols = sorted(
+        (piece.piece.encode() for piece in pieces if piece.type == USER_DEFINED),
+        key=len,
+        reverse=True,
+    )
+    for symbol in symbols:
+        if symbol:
+            index.setdefault(symbol[0], []).append(symbol)
+    return index
+
+
+class _CharEncoder:
+    def __init__(self, vocab: _Vocab):
+        self.vocab = vocab
+        self.unk_id = vocab.unk_id
+        self.types = vocab.types
+        self.symbols = _user_defined_index(vocab.pieces)
+        self.ids = {
+            piece.piece.encode(): i
+            for i, piece in enumerate(vocab.pieces)
+            if piece.piece != "\x00" or piece.type != UNUSED
+        }
+
+    def encode(self, data: bytes, ids_only=False) -> list:
+        output = []
+        pos, end = 0, len(data)
+        while pos < end:
+            for piece in self.symbols.get(data[pos], ()):
+                if data.startswith(piece, pos):
+                    break
+            else:
+                width = _utf8_width(data, pos, end) or 1
+                piece = data[pos : pos + width]
+            output.append((piece, self.ids.get(piece, self.unk_id)))
+            pos += len(piece)
+        return self.vocab.encode_ids(output) if ids_only else output
+
+    def encode_ids(self, data: bytes) -> list[int]:
+        return self.encode(data, ids_only=True)
+
+
 class _BPEEncoder:
     def __init__(self, vocab: _Vocab):
         self.vocab = vocab
@@ -366,14 +409,7 @@ class _BPEEncoder:
             if i != vocab.unk_id and vocab.types[i] in (NORMAL, USER_DEFINED, UNUSED)
         }
         self.types = vocab.types
-        self.user_defined = sorted(
-            (piece.piece.encode() for piece in vocab.pieces if piece.type == USER_DEFINED),
-            key=len,
-            reverse=True,
-        )
-        self._user_defined_by_first: dict[int, list[bytes]] = {}
-        for piece in self.user_defined:
-            self._user_defined_by_first.setdefault(piece[0], []).append(piece)
+        self._user_defined_by_first = _user_defined_index(vocab.pieces)
         # A merge cannot cross a metaspace when no vocabulary entry spans
         # that boundary. UNUSED resegmentation can depend on merge history.
         self._segment_chunk = None

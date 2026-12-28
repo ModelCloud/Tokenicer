@@ -308,7 +308,7 @@ static tokenicer_sentencepiece *tc_abi_sp_create(
         return NULL;
     }
     if (spec->model_type != TOKENICER_SP_UNIGRAM &&
-        spec->model_type != TOKENICER_SP_BPE) {
+        spec->model_type != TOKENICER_SP_BPE && spec->model_type != TOKENICER_SP_CHAR) {
         if (errbuf != NULL && errcap != 0) {
             snprintf(errbuf, errcap, "unsupported SentencePiece model type %d",
                      (int)spec->model_type);

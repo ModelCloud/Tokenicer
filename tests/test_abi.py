@@ -1777,7 +1777,7 @@ def test_abi_saved_unigram_preserves_score_precision(probe):
 def test_abi_table_is_complete(probe):
     """Contract 1: every advertised capability is present and callable."""
     version, *present = probe.table()
-    assert version == native(EngineConfig()).abi_version() == 15
+    assert version == native(EngineConfig()).abi_version() == 16
     assert len(present) == 34
     assert all(present), present
 

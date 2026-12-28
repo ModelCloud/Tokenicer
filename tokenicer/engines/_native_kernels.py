@@ -75,7 +75,8 @@ class _Vocab(_kernels._Vocab):
         trainer = proto.trainer_spec
         spec = proto.normalizer_spec
         blob, offsets = _pack([piece.piece.encode() for piece in self.pieces])
-        model_type = trainer.model_type if trainer.model_type in (1, 2) else 0
+        encoders = (TrainerSpec.UNIGRAM, TrainerSpec.BPE, TrainerSpec.CHAR)
+        model_type = trainer.model_type if trainer.model_type in encoders else 0
         flags = (
             (_BYTE_FALLBACK if self.byte_fallback else 0)
             | (_DECODE_ADD_DUMMY_PREFIX if spec.add_dummy_prefix else 0)
@@ -113,7 +114,7 @@ class _Vocab(_kernels._Vocab):
 
 
 class _NativeEncoder:
-    """Shared front for the BPE and unigram encoders."""
+    """Shared front for native SentencePiece encoders."""
 
     _reference_type = None
 
@@ -162,6 +163,10 @@ class _NativeUnigramEncoder(_NativeEncoder):
     _reference_type = _kernels._UnigramEncoder
 
 
+class _NativeCharEncoder(_NativeEncoder):
+    _reference_type = _kernels._CharEncoder
+
+
 def _encoder(vocab, model_type: int, reference_type, native_type):
     native = getattr(vocab, "_native", None)
     if native is None or vocab.proto.trainer_spec.model_type != model_type:
@@ -175,9 +180,18 @@ def bind(backend) -> SimpleNamespace:
         __name__=__name__,
         backend=backend,
         _Vocab=lambda proto: _Vocab(backend, proto),
-        _Normalizer=lambda spec, trainer, user_defined=None: _Normalizer(backend, spec, trainer, user_defined),
-        _BPEEncoder=lambda vocab: _encoder(vocab, 2, _kernels._BPEEncoder, _NativeBPEEncoder),
-        _UnigramEncoder=lambda vocab: _encoder(vocab, 1, _kernels._UnigramEncoder, _NativeUnigramEncoder),
+        _Normalizer=lambda spec, trainer, user_defined=None: _Normalizer(
+            backend, spec, trainer, user_defined
+        ),
+        _BPEEncoder=lambda vocab: _encoder(
+            vocab, 2, _kernels._BPEEncoder, _NativeBPEEncoder
+        ),
+        _UnigramEncoder=lambda vocab: _encoder(
+            vocab, 1, _kernels._UnigramEncoder, _NativeUnigramEncoder
+        ),
+        _CharEncoder=lambda vocab: _encoder(
+            vocab, TrainerSpec.CHAR, _kernels._CharEncoder, _NativeCharEncoder
+        ),
         append_matches=_kernels.append_matches,
         bind_byte_pair_encoder=_kernels.bind_byte_pair_encoder,
         byte_pair_encode=_kernels.byte_pair_encode,
