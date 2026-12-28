@@ -782,6 +782,25 @@ class _AddedTokens:
             end, limit, literals = self.delimited
             initial = self.shared_initial
             search = 0
+            # A literal match fixes both boundaries. Emit IDs without the
+            # general whitespace, word-boundary and trie dispatch below.
+            if ids_only and not self.adjust_boundaries:
+                while True:
+                    left = text.find(initial, search)
+                    if left < 0:
+                        if cursor < len(text):
+                            output.append((text[cursor:], None, cursor))
+                        return output
+                    right = text.find(end, left, left + limit) + 1
+                    if not right or (entry := literals.get(text[left:right])) is None:
+                        search = left + 1
+                        continue
+                    if left > cursor:
+                        output.append((text[cursor:left], None, cursor))
+                    output.append((None, entry["id"], left))
+                    if right == len(text):
+                        return output
+                    search = cursor = right
             matches = None
         else:
             matches = self._trie_matches(text)
