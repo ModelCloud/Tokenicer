@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Avoid a redundant compact decode for chat turns ending in a marker and newline.
+
 - Avoid repeated normalization and native eligibility checks in ASCII chats.
 
 ## 0.1.20

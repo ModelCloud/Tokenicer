@@ -269,7 +269,8 @@ current messages, configuration, and keyword arguments.
   When removing the boundary markers leaves no model IDs, the graph
   returns the marker text directly.
   If a marker precedes the final model ID, as in a chat turn ending with
-  a newline, the graph tries both spans before scanning the whole row.
+  a newline, the graph tries both spans. With a shared newline ID and leading
+  marker, it skips the full-span retry that would encounter the trailing marker.
   The graph checks the model’s newline ID against the native decoder at load
   time so it can emit a verified trailing newline directly.
   If both spans decode, it joins the text and markers in a single operation.

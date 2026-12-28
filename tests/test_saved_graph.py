@@ -1853,6 +1853,7 @@ def test_bytelevel_marker_newline_uses_model_id(monkeypatch):
     compact = graph._compact_decode
     if compact and graph._native_decode:
         def reject_newline_probe(row):
+            assert row != [0, 0, 2, 1]
             assert row != (1,) and row != [1]
             return compact(row)
 
@@ -1865,7 +1866,7 @@ def test_bytelevel_marker_newline_uses_model_id(monkeypatch):
         )
     for row in (
         [0, 2, 1], [2, 0, 2, 1], [0, 2, 0], [0, 2, 198], [0, 2, 1, 2, 0, 0],
-        turn * 2, turn * 8, turn + [2] + [0] * 512 + [2, 1],
+        [2, 0, 0, 1], turn, turn * 2, turn * 8, turn + [2] + [0] * 512 + [2, 1],
     ):
         assert graph.decode(row, skip_special_tokens=False) == reference.decode(
             row, skip_special_tokens=False
