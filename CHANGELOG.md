@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.21
 
 - Reuse boundary IDs when checking single-message chat layouts.
 
