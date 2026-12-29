@@ -181,7 +181,9 @@ current messages, configuration, and keyword arguments.
   request and reuses that decision after raw marker splitting.
   Eligible ASCII inputs with up to three spans use native encoding directly
   for each text span. A single text body with a leading marker, trailing
-  marker or both can also use this path for Unicode. With dropout disabled,
+  marker or both can also use this path for Unicode. The encoder reads
+  each boundary ID once. A middle marker has no text and stays on the
+  general marker path. With dropout disabled,
   a marker, text body, marker and standalone newline can reuse the newline
   IDs encoded once at graph compilation. A Unicode body is normalized and
   checked for native support first. On a miss, the fallback reuses that
