@@ -1358,39 +1358,46 @@ class SavedGraph:
             spans = self.raw_tokens.split_candidates(text, ids_only=True)
             # The same ASCII qualification holds after splitting raw markers.
             if initial:
-                if ascii_text and len(spans) <= 3:
-                    # The native list is private. Move at most one earlier ID
-                    # into it to avoid copying and retaining every body ID.
-                    ids = []
-                    for raw, raw_id, _ in spans:
-                        if raw_id is not None:
-                            ids.append(raw_id)
-                        else:
-                            encoded = self._native_bpe.encode_ordinary(raw)
-                            if len(ids) == 1:
-                                encoded.insert(0, ids[0])
-                                ids = encoded
-                            elif ids:
-                                ids.extend(encoded)
-                            else:
-                                ids = encoded
-                    return ids
-                # A framed chat turn has one body and a standalone newline.
-                if (
-                    len(spans) == 4 and spans[3][0] == "\n"
-                    and spans[0][1] is not None and spans[1][1] is None
-                    and spans[2][1] is not None and self._newline_ids is not None
+                # One text span can have a leading marker, a trailing marker,
+                # or both. A framed turn can also end with a standalone newline.
+                count = len(spans)
+                body = None
+                if count == 2:
+                    (left, prefix, _), (right, suffix, _) = spans
+                    if prefix is not None or suffix is not None:
+                        body = left if prefix is None else right
+                elif (
+                    count in (3, 4)
+                    and spans[1][1] is None
+                    and spans[0][1] is not None and spans[2][1] is not None
+                    and (count == 3 or (spans[3][0] == "\n" and self._newline_ids is not None))
                 ):
-                    body = spans[1][0]
+                    prefix, body, suffix = spans[0][1], spans[1][0], spans[2][1]
+                if body is not None:
                     if not ascii_text:
                         body = self.normalize(body)
                     if ascii_text or self._can_encode_native_span(body):
                         ids = self._native_bpe.encode_ordinary(body)
-                        ids.insert(0, spans[0][1])
-                        ids.append(spans[2][1])
-                        ids.extend(self._newline_ids)
+                        if prefix is not None:
+                            ids.insert(0, prefix)
+                        if suffix is not None:
+                            ids.append(suffix)
+                        if count == 4:
+                            ids.extend(self._newline_ids)
                         return ids
                     normalized = body
+                elif ascii_text and count <= 3:
+                    # Remaining layouts include adjacent markers and text
+                    # on both sides of a marker.
+                    ids = []
+                    for raw, raw_id, _ in spans:
+                        if raw_id is not None:
+                            ids.append(raw_id)
+                        elif ids:
+                            ids.extend(self._native_bpe.encode_ordinary(raw))
+                        else:
+                            ids = self._native_bpe.encode_ordinary(raw)
+                    return ids
         else:
             # A single native span needs neither split lists nor an ID copy.
             if self._native_scan and not self.normalized_tokens.trie.root:
