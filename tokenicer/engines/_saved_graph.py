@@ -1366,13 +1366,12 @@ class SavedGraph:
                     (left, prefix, _), (right, suffix, _) = spans
                     if prefix is not None or suffix is not None:
                         body = left if prefix is None else right
-                elif (
-                    count in (3, 4)
-                    and spans[1][1] is None
-                    and spans[0][1] is not None and spans[2][1] is not None
-                    and (count == 3 or (spans[3][0] == "\n" and self._newline_ids is not None))
+                elif count == 3 or (
+                    count == 4 and spans[3][0] == "\n" and self._newline_ids is not None
                 ):
-                    prefix, body, suffix = spans[0][1], spans[1][0], spans[2][1]
+                    prefix, suffix = spans[0][1], spans[2][1]
+                    if prefix is not None and suffix is not None:
+                        body = spans[1][0]
                 if body is not None:
                     if not ascii_text:
                         body = self.normalize(body)

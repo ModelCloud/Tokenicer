@@ -1057,6 +1057,8 @@ def test_direct_ascii_respects_normalizer_and_recompiled_markers(monkeypatch):
         patch.setattr(graph, "_can_encode_native_span", lambda text: text.isascii())
         assert graph.encode(turn).ids == reference.encode(turn).ids
         assert calls == ["Cafe\u0301 世界", "\n"]
+    for text in ("<end>" * 3, "界<end><end>", "<end><end>🙂", "界<end>語<end>\n"):
+        assert graph.encode(text).ids == reference.encode(text).ids
     for mixed in ("Cafe\u0301 世界", "🙂<end>é", "✈ <unknown> 中国"):
         assert graph.encode(mixed).ids == reference.encode(mixed).ids
     graph.register_special_tokens({"ABC": {"normalized": False}})

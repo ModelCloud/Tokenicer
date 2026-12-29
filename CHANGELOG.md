@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse boundary IDs when checking single-message chat layouts.
+
 - Encode a single eligible Unicode body directly with leading or trailing markers.
 
 - Reuse native token lists when adding markers around short span sequences.
